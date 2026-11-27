@@ -179,6 +179,25 @@ contained UI work. Small items may be done inline without a delegate.
   - One shared `target/` (no per-worktree copies), per the existing no-worktree policy.
   - Document in `docs/dev.md`.
 
+### W0.5: security track (runs alongside wave 1, not a blocker)
+
+Threat model (agreed 2026-11-27): realistic, not "the WebView can do nothing". The danger is malicious
+content an agent reads (`.tex`, `.bib`, web pages) that steers the agent or gets script running in the
+WebView via rendered output. Findings from the Neon re-check of `0deac93`.
+
+1. **First (bugs under any model):** ACP `terminal/create` must require user approval;
+   `validate_acp_write_path` must canonicalize and reject dangling symlinks and `../` escapes.
+2. **Keep script out of the WebView:** CSP without `'unsafe-inline'`/`'unsafe-eval'` for scripts;
+   HTML artifacts render in an isolated frame/origin with no IPC; reconsider `withGlobalTauri`.
+3. **Dangerous settings live in Rust, not IPC arguments:** compiler path, shell-escape, extra compiler
+   args, custom agent command lines and full-access mode come from settings saved through the
+   Settings UI; `agent_respond_interaction` approvals tied to a real prompt; git, checkpoints,
+   terminal and `latex_*` commands confined to the open project; `.git/` blocked for fs commands;
+   `--` before user-supplied git/gh names; attachments only from the project or a file dialog;
+   agent thread/usage reads limited to the open project.
+4. **Accepted:** opening links in the system browser; native image-approval prompts.
+5. **Still open from wave 0:** installer integrity (TinyTeX/Tectonic scripts piped without checksums).
+
 ### Wave 1: IDE basics (several also serve Chat mode)
 
 | # | Task | Chat mode reuse | Model |
