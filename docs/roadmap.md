@@ -150,7 +150,7 @@ contained UI work. Small items may be done inline without a delegate.
 
   Neither audit could see what agent CLIs or LaTeX installers do once running, only our own code.
 
-- **Rust build disk hygiene (C0).** The dev profile is already slim (`debug = "line-tables-only"`,
+- [x] **Rust build disk hygiene (C0).** The dev profile is already slim (`debug = "line-tables-only"`,
   no debug info for dependencies), so the problem is growth: `cargo check`, `cargo test`, `tauri dev`
   and LTO release builds each leave separate multi-GB output in `src-tauri/target`, and the laptop
   has under 10 GB free.
@@ -165,8 +165,8 @@ contained UI work. Small items may be done inline without a delegate.
     1. **Disposable build output via `sccache`:** compiled crates go into a cache capped at
        `SCCACHE_CACHE_SIZE` (e.g. 5 GB, evicts oldest itself), so deleting `target/` costs a few
        minutes of linking, not a full rebuild. That makes aggressive cleaning cheap.
-    2. **A background watchdog (launchd user agent, hourly):** if `target/` exceeds 6 GB or free
-       space drops below 15 GB, it runs `clean:rust:stale`, then `clean:rust` if still over, and posts
+    2. **A background watchdog (launchd user agent, hourly):** if `target/` exceeds 6 GiB or free
+       space drops below 8 GiB, it runs `clean:rust:stale`, then `clean:rust` if still over, and posts
        a macOS notification saying what it freed. Works no matter who built: you, Claude, Codex.
        Installed and removed with `pnpm disk:watch:install` / `disk:watch:uninstall`.
     3. **Inline guard:** `tauri:dev`, `tauri:build` and the verify commands check the budget before

@@ -120,13 +120,44 @@ pnpm --filter @orchestratex/shared build
 cd apps/desktop && pnpm tsc --noEmit
 cd apps/desktop && pnpm test
 pnpm --filter @orchestratex/desktop build
-cd apps/desktop/src-tauri && cargo check --all-targets && cargo test --lib
+pnpm verify:rust                           # Cargo check and library tests
 
 # Lint & Format
 pnpm exec biome check .
 pnpm lint:fix
 pnpm format
 ```
+
+### Rust build disk hygiene
+
+Use the shared `apps/desktop/src-tauri/target/` for local builds. The root `pnpm tauri:dev`,
+`pnpm tauri:build`, and `pnpm verify:rust` commands run the disk guard before compiling.
+After a successful host macOS bundle build, `pnpm tauri:build` also trims `target/release/`,
+keeping `.app` and `.dmg` bundles intact. Move any bundles you want to retain outside `target/`
+before a full Rust cleanup.
+
+| Command | What it does |
+| --- | --- |
+| `pnpm disk:report` | Show target, debug, release, and Cargo registry sizes and free space on the build volume. |
+| `pnpm clean:rust` | Run `cargo clean` for the desktop target directory. |
+| `pnpm clean:rust:stale` | Sweep Rust build output unused for seven days with `cargo-sweep`, or run `cargo clean` when a selective sweep is unavailable. |
+| `pnpm clean:release` | Delete release output except `.app` and `.dmg` bundles under `target/release/bundle/`. |
+| `pnpm disk:guard` | Clean stale output when the target exceeds 6 GiB or free space drops below 8 GiB. Run a full cleanup if the budget is still exceeded. |
+| `pnpm disk:watch:install` | Install or update the hourly macOS user LaunchAgent. It runs the guard and sends a notification when it frees space. |
+| `pnpm disk:watch:uninstall` | Unload the watchdog and remove its LaunchAgent plist. |
+
+Set `ORCHESTRATEX_TARGET_MAX_GIB` and `ORCHESTRATEX_FREE_MIN_GIB` to override the defaults in whole
+GiB. To use overrides in the hourly watchdog, set them when running `pnpm disk:watch:install`.
+The project Claude Code `SessionEnd` hook also starts the guard in the background. On macOS,
+automated cleanup defers while a guarded build or a Cargo process is active.
+
+macOS may require Documents folder access for the LaunchAgent's `/bin/bash` when the checkout is
+under `~/Documents`. To check the watchdog, run
+`launchctl print "gui/$(id -u)/com.orchestratex.diskwatch"` and look at its last exit code.
+
+Install `sccache` on macOS with `brew install sccache`. The guarded build commands use it when
+available and set `SCCACHE_CACHE_SIZE=5G`. Restart any already-running sccache server to apply the
+cache cap. The cache lives outside `target/` and is reusable after `cargo clean`.
 
 ## Conventions
 
