@@ -23,6 +23,7 @@
     "tauri:dev": "bash scripts/rust-disk.sh run pnpm --filter @orchestratex/desktop tauri:dev",
     "tauri:build": "bash scripts/rust-disk.sh bundle pnpm --filter @orchestratex/desktop tauri:build",
     "verify:rust": "cd apps/desktop/src-tauri && bash ../../../scripts/rust-disk.sh run bash -c \"cargo check --all-targets && cargo test --lib\"",
+    "disk:setup": "bash scripts/rust-disk.sh setup",
     "disk:report": "bash scripts/rust-disk.sh report",
     "clean:rust": "bash scripts/rust-disk.sh clean",
     "clean:rust:stale": "bash scripts/rust-disk.sh stale",

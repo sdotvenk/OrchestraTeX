@@ -228,8 +228,8 @@ taskkill /f /im "orchestratex.exe" 2>nul & taskkill /f /im "node.exe" /fi "WINDO
 ### Build Locations
 
 ```
-macOS:   apps/desktop/src-tauri/target/release/bundle/macos/OrchestraTeX.app
-         apps/desktop/src-tauri/target/release/bundle/dmg/OrchestraTeX_*.dmg
+macOS:   ~/Library/Caches/OrchestraTeX/target/release/bundle/macos/OrchestraTeX.app
+         ~/Library/Caches/OrchestraTeX/target/release/bundle/dmg/OrchestraTeX_*.dmg
 Windows: apps/desktop/src-tauri/target/release/bundle/nsis/OrchestraTeX_*-setup.exe
 Linux:   apps/desktop/src-tauri/target/release/bundle/appimage/OrchestraTeX_*.AppImage
          apps/desktop/src-tauri/target/release/bundle/deb/orchestratex_*.deb

@@ -152,7 +152,7 @@ contained UI work. Small items may be done inline without a delegate.
 
 - [x] **Rust build disk hygiene (C0).** The dev profile is already slim (`debug = "line-tables-only"`,
   no debug info for dependencies), so the problem is growth: `cargo check`, `cargo test`, `tauri dev`
-  and LTO release builds each leave separate multi-GB output in `src-tauri/target`, and the laptop
+  and LTO release builds each leave separate multi-GB output in the shared `~/Library/Caches/OrchestraTeX/target` on macOS, and the laptop
   has under 10 GB free.
   - `scripts/rust-disk.sh` with `pnpm` scripts:
     - `disk:report`: sizes of `target/{debug,release}`, the cargo registry and free space.

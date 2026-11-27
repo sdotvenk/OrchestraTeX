@@ -3,8 +3,14 @@ set -euo pipefail
 
 repo_dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tauri_dir="$repo_dir/apps/desktop/src-tauri"
-target_dir="$tauri_dir/target"
 platform=$(uname -s)
+legacy_target="$tauri_dir/target"
+if [[ $platform == Darwin ]]; then
+  target_dir="$HOME/Library/Caches/OrchestraTeX/target"
+else
+  target_dir="$legacy_target"
+fi
+watch_copy="$HOME/Library/Application Support/OrchestraTeX/rust-disk.sh"
 target_max_gib=${ORCHESTRATEX_TARGET_MAX_GIB:-6}
 free_min_gib=${ORCHESTRATEX_FREE_MIN_GIB:-8}
 agent_label=com.orchestratex.diskwatch
@@ -19,7 +25,7 @@ fail() {
 }
 
 check_target() {
-  [[ $(cd -P -- "$tauri_dir" && pwd -P) == "$tauri_dir" ]] || fail 'Unexpected Tauri directory.'
+  [[ ! -L "$(dirname -- "$target_dir")" ]] || fail "Refusing linked target parent."
   [[ ! -L "$target_dir" ]] || fail "Refusing to follow symlink: $target_dir"
   [[ ! -e "$target_dir" || -d "$target_dir" ]] || fail "Not a directory: $target_dir"
 }
@@ -40,7 +46,7 @@ size_kib() {
 }
 
 free_kib() {
-  df -Pk "$tauri_dir" | awk 'NR == 2 { print $4 }'
+  df -Pk "$HOME" | awk 'NR == 2 { print $4 }'
 }
 
 format_kib() {
@@ -59,7 +65,8 @@ report() {
 lock_target() {
   # Lock the Tauri directory itself, so cargo clean can remove target/ safely.
   if [[ $platform == Darwin ]]; then
-    exec 9<"$tauri_dir"
+    mkdir -p -- "$(dirname -- "$target_dir")"
+    exec 9<"$(dirname -- "$target_dir")"
     /usr/bin/perl -MFcntl=:flock -e 'open(my $lock, "<&=9") or die $!; exit !flock($lock, LOCK_EX | LOCK_NB)'
   fi
 }
@@ -134,6 +141,9 @@ over_budget() {
 
 guard() {
   local before after free freed message
+  if [[ $platform == Darwin && $action != watch && -d $legacy_target && ! -L $legacy_target ]]; then
+    rm -rf -- "$legacy_target"
+  fi
   before=$(size_kib "$target_dir")
   free=$(free_kib)
   if ! over_budget "$before" "$free"; then
@@ -145,7 +155,9 @@ guard() {
     return 0
   fi
 
-  if ! clean_stale; then
+  if [[ $action == watch ]]; then
+    rm -rf -- "$target_dir"
+  elif ! clean_stale; then
     printf 'Rust stale cleanup failed. Checking the disk budget again.\n' >&2
   fi
   after=$(size_kib "$target_dir")
@@ -166,7 +178,7 @@ guard() {
 }
 
 setup_build() {
-  export CARGO_TARGET_DIR="$target_dir" CARGO_BUILD_BUILD_DIR="$target_dir"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$target_dir}"
   if [[ ! ${RUSTC_WRAPPER+x} ]] && command -v sccache >/dev/null; then
     export RUSTC_WRAPPER=sccache
   fi
@@ -190,7 +202,8 @@ build_bundles() {
 install_watch() {
   [[ $platform == Darwin ]] || fail 'The disk watchdog requires macOS.'
   local domain="gui/$(id -u)" name
-  mkdir -p -- "$(dirname -- "$agent_plist")"
+  mkdir -p -- "$(dirname -- "$agent_plist")" "$(dirname -- "$watch_copy")"
+  cp -- "${BASH_SOURCE[0]}" "$watch_copy"
   if launchctl print "$domain/$agent_label" >/dev/null 2>&1; then
     launchctl bootout "$domain/$agent_label"
   fi
@@ -199,7 +212,7 @@ install_watch() {
   plutil -insert Label -string "$agent_label" "$agent_plist"
   plutil -insert StartInterval -integer 3600 "$agent_plist"
   plutil -insert ProgramArguments -json '["/bin/bash"]' "$agent_plist"
-  plutil -insert ProgramArguments.1 -string "$repo_dir/scripts/rust-disk.sh" "$agent_plist"
+  plutil -insert ProgramArguments.1 -string "$watch_copy" "$agent_plist"
   plutil -insert ProgramArguments.2 -string watch "$agent_plist"
   plutil -insert EnvironmentVariables -dictionary "$agent_plist"
   for name in ORCHESTRATEX_TARGET_MAX_GIB ORCHESTRATEX_FREE_MIN_GIB; do
@@ -223,6 +236,7 @@ uninstall_watch() {
 
 action=${1:-}
 case "$action" in
+  setup) printf 'Add this line to your shell profile for manual Cargo commands:\nexport CARGO_TARGET_DIR="%s"\n' "$target_dir" ;;
   watch-install) check_thresholds; install_watch ;;
   watch-uninstall) uninstall_watch ;;
   report) check_target; report ;;

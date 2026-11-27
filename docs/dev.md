@@ -130,7 +130,7 @@ pnpm format
 
 ### Rust build disk hygiene
 
-Use the shared `apps/desktop/src-tauri/target/` for local builds. The root `pnpm tauri:dev`,
+On macOS use the shared `~/Library/Caches/OrchestraTeX/target/` for local builds. Run `pnpm disk:setup` and add its export line to your shell profile for manual Cargo commands. Other platforms use `apps/desktop/src-tauri/target/`. The guard removes the legacy macOS target when run from the checkout. The root `pnpm tauri:dev`,
 `pnpm tauri:build`, and `pnpm verify:rust` commands run the disk guard before compiling.
 After a successful host macOS bundle build, `pnpm tauri:build` also trims `target/release/`,
 keeping `.app` and `.dmg` bundles intact. Move any bundles you want to retain outside `target/`
