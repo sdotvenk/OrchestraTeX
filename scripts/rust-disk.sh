@@ -87,18 +87,15 @@ clean_rust() {
   [[ ! -d "$target_dir" ]] || clean_cargo clean
 }
 
-can_sweep() {
-  command -v cargo-sweep >/dev/null || return 1
-  local links
-  # cargo-sweep opens these profile directories directly, so decline linked ones.
-  links=$(find "$target_dir" -type l \( -name .fingerprint -o -name build -o -name deps \
-    -o -name examples -o -name incremental \) -print) || return 1
-  [[ -z $links ]]
-}
-
 clean_stale() {
   [[ -d "$target_dir" ]] || return 0
-  if can_sweep; then
+  local link
+  # cargo-sweep walks every profile and target directory, including build/native.
+  # Inspect the full tree without following links before handing it to the sweeper.
+  link=$(find "$target_dir" -type l -print -quit) || fail 'Could not inspect the Rust target.'
+  [[ -z $link ]] || fail "Refusing to sweep a target with a symlink: $link"
+
+  if command -v cargo-sweep >/dev/null; then
     clean_cargo sweep --time 7
   else
     printf 'Selective Rust cleanup unavailable. Running cargo clean.\n'
@@ -121,10 +118,26 @@ trim_bundle() {
   fi
 }
 
+is_host_release() {
+  local arg
+  [[ $platform == Darwin && ${CARGO_TARGET_DIR:-$target_dir} == "$target_dir" ]] || return 1
+  [[ -z ${CARGO_BUILD_TARGET:-} && ${CARGO_BUILD_BUILD_DIR:-$target_dir} == "$target_dir" ]] || return 1
+  for arg in "$@"; do
+    case "$arg" in
+      -d|-t*|--debug|--target|--target=*|--no-bundle|--config|--config=*|--|--profile|--profile=*)
+        return 1 ;;
+    esac
+  done
+}
+
 clean_release() (
+  is_host_release "$@" || return 0
   local release_dir="$target_dir/release" entry
   [[ ! -L $release_dir ]] || fail "Refusing to follow symlink: $release_dir"
-  [[ -d $release_dir ]] || return 0
+  [[ -d $release_dir/bundle && ! -L $release_dir/bundle ]] || return 0
+  local bundle
+  bundle=$(find "$release_dir/bundle" \( -type d -name '*.app' -o -type f -name '*.dmg' \) -print -quit)
+  [[ -n $bundle ]] || return 0
   shopt -s dotglob nullglob
   for entry in "$release_dir"/*; do
     if [[ $entry == "$release_dir/bundle" && -d $entry && ! -L $entry ]]; then
@@ -185,19 +198,24 @@ setup_build() {
   export SCCACHE_CACHE_SIZE=5G
 }
 
-build_bundles() {
-  local arg
+build_bundles() (
+  if ! is_host_release "$@"; then
+    "$@"
+    return
+  fi
+
+  local marker built release_dir="$target_dir/release"
+  mkdir -p -- "$target_dir"
+  marker=$(mktemp "$target_dir/.bundle-start.XXXXXX")
+  trap 'rm -f -- "$marker"' EXIT
   "$@"
-  # This trim only preserves host macOS bundles. Other outputs can be the deliverable.
-  [[ $platform == Darwin ]] || return 0
-  for arg in "$@"; do
-    case "$arg" in
-      --no-bundle|--target|--target=*) return 0 ;;
-    esac
-  done
   check_target
-  clean_release
-}
+  [[ ! -L $release_dir && ! -L $release_dir/bundle ]] || fail 'Refusing linked release directories.'
+  [[ -d $release_dir/bundle ]] || return 0
+  built=$(find "$release_dir/bundle" -newer "$marker" \( -type d -name '*.app' -o -type f -name '*.dmg' \) -print -quit)
+  [[ -n $built ]] || return 0
+  clean_release "$@"
+)
 
 install_watch() {
   [[ $platform == Darwin ]] || fail 'The disk watchdog requires macOS.'
@@ -254,7 +272,7 @@ case "$action" in
       watch) check_thresholds; guard --notify ;;
       clean) clean_rust ;;
       stale) clean_stale ;;
-      release) clean_release ;;
+      release) clean_release "$@" ;;
       run|bundle)
         check_thresholds
         guard
