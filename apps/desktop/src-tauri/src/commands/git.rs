@@ -103,7 +103,9 @@ pub async fn git_branch_pull_request(
         .await
     {
         Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("GitHub CLI (gh) is required to check pull requests".into());
+        }
         Err(error) => return Err(error.to_string()),
     };
     if !output.status.success() {
@@ -879,22 +881,51 @@ pub async fn git_init(dir: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn git_clone(url: String, directory: String) -> Result<String, String> {
-    if url.starts_with('-') {
-        return Err("Invalid URL: cannot start with '-'".to_string());
+pub async fn git_clone(app: tauri::AppHandle, url: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    if url.is_empty() || url.starts_with('-') {
+        return Err("Invalid Git URL".into());
+    }
+    let dialog_app = app.clone();
+    let Some(directory) = tokio::task::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_title("Choose a location for the cloned project")
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let directory = directory.into_path().map_err(|e| e.to_string())?;
+    let parent = dunce::canonicalize(directory.parent().ok_or("Invalid clone directory")?)
+        .map_err(|e| e.to_string())?;
+    let directory = parent.join(directory.file_name().ok_or("Invalid clone directory")?);
+    super::fs::validate_project_root(&app, &directory).await?;
+    if tokio::fs::symlink_metadata(&directory)
+        .await
+        .is_ok_and(|meta| !meta.is_dir())
+    {
+        return Err("The clone destination must be a directory".into());
     }
 
     let output = command("git")
-        .args(["clone", "--", &url, &directory])
+        .env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git")
+        .args(["clone", "--", &url])
+        .arg(&directory)
         .output()
         .await
         .map_err(|e| e.to_string())?;
 
-    if output.status.success() {
-        Ok(directory)
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).to_string())
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
+    let directory = dunce::canonicalize(directory).map_err(|e| e.to_string())?;
+    super::fs::remember_project(&app, &directory).await?;
+    Ok(Some(directory.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]

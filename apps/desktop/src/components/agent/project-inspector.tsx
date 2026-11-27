@@ -1,6 +1,7 @@
 "use client";
 
 import type { GitStatus } from "@orchestratex/shared";
+import { invoke } from "@tauri-apps/api/core";
 import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import type { AgentProviderId } from "@/lib/agent/types";
 import { ProviderIcon } from "./icons";
@@ -384,8 +385,7 @@ export function ProjectInspector({
                 className="mt-2 flex w-full max-w-full min-w-0 items-center gap-1.5 text-left text-[11.5px]"
                 onClick={() =>
                   void runCheckoutAction(async () => {
-                    const { open } = await import("@tauri-apps/plugin-shell");
-                    await open(branchPr.url);
+                    await invoke("plugin:opener|open_url", { url: branchPr.url });
                   })
                 }
               >
@@ -407,7 +407,7 @@ export function ProjectInspector({
                 >
                   {branchPr === undefined ? "Check pull request" : "Check again"}
                 </button>
-                {branchPr === null && (
+                {branchPr === null && !checkoutError && (
                   <span className="text-xs text-muted">No pull request found</span>
                 )}
               </div>

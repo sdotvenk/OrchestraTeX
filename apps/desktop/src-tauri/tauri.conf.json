@@ -13,10 +13,11 @@
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost data: blob:; frame-src 'self' asset: http://asset.localhost blob:; connect-src 'self' http://localhost:* ws://localhost:* wss://localhost:* ipc: http://ipc.localhost",
+      "csp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' project-asset: http://project-asset.localhost data: blob:; media-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' project-asset: http://project-asset.localhost ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'",
+      "devCsp": "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' project-asset: http://project-asset.localhost data: blob:; media-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' project-asset: http://project-asset.localhost http://localhost:* ws://localhost:* wss://localhost:* ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'none'",
       "assetProtocol": {
-        "enable": true,
-        "scope": ["**"]
+        "enable": false,
+        "scope": []
       }
     },
     "macOSPrivateApi": true
@@ -63,11 +64,6 @@
         "type": "downloadBootstrapper",
         "silent": true
       }
-    }
-  },
-  "plugins": {
-    "shell": {
-      "open": true
     }
   }
 }

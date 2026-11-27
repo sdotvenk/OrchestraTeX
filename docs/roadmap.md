@@ -148,6 +148,9 @@ contained UI work. Small items may be done inline without a delegate.
   - [x] Document the allowed network list in `docs/dev.md`: agent CLIs to their own providers,
         Tectonic package fetch, GitHub update check, and user-initiated git/GitHub actions.
 
+  - [ ] Verify TinyTeX and Tectonic installer downloads against trusted checksums or signatures
+        before execution. The current Unix installers pipe remote scripts directly to `sh`.
+
   Neither audit could see what agent CLIs or LaTeX installers do once running, only our own code.
 
 - [x] **Rust build disk hygiene (C0).** The dev profile is already slim (`debug = "line-tables-only"`,

@@ -1,7 +1,8 @@
 "use client";
 
+import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
-import { basename, normalize } from "@/lib/path";
+import { pathSync } from "@/lib/path";
 
 const STORAGE_KEY = "recent-projects";
 const MAX_PROJECTS = 10;
@@ -34,14 +35,11 @@ export function useRecentProjects() {
   }, []);
 
   const addProject = useCallback(
-    async (path: string) => {
-      // Use Tauri's normalize to ensure correct path format for the OS
-      const normalizedPath = await normalize(path);
-      const name = await basename(normalizedPath);
-      const existing = projects.filter((p) => p.path !== normalizedPath);
+    (path: string) => {
+      const existing = projects.filter((p) => p.path !== path);
       const newProject: RecentProject = {
-        path: normalizedPath,
-        name,
+        path,
+        name: pathSync.basename(path),
         lastOpened: Date.now(),
       };
       const updated = [newProject, ...existing].slice(0, MAX_PROJECTS);
@@ -54,6 +52,7 @@ export function useRecentProjects() {
     (path: string) => {
       const updated = projects.filter((p) => p.path !== path);
       saveProjects(updated);
+      void invoke("forget_recent_project", { path }).catch(console.error);
     },
     [projects, saveProjects],
   );
@@ -61,6 +60,7 @@ export function useRecentProjects() {
   const clearAll = useCallback(() => {
     setProjects([]);
     localStorage.removeItem(STORAGE_KEY);
+    void invoke("forget_recent_project").catch(console.error);
   }, []);
 
   return { projects, addProject, removeProject, clearAll };

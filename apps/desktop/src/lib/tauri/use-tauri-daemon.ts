@@ -255,7 +255,7 @@ export function useTauriDaemon(options?: TauriDaemonOptions) {
 
   const openingProjectRef = useRef(false);
   const setProject = useCallback(
-    async (path: string) => {
+    async (requestedPath?: string) => {
       if (openingProjectRef.current) throw new Error("A project is already opening");
       openingProjectRef.current = true;
       setOperationState((s) => ({
@@ -265,8 +265,15 @@ export function useTauriDaemon(options?: TauriDaemonOptions) {
       }));
 
       try {
-        const rawFiles = await invoke<unknown[]>("set_project_path", { path });
-        const files = rawFiles.map((f) =>
+        const project = await invoke<{ path: string; files: unknown[] } | null>(
+          "set_project_path",
+          {
+            path: requestedPath,
+          },
+        );
+        if (!project) return null;
+        const { path } = project;
+        const files = project.files.map((f) =>
           convertFileNode(f as Parameters<typeof convertFileNode>[0]),
         );
 
@@ -278,6 +285,7 @@ export function useTauriDaemon(options?: TauriDaemonOptions) {
         }));
 
         void refreshGitStatusInternal(path);
+        return path;
       } catch (error) {
         setError(String(error), "open project");
         throw error;
@@ -840,7 +848,7 @@ export function useTauriDaemon(options?: TauriDaemonOptions) {
     const startWatcher = async () => {
       if (isCleanedUp) return;
       try {
-        await invoke("watch_directory", { path: projectState.projectPath });
+        await invoke("watch_directory");
         watcherStarted = true;
       } catch (error) {
         console.error("Failed to start watcher:", error);

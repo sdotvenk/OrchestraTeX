@@ -466,23 +466,23 @@ export default function EditorPage() {
 
   const agentSettings = useAgentSettings();
   const [agentUsageOpen, setAgentUsageOpen] = useState(false);
-  const handleOpenUsagePopover = useCallback(() => setAgentUsageOpen(true), []);
   const agent = useAgent({
     projectPath: daemon.projectPath,
     settings: agentSettings.settings,
-    onOpenUsage: handleOpenUsagePopover,
+    onOpenUsage: () => handleAgentUsageOpenChange(true),
   });
   const { ensureProviders } = agent;
-  const agentSurfaceVisible =
-    showUsageDashboard ||
-    Boolean(
-      daemon.projectPath &&
-        !showHomeWorkspace &&
-        (workspaceView === "agents" || (workspaceView === "write" && showRightPanel)),
-    );
-  useEffect(() => {
-    if (agentSurfaceVisible) void ensureProviders();
-  }, [agentSurfaceVisible, ensureProviders]);
+  const handleAgentUsageOpenChange = useCallback(
+    (open: boolean) => {
+      setAgentUsageOpen(open);
+      if (open) void ensureProviders();
+    },
+    [ensureProviders],
+  );
+  const handleOpenUsageDashboard = useCallback(() => {
+    setShowUsageDashboard(true);
+    void ensureProviders();
+  }, [ensureProviders]);
 
   const orchestration = useOrchestration(agentSettings.settings);
   const mergedOrchestrationThreads = useMemo(() => {
@@ -1244,7 +1244,7 @@ export default function EditorPage() {
         const fullPath = daemon.projectPath
           ? pathSync.join(daemon.projectPath, resolvedPath)
           : resolvedPath;
-        setBinaryPreviewUrl(convertFileSrc(fullPath));
+        setBinaryPreviewUrl(convertFileSrc(fullPath, "project-asset"));
         setFileContent("");
       }
     },
@@ -1880,7 +1880,7 @@ export default function EditorPage() {
           content: "",
           isLoading: false,
           error: null,
-          binaryPreviewUrl: convertFileSrc(fullPath),
+          binaryPreviewUrl: convertFileSrc(fullPath, "project-asset"),
           pdfRefreshKey: 0,
         };
       });
@@ -2492,27 +2492,18 @@ export default function EditorPage() {
 
   const handleOpenFolder = useCallback(async () => {
     try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const selected = await open({
-        directory: true,
-        multiple: false,
-        title: "Select LaTeX Project",
-      });
-
-      if (selected && typeof selected === "string") {
-        if (
-          selected !== daemon.projectPath &&
-          (Object.values(pendingSourceWritesRef.current).some(Boolean) ||
-            Object.keys(failedSourceWrites).length)
-        ) {
-          throw new Error("Wait for the editor to finish saving");
-        }
-        await daemon.setProject(selected);
-        await recentProjects.addProject(selected);
-        setShowHomeWorkspace(false);
-        setShowSidebar(true);
-        setShowRightPanel(true);
+      if (
+        Object.values(pendingSourceWritesRef.current).some(Boolean) ||
+        Object.keys(failedSourceWrites).length
+      ) {
+        throw new Error("Wait for the editor to finish saving");
       }
+      const path = await daemon.setProject();
+      if (!path) return;
+      await recentProjects.addProject(path);
+      setShowHomeWorkspace(false);
+      setShowSidebar(true);
+      setShowRightPanel(true);
     } catch (err) {
       console.error("Failed to open project:", err);
       toast(String(err), "error");
@@ -2556,8 +2547,9 @@ export default function EditorPage() {
         return false;
       }
       try {
-        if (path !== daemon.projectPath) await daemon.setProject(path);
-        await recentProjects.addProject(path);
+        const opened = path === daemon.projectPath ? path : await daemon.setProject(path);
+        if (!opened) return false;
+        await recentProjects.addProject(opened);
         setShowHomeWorkspace(false);
         setShowSidebar(true);
         setShowRightPanel(true);
@@ -2573,10 +2565,8 @@ export default function EditorPage() {
 
   const handleNewLatexProject = async () => {
     try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const directory = await open({ directory: true, title: "Choose a folder for the project" });
-      if (typeof directory !== "string") return;
-      await invoke("create_latex_project", { directory });
+      const directory = await invoke<string | null>("create_latex_project");
+      if (!directory) return;
       setWorkspaceView("write");
       await handleOpenRecentProject(directory);
     } catch (error) {
@@ -2587,10 +2577,8 @@ export default function EditorPage() {
   const handleCloneProject = async (url: string) => {
     setShowCloneDialog(false);
     try {
-      const { save } = await import("@tauri-apps/plugin-dialog");
-      const directory = await save({ title: "Choose a location for the cloned project" });
-      if (!directory) return;
-      const path = await invoke<string>("git_clone", { url: url.trim(), directory });
+      const path = await invoke<string | null>("git_clone", { url: url.trim() });
+      if (!path) return;
       setWorkspaceView("write");
       await handleOpenRecentProject(path);
     } catch (error) {
@@ -2645,13 +2633,14 @@ export default function EditorPage() {
   const handleOpenOrchestrationThread = useCallback(
     async (thread: ThreadSummary) => {
       setWorkspaceView("agents");
+      void ensureProviders();
       if (thread.projectPath === daemon.projectPath) {
         await loadThread(thread.id, thread.projectPath);
       } else {
         if (await handleOpenRecentProject(thread.projectPath)) setOpeningThread(thread);
       }
     },
-    [daemon.projectPath, handleOpenRecentProject, loadThread],
+    [daemon.projectPath, ensureProviders, handleOpenRecentProject, loadThread],
   );
 
   const handleDelegateTask = async ({ providerId, title, prompt }: DelegateTaskInput) => {
@@ -2746,8 +2735,7 @@ export default function EditorPage() {
     void refreshPullRequest(thread).catch(console.error);
     if (thread.workspacePath) await refreshWorktreeStatus();
     else void daemon.refreshGitStatus();
-    const { open } = await import("@tauri-apps/plugin-shell");
-    await open(url);
+    await invoke("plugin:opener|open_url", { url });
   };
 
   const handleRequestPullRequest = async (thread: ThreadSummary, status: GitStatus) => {
@@ -2836,7 +2824,7 @@ export default function EditorPage() {
           content: after ?? pane.content,
           binaryPreviewUrl:
             target && target !== current && pane.binaryPreviewUrl
-              ? convertFileSrc(pathSync.join(projectPath, target))
+              ? convertFileSrc(pathSync.join(projectPath, target), "project-asset")
               : pane.binaryPreviewUrl,
         };
       });
@@ -3395,7 +3383,8 @@ export default function EditorPage() {
     setShowHomeWorkspace(false);
     setShowUsageDashboard(false);
     setWorkspaceView("agents");
-  }, []);
+    void ensureProviders();
+  }, [ensureProviders]);
   const latestBuildLogExcerpt = useMemo(
     () =>
       latexCompiler.compileLog.length > 0
@@ -3799,6 +3788,7 @@ export default function EditorPage() {
     setShowHomeWorkspace(false);
     setShowUsageDashboard(false);
     setWorkspaceView(view);
+    if (view === "agents") void ensureProviders();
   };
 
   return (
@@ -3957,7 +3947,7 @@ export default function EditorPage() {
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => setShowUsageDashboard(true)}
+              onClick={handleOpenUsageDashboard}
             >
               Usage
             </button>
@@ -4199,28 +4189,16 @@ export default function EditorPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (!latexCompiler.pdfPath) {
+                  const sourcePath = latexCompiler.pdfPath;
+                  if (!sourcePath) {
                     toast("Compile the document before exporting PDF", "info");
                     return;
                   }
-                  void (async () => {
-                    const { save } = await import("@tauri-apps/plugin-dialog");
-                    const dest = await save({
-                      title: "Export PDF",
-                      defaultPath: latexCompiler.pdfPath?.split("/").pop() ?? "document.pdf",
-                      filters: [{ name: "PDF", extensions: ["pdf"] }],
-                    });
-                    if (!dest || !latexCompiler.pdfPath) return;
-                    try {
-                      const bytes = await invoke<number[]>("read_file_bytes", {
-                        path: latexCompiler.pdfPath,
-                      });
-                      await invoke("write_file_bytes", { path: dest, bytes });
-                      toast("Exported PDF", "success");
-                    } catch {
-                      toast("Failed to export PDF", "error");
-                    }
-                  })();
+                  void invoke<boolean>("export_project_pdf", { sourcePath })
+                    .then((exported) => {
+                      if (exported) toast("Exported PDF", "success");
+                    })
+                    .catch(() => toast("Failed to export PDF", "error"));
                 }}
                 className="btn btn-secondary btn-sm"
               >
@@ -4537,7 +4515,7 @@ export default function EditorPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => setShowUsageDashboard(true)}
+                            onClick={handleOpenUsageDashboard}
                             className="flex-1 min-w-0 text-left rounded-[8px] px-2 py-1 hover:bg-subtle transition-colors"
                           >
                             <div className="flex items-center text-[11.5px] text-muted">
@@ -4620,7 +4598,7 @@ export default function EditorPage() {
                         .createThread()
                         .catch((error: unknown) => toast(String(error), "error"))
                     }
-                    onOpenUsage={() => setShowUsageDashboard(true)}
+                    onOpenUsage={handleOpenUsageDashboard}
                     todayUsageByProvider={todayUsageByProvider}
                   />
                 </div>
@@ -4744,7 +4722,7 @@ export default function EditorPage() {
                           files={daemon.files}
                           activeFile={selectedFile ?? null}
                           usageOpen={agentUsageOpen}
-                          onUsageOpenChange={setAgentUsageOpen}
+                          onUsageOpenChange={handleAgentUsageOpenChange}
                           draftInjection={agentDraftInjection}
                           onDraftConsumed={handleAgentDraftConsumed}
                           onFileClick={
@@ -4942,7 +4920,7 @@ export default function EditorPage() {
                         pdfPanel={
                           !activeWorktreePath && latexCompiler.pdfPath ? (
                             <PdfViewer
-                              src={convertFileSrc(latexCompiler.pdfPath)}
+                              src={convertFileSrc(latexCompiler.pdfPath, "project-asset")}
                               refreshKey={latexCompiler.pdfVersion}
                             />
                           ) : undefined

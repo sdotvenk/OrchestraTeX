@@ -219,46 +219,64 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     key: string;
     pending?: Promise<ProviderStatus[]>;
     providers?: ProviderStatus[];
+    cancel?: () => void;
   }>(undefined);
 
-  const probeProviders = useCallback((configs: ProviderCustomConfig[], force: boolean) => {
-    const key = JSON.stringify(configs);
-    const previous = providerProbe.current;
-    if (previous?.key === key) {
-      if (previous.pending) return previous.pending;
-      if (!force && previous.providers) return Promise.resolve(previous.providers);
-    }
+  const probeProviders = useCallback(
+    (configs: ProviderCustomConfig[], force: boolean, signal?: AbortSignal) => {
+      const key = JSON.stringify(configs);
+      const previous = providerProbe.current;
+      if (previous?.key === key) {
+        if (previous.pending) return previous.pending;
+        if (!force && previous.providers) return Promise.resolve(previous.providers);
+      }
 
-    const probe: NonNullable<typeof providerProbe.current> = { key };
-    providerProbe.current = probe;
-    setState((prev) => ({ ...prev, loadingProviders: true }));
-    probe.pending = invoke<ProviderStatus[]>("agent_list_providers", { customConfigs: configs })
-      .then((providers) => {
-        probe.providers = providers;
-        if (providerProbe.current === probe) {
+      previous?.cancel?.();
+      const requestId = crypto.randomUUID();
+      const probe: NonNullable<typeof providerProbe.current> = { key };
+      const abort = () => {
+        if (providerProbe.current !== probe) return;
+        providerProbe.current = undefined;
+        setState((prev) => ({ ...prev, loadingProviders: false }));
+        void invoke("agent_cancel_provider_probe", { requestId }).catch(console.error);
+      };
+      probe.cancel = abort;
+      providerProbe.current = probe;
+      signal?.addEventListener("abort", abort, { once: true });
+      setState((prev) => ({ ...prev, loadingProviders: true }));
+      probe.pending = invoke<ProviderStatus[]>("agent_list_providers", {
+        customConfigs: configs,
+        requestId,
+      })
+        .then((providers) => {
+          if (providerProbe.current !== probe) return [];
+          probe.providers = providers;
           setState((prev) => ({ ...prev, providers, loadingProviders: false }));
-        }
-        return providers;
-      })
-      .catch((err: unknown) => {
-        if (providerProbe.current === probe) {
-          const error = err instanceof Error ? err.message : String(err);
-          setState((prev) => ({ ...prev, loadingProviders: false, error }));
-        }
-        return [];
-      })
-      .finally(() => {
-        delete probe.pending;
-      });
-    return probe.pending;
-  }, []);
+          return providers;
+        })
+        .catch((err: unknown) => {
+          if (providerProbe.current === probe) {
+            const error = err instanceof Error ? err.message : String(err);
+            setState((prev) => ({ ...prev, loadingProviders: false, error }));
+          }
+          return [];
+        })
+        .finally(() => {
+          signal?.removeEventListener("abort", abort);
+          delete probe.cancel;
+          delete probe.pending;
+        });
+      return probe.pending;
+    },
+    [],
+  );
 
   const refreshProviders = useCallback(
     () => probeProviders(customConfigs, true),
     [customConfigs, probeProviders],
   );
   const ensureProviders = useCallback(
-    () => probeProviders(customConfigs, false),
+    (signal?: AbortSignal) => probeProviders(customConfigs, false, signal),
     [customConfigs, probeProviders],
   );
 

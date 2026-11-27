@@ -2137,6 +2137,18 @@ async fn install_linux(app: &AppHandle, distribution_id: &str) -> Result<Install
 #[tauri::command]
 pub async fn latex_open_download_page(app: AppHandle, url: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
+    if !matches!(
+        url.as_str(),
+        "https://yihui.org/tinytex/"
+            | "https://tectonic-typesetting.github.io/"
+            | "https://miktex.org/download"
+            | "https://tug.org/texlive/acquire-netinstall.html"
+            | "https://tug.org/mactex/morepackages.html"
+            | "https://tug.org/mactex/"
+            | "https://tug.org/texlive/"
+    ) {
+        return Err("Unknown LaTeX download URL".into());
+    }
     app.opener()
         .open_url(&url, None::<&str>)
         .map_err(|e| format!("Failed to open URL: {}", e))

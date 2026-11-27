@@ -44,6 +44,14 @@ function migrateSettings(parsed: Record<string, unknown>): EditorSettings {
     settings.minimap = { ...DEFAULT_MINIMAP_SETTINGS, ...parsed.minimap };
   }
 
+  // Unversioned profiles did not record whether true was a choice or the old default.
+  const schemaVersion = DEFAULT_EDITOR_SETTINGS.settingsSchemaVersion;
+  const isVersioned =
+    typeof parsed.settingsSchemaVersion === "number" &&
+    parsed.settingsSchemaVersion >= schemaVersion;
+  settings.gitAutoFetchEnabled = isVersioned && parsed.gitAutoFetchEnabled === true;
+  if (!isVersioned) settings.settingsSchemaVersion = schemaVersion;
+
   if (typeof parsed.gitAutoFetchIntervalSeconds === "number") {
     settings.gitAutoFetchIntervalSeconds = Math.min(
       3600,

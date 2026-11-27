@@ -1,5 +1,6 @@
 "use client";
 
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect } from "react";
 
 /**
@@ -8,8 +9,11 @@ import { useEffect } from "react";
  */
 export function ExternalLinkHandler() {
   useEffect(() => {
+    if (!isTauri()) return;
+
     const handleClick = async (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
+      if (!(e.target instanceof Element) || e.target.closest("button")) return;
+      const target = e.target;
       const anchor = target.closest("a");
 
       if (!anchor) return;
@@ -30,11 +34,9 @@ export function ExternalLinkHandler() {
         e.stopPropagation();
 
         try {
-          const { open } = await import("@tauri-apps/plugin-shell");
-          await open(href);
+          await invoke("plugin:opener|open_url", { url: href });
         } catch (err) {
           console.error("Failed to open external link:", err);
-          window.open(href, "_blank");
         }
       }
     };
@@ -51,7 +53,7 @@ export function ExternalLinkHandler() {
       }
 
       if (isExternal && !isSameOrigin) {
-        import("@tauri-apps/plugin-shell").then(({ open }) => open(urlString)).catch(console.error);
+        void invoke("plugin:opener|open_url", { url: urlString }).catch(console.error);
         return null;
       }
 

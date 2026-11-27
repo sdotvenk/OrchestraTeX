@@ -89,7 +89,7 @@ impl CodexClient {
             u64,
             oneshot::Sender<Result<Value, String>>,
         >::new()));
-        let child_arc = Arc::new(Mutex::new(Some(child)));
+        let child_arc = Arc::new(Mutex::new(None));
         let codex_to_local = Arc::new(Mutex::new(HashMap::<String, (String, String)>::new()));
         let active_turns = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let active_assistant_msgs = Arc::new(Mutex::new(
@@ -219,6 +219,9 @@ impl CodexClient {
             .await?;
 
         client.send_notification("initialized", json!({}))?;
+        // Keep the child local until initialization succeeds. Discovery can be cancelled
+        // while the reader still holds a client clone.
+        *child_arc.lock().await = Some(child);
         Ok(client)
     }
 
@@ -676,6 +679,7 @@ pub async fn probe_codex(
     let version = timeout(Duration::from_secs(3), async {
         let out = spawn_cli_command(&bin_path, &["--version".to_string()], "")
             .await
+            .kill_on_drop(true)
             .output()
             .await
             .ok()?;

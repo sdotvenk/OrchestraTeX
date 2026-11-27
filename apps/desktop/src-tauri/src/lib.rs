@@ -9,42 +9,44 @@ use tauri::webview::WebviewWindowBuilder;
 use tauri::{Manager, WebviewUrl};
 use tauri_plugin_opener::OpenerExt;
 
-fn is_external_url(url: &url::Url, dev_port: u16) -> bool {
-    let scheme = url.scheme();
-    if scheme != "http" && scheme != "https" {
-        return false;
+fn is_app_url(url: &url::Url, dev: bool) -> bool {
+    match (url.scheme(), url.host_str(), url.port()) {
+        ("tauri", Some("localhost"), None) => true,
+        ("http" | "https", Some("tauri.localhost"), None) => true,
+        ("http", Some("localhost" | "127.0.0.1"), Some(3000)) => dev,
+        _ => false,
     }
-
-    let host = url.host_str().unwrap_or("");
-    let port = url.port();
-
-    if host == "localhost" || host == "127.0.0.1" {
-        if let Some(p) = port {
-            return p != dev_port;
-        }
-        return false;
-    }
-
-    host != "tauri.localhost"
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_os::init())
         .manage(PtyState::default())
         .manage(AgentManagerState::default())
+        .manage(commands::agent_image::ImageApprovals::default())
         .manage(LaTeXCompilationState::default())
         .manage(Mutex::new(WatcherState::default()))
         .manage(Mutex::new(ProjectState::default()))
+        // The stock asset scope only adds permanent grants. Resolve requests
+        // against the current project's replaceable scope instead.
+        .register_asynchronous_uri_scheme_protocol("project-asset", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(commands::project_assets::respond(&app, request).await);
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             commands::fs::set_project_path,
+            commands::fs::forget_recent_project,
+            commands::fs::export_project_pdf,
+            commands::fs::export_usage_csv,
+            commands::fs::reveal_project_item,
+            commands::fs::open_project_terminal,
             commands::fs::read_file,
             commands::fs::read_file_bytes,
             commands::fs::copy_file_to_path,
@@ -94,6 +96,8 @@ pub fn run() {
             commands::terminal::resize_pty,
             commands::terminal::kill_pty,
             commands::agent::agent_list_providers,
+            commands::agent::agent_cancel_provider_probe,
+            commands::agent_image::authorize_agent_image,
             commands::agent_image::load_agent_image,
             commands::agent::agent_refresh_rate_limits,
             commands::agent::agent_list_threads,
@@ -154,15 +158,17 @@ pub fn run() {
 
             let opener_handle = app_handle.clone();
             builder = builder.on_navigation(move |url| {
-                if is_external_url(url, 3000) {
+                if is_app_url(url, cfg!(debug_assertions)) {
+                    return true;
+                }
+                if matches!(url.scheme(), "http" | "https") {
                     let url_str = url.to_string();
                     let handle = opener_handle.clone();
                     std::thread::spawn(move || {
                         let _ = handle.opener().open_url(&url_str, None::<&str>);
                     });
-                    return false;
                 }
-                true
+                false
             });
 
             let _window = builder.build()?;
@@ -192,41 +198,22 @@ mod tests {
     }
 
     #[test]
-    fn external_https_url_is_external() {
-        assert!(is_external_url(&parse_url("https://example.com"), 3000));
-    }
+    fn app_navigation_accepts_only_the_app_and_dev_server() {
+        assert!(is_app_url(&parse_url("tauri://localhost"), false));
+        assert!(is_app_url(&parse_url("https://tauri.localhost"), false));
+        assert!(is_app_url(&parse_url("http://localhost:3000"), true));
+        assert!(is_app_url(&parse_url("http://127.0.0.1:3000"), true));
 
-    #[test]
-    fn localhost_same_port_is_not_external() {
-        assert!(!is_external_url(&parse_url("http://localhost:3000"), 3000));
-    }
-
-    #[test]
-    fn localhost_different_port_is_external() {
-        assert!(is_external_url(&parse_url("http://localhost:4000"), 3000));
-    }
-
-    #[test]
-    fn tauri_localhost_is_not_external() {
-        assert!(!is_external_url(
-            &parse_url("https://tauri.localhost"),
-            3000
-        ));
-    }
-
-    #[test]
-    fn non_http_scheme_is_not_external() {
-        assert!(!is_external_url(&parse_url("ftp://example.com"), 3000));
-        assert!(!is_external_url(&parse_url("tauri://localhost"), 3000));
-    }
-
-    #[test]
-    fn ip_127_same_port_is_not_external() {
-        assert!(!is_external_url(&parse_url("http://127.0.0.1:3000"), 3000));
-    }
-
-    #[test]
-    fn ip_127_different_port_is_external() {
-        assert!(is_external_url(&parse_url("http://127.0.0.1:4000"), 3000));
+        for url in [
+            "https://example.com",
+            "http://localhost:3000",
+            "http://localhost:4000",
+            "http://tauri.localhost:8080",
+            "file:///local/path",
+            "project-asset://localhost/local/path",
+        ] {
+            assert!(!is_app_url(&parse_url(url), false), "{url}");
+        }
+        assert!(!is_app_url(&parse_url("http://localhost:4000"), true));
     }
 }

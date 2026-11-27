@@ -1,6 +1,7 @@
 "use client";
 
 import { CaretDown } from "@phosphor-icons/react";
+import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatModelDisplayName } from "@/lib/agent/model-display";
 import type { AgentProviderId, ProviderStatus } from "@/lib/agent/types";
@@ -172,19 +173,15 @@ export function UsageDashboard({
     if (!loadedScope || !scopeMatchesCurrent) return;
     setExportStatus(null);
     try {
-      const { save } = await import("@tauri-apps/plugin-dialog");
-      const dest = await save({
-        defaultPath: `orchestratex-usage-${loadedScope.datePreset}.csv`,
-        filters: [{ name: "CSV", extensions: ["csv"] }],
-      });
-      if (!dest) return;
-      const csv = buildUsageCsv(loadedScope.result, {
+      const content = buildUsageCsv(loadedScope.result, {
         rangeLabel: loadedScope.rangeLabel,
         projectLabel: loadedScope.projectLabel,
       });
-      const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-      await writeTextFile(dest, csv);
-      setExportStatus("Exported");
+      const exported = await invoke<boolean>("export_usage_csv", {
+        name: `orchestratex-usage-${loadedScope.datePreset}.csv`,
+        content,
+      });
+      if (exported) setExportStatus("Exported");
     } catch (err) {
       setExportStatus(err instanceof Error ? err.message : "Export failed");
     }

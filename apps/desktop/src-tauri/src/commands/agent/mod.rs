@@ -12,11 +12,12 @@ use binary::find_cli_binary;
 use claude::{probe_claude, run_claude_one_shot, spawn_claude_session, ClaudeSessionHandle};
 use codex::{ensure_codex_client, probe_codex, run_codex_one_shot, CodexClient};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use store::ThreadStore;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::Mutex;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tokio::sync::{oneshot, Mutex};
 use types::{
     now_millis, AgentMessage, AgentPart, AgentProviderId, AgentStreamEvent, AgentThread,
     AttachmentInput, InteractionMode, InteractionResponse, ProviderCustomConfig, ProviderStatus,
@@ -31,6 +32,8 @@ pub struct AgentManagerState {
     acp_clients: Arc<Mutex<HashMap<String, AcpClient>>>,
     rate_limit_cache: Arc<Mutex<HashMap<AgentProviderId, RateLimitsSnapshot>>>,
     worktree_locks: worktree::WorktreeLockMap,
+    provider_probe: Mutex<Option<(String, oneshot::Sender<()>)>>,
+    approved_probe_commands: Mutex<HashSet<(String, Vec<String>)>>,
 }
 
 impl Default for AgentManagerState {
@@ -43,6 +46,8 @@ impl Default for AgentManagerState {
             acp_clients: Arc::new(Mutex::new(HashMap::new())),
             rate_limit_cache: Arc::new(Mutex::new(HashMap::new())),
             worktree_locks: Arc::new(Mutex::new(HashMap::new())),
+            provider_probe: Mutex::new(None),
+            approved_probe_commands: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -132,13 +137,120 @@ fn find_custom_config(
 }
 
 #[tauri::command]
+pub async fn agent_cancel_provider_probe(
+    state: State<'_, AgentManagerState>,
+    request_id: String,
+) -> Result<(), String> {
+    let mut active = state.provider_probe.lock().await;
+    if active.as_ref().is_some_and(|(id, _)| id == &request_id) {
+        active.take();
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn agent_list_providers(
     app: AppHandle,
     state: State<'_, AgentManagerState>,
     custom_configs: Option<Vec<ProviderCustomConfig>>,
+    request_id: String,
 ) -> Result<Vec<ProviderStatus>, String> {
-    let store = state.get_store(&app).await?;
-    let configs = custom_configs.unwrap_or_default();
+    let (cancel, cancelled) = oneshot::channel();
+    *state.provider_probe.lock().await = Some((request_id.clone(), cancel));
+    let result = tokio::select! {
+        biased;
+        _ = cancelled => return Err("Agent discovery cancelled".into()),
+        result = list_providers(&app, &state, custom_configs) => result,
+    };
+    agent_cancel_provider_probe(state, request_id).await?;
+    result
+}
+
+async fn approve_probe_command(
+    app: &AppHandle,
+    state: &AgentManagerState,
+    program: &str,
+    args: &[String],
+) -> Result<Option<String>, String> {
+    let Some(binary) = find_cli_binary(&[], Some(program)).await else {
+        return Ok(None);
+    };
+    let binary = dunce::canonicalize(binary).map_err(|e| e.to_string())?;
+    let program = binary
+        .to_str()
+        .ok_or("The agent executable path must be valid Unicode")?;
+    let identity = (program.to_owned(), args.to_vec());
+    let project = app.state::<std::sync::Mutex<super::fs::ProjectState>>();
+    let in_project =
+        super::fs::open_project_path(&project).is_ok_and(|root| binary.starts_with(root));
+    if !in_project
+        && state
+            .approved_probe_commands
+            .lock()
+            .await
+            .contains(&identity)
+    {
+        return Ok(Some(identity.0));
+    }
+
+    let app = app.clone();
+    let args = serde_json::to_string(args).map_err(|e| e.to_string())?;
+    let message = format!("Allow OrchestraTeX to run this custom agent during detection?\n\n{program}\nArguments: {args}");
+    let approved = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .message(message)
+            .title("Detect custom agent")
+            .buttons(MessageDialogButtons::YesNo)
+            .blocking_show()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if !approved {
+        return Err("Custom agent detection was declined".into());
+    }
+    if !in_project {
+        state
+            .approved_probe_commands
+            .lock()
+            .await
+            .insert(identity.clone());
+    }
+    Ok(Some(identity.0))
+}
+
+async fn list_providers(
+    app: &AppHandle,
+    state: &AgentManagerState,
+    custom_configs: Option<Vec<ProviderCustomConfig>>,
+) -> Result<Vec<ProviderStatus>, String> {
+    let store = state.get_store(app).await?;
+    let mut configs = custom_configs.unwrap_or_default();
+    let mut custom_acp_configured = false;
+    for provider in [
+        AgentProviderId::Claude,
+        AgentProviderId::Codex,
+        AgentProviderId::Antigravity,
+        AgentProviderId::CustomAcp,
+    ] {
+        let Some(config) = configs
+            .iter_mut()
+            .find(|config| config.provider_id == Some(provider))
+        else {
+            continue;
+        };
+        let (program, args): (_, &[_]) = if provider == AgentProviderId::CustomAcp {
+            (
+                &mut config.custom_command,
+                config.custom_args.as_deref().unwrap_or_default(),
+            )
+        } else {
+            (&mut config.binary_path, &[])
+        };
+        if let Some(path) = program.as_deref().filter(|path| !path.trim().is_empty()) {
+            custom_acp_configured |= provider == AgentProviderId::CustomAcp;
+            *program = approve_probe_command(app, state, path, args).await?;
+        }
+    }
 
     let claude_custom = find_custom_config(&configs, AgentProviderId::Claude)
         .and_then(|c| c.binary_path.as_deref());
@@ -147,7 +259,7 @@ pub async fn agent_list_providers(
     let agy_cfg = find_custom_config(&configs, AgentProviderId::Antigravity);
     let custom_acp_cfg = find_custom_config(&configs, AgentProviderId::CustomAcp);
 
-    let cached_claude = state.claude_rate_limits(&app).await;
+    let cached_claude = state.claude_rate_limits(app).await;
 
     let (claude_st, codex_st, agy_st, custom_st) = tokio::join!(
         probe_claude(claude_custom, cached_claude),
@@ -163,11 +275,11 @@ pub async fn agent_list_providers(
     );
 
     let mut list = vec![claude_st, codex_st, agy_st];
-    if custom_acp_cfg
-        .and_then(|c| c.custom_command.as_deref())
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
-    {
+    if custom_acp_configured {
+        let mut custom_st = custom_st;
+        if custom_acp_cfg.is_some_and(|config| config.custom_command.is_none()) {
+            custom_st.auth_error = Some("Custom ACP executable was not found".to_string());
+        }
         list.push(custom_st);
     }
 

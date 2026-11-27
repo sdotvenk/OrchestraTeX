@@ -42,6 +42,7 @@ export interface EditorSettings {
   formatOnPaste: boolean;
 
   // Git
+  settingsSchemaVersion: number;
   gitAutoFetchEnabled: boolean;
   gitAutoFetchIntervalSeconds: number;
 
@@ -94,6 +95,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   formatOnPaste: false,
 
   // Git
+  settingsSchemaVersion: 1,
   gitAutoFetchEnabled: false,
   gitAutoFetchIntervalSeconds: 120,
 

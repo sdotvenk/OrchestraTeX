@@ -544,6 +544,7 @@ export const AgentPanel = memo(function AgentPanel({
             defaultRuntimeMode={agentSettings.defaultRuntimeMode}
             draftInjection={draftInjection}
             onDraftConsumed={onDraftConsumed}
+            onAgentInteraction={() => void agent.ensureProviders()}
             onSendMessage={handleSend}
             onQueueMessage={agent.queueMessage}
             onRemoveQueuedMessage={agent.removeQueuedMessage}

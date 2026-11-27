@@ -845,6 +845,7 @@ pub async fn probe_acp(
         version = timeout(Duration::from_secs(3), async {
             let out = spawn_cli_command(&bin_path, &["--version".to_string()], "")
                 .await
+                .kill_on_drop(true)
                 .output()
                 .await
                 .ok()?;
@@ -893,6 +894,7 @@ pub async fn probe_acp(
             Duration::from_secs(4),
             spawn_cli_command(&bin_path, &["models".to_string()], "")
                 .await
+                .kill_on_drop(true)
                 .output(),
         )
         .await
@@ -932,7 +934,8 @@ async fn probe_acp_stdio(
     args: &[String],
 ) -> Result<(Value, Result<Value, String>), String> {
     let mut cmd = spawn_cli_command(bin_path, args, "").await;
-    cmd.stdin(Stdio::piped())
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 

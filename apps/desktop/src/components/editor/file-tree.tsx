@@ -1,8 +1,8 @@
 "use client";
 
+import { invoke } from "@tauri-apps/api/core";
 import { normalize } from "@tauri-apps/api/path";
 import { platform } from "@tauri-apps/plugin-os";
-import { Command } from "@tauri-apps/plugin-shell";
 import {
   createContext,
   memo,
@@ -19,63 +19,12 @@ import { Tree } from "react-arborist";
 import { createPortal } from "react-dom";
 import { pathSync } from "@/lib/path";
 
-async function runCommand(cmd: string, args: string[]): Promise<boolean> {
-  try {
-    const result = await Command.create(cmd, args).execute();
-    return result.code === 0;
-  } catch {
-    return false;
-  }
+function revealInFileManager(path: string): Promise<void> {
+  return invoke("reveal_project_item", { path });
 }
 
-// Reveal file/folder in system file manager
-async function revealInFileManager(path: string): Promise<void> {
-  const os = platform();
-  const normalizedPath = await normalize(path);
-
-  if (os === "macos") {
-    // macOS: open -R reveals the item in Finder
-    const ok = await runCommand("open", ["-R", normalizedPath]);
-    if (!ok) {
-      await runCommand("open", [normalizedPath]);
-    }
-  } else if (os === "windows") {
-    // Windows: explorer /select, requires the path as part of the argument
-    // Pass /select,<path> as a single argument (Tauri will handle quoting)
-    await runCommand("explorer", [`/select,${normalizedPath}`]);
-  } else {
-    // Linux: xdg-open opens the containing folder
-    const parentPath = pathSync.dirname(normalizedPath) || normalizedPath;
-    const ok = await runCommand("xdg-open", [parentPath]);
-    if (!ok) {
-      await runCommand("gio", ["open", parentPath]);
-    }
-  }
-}
-
-// Open folder in system terminal
-async function openInTerminal(folderPath: string): Promise<void> {
-  const os = platform();
-  const normalizedPath = await normalize(folderPath);
-
-  if (os === "macos") {
-    // macOS: open Terminal.app at the folder
-    await runCommand("open", ["-a", "Terminal", normalizedPath]);
-  } else if (os === "windows") {
-    // Windows: open cmd or Windows Terminal at the folder
-    // Try Windows Terminal first, fall back to cmd
-    const wtOk = await runCommand("wt", ["-d", normalizedPath]);
-    if (!wtOk) {
-      await runCommand("cmd", ["/c", "start", "cmd", "/k", `cd /d "${normalizedPath}"`]);
-    }
-  } else {
-    // Linux: try common terminal emulators
-    const terminals = ["gnome-terminal", "konsole", "xfce4-terminal", "xterm"];
-    for (const term of terminals) {
-      const ok = await runCommand(term, ["--working-directory", normalizedPath]);
-      if (ok) break;
-    }
-  }
+function openInTerminal(path: string): Promise<void> {
+  return invoke("open_project_terminal", { path });
 }
 
 // Copy text to clipboard
@@ -1140,22 +1089,10 @@ function FileTreeInner({
             }
             if (!projectPath) return;
             try {
-              const { open } = await import("@tauri-apps/plugin-dialog");
-              const { invoke } = await import("@tauri-apps/api/core");
-              const selected = await open({ multiple: true });
-              if (!selected) return;
-              const paths = Array.isArray(selected) ? selected : [selected];
-              const destDir = pathSync.join(projectPath, node.path);
-              await Promise.all(
-                paths.map((src) => {
-                  const fileName = src.split(/[\\/]/).pop() ?? "file";
-                  return invoke("copy_file_to_path", {
-                    sourcePath: src,
-                    destPath: pathSync.join(destDir, fileName),
-                  });
-                }),
-              );
-              onRefresh?.();
+              const imported = await invoke<string[]>("import_external_file", {
+                directory: node.path,
+              });
+              if (imported.length > 0) onRefresh?.();
             } catch (error) {
               console.error("Failed to import files:", error);
             }

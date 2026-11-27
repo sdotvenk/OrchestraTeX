@@ -12,7 +12,7 @@ import {
   useMemo,
   useState,
 } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -34,6 +34,14 @@ function extractTextContent(node: ReactNode): string {
     return extractTextContent(node.props.children);
   }
   return "";
+}
+
+function containsImage(node: ExtraProps["node"]): boolean {
+  return (
+    node?.children.some(
+      (child) => child.type === "element" && (child.tagName === "img" || containsImage(child)),
+    ) ?? false
+  );
 }
 
 function CodeBlock({ language, code }: { language: string; code: string }) {
@@ -94,12 +102,18 @@ function RemoteMarkdownImage({ url, alt, title }: { url: URL; alt: string; title
 
   const load = async (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
+    event.stopPropagation();
+    if (!event.nativeEvent.isTrusted) return;
     setLoading(true);
     setError(undefined);
     try {
-      const response = await invoke<ArrayBuffer | number[]>("load_agent_image", { url: url.href });
-      const bytes = Array.isArray(response) ? Uint8Array.from(response) : response;
-      setImage(new Blob([bytes]));
+      const token = await invoke<string>("authorize_agent_image", { url: url.href });
+      const response = await invoke<ArrayBuffer | number[]>("load_agent_image", { token });
+      const bytes = Array.isArray(response) ? Uint8Array.from(response) : new Uint8Array(response);
+      const separator = bytes.indexOf(0);
+      if (separator < 1) throw new Error("Invalid image response");
+      const type = new TextDecoder().decode(bytes.subarray(0, separator));
+      setImage(new Blob([bytes.subarray(separator + 1)], { type }));
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -113,7 +127,7 @@ function RemoteMarkdownImage({ url, alt, title }: { url: URL; alt: string; title
       <img
         src={src}
         alt={alt}
-        title={title}
+        title={title ? `${title} — ${url.href}` : url.href}
         className="max-w-full rounded-md"
         onError={() => {
           setImage(null);
@@ -126,7 +140,13 @@ function RemoteMarkdownImage({ url, alt, title }: { url: URL; alt: string; title
 
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
-      <button type="button" className="btn btn-secondary btn-sm" onClick={load} disabled={loading}>
+      <button
+        type="button"
+        className="btn btn-secondary btn-sm"
+        title={url.href}
+        onClick={load}
+        disabled={loading}
+      >
         {loading ? "Loading image…" : `Load image from ${url.hostname}`}
       </button>
       {(alt || error) && <span className="text-xs text-muted">{error || alt}</span>}
@@ -149,7 +169,11 @@ function MarkdownImage({
   if (/^https?:|^[/\\]{2}/i.test(normalized)) {
     try {
       const url = new URL(normalized, "https://tauri.localhost");
-      return <RemoteMarkdownImage key={url.href} url={url} alt={alt} title={title} />;
+      return url.protocol === "https:" ? (
+        <RemoteMarkdownImage key={url.href} url={url} alt={alt} title={title} />
+      ) : (
+        <span title={url.href}>{alt || "Remote images require HTTPS"}</span>
+      );
     } catch {
       return alt;
     }
@@ -169,7 +193,7 @@ export const MarkdownText = memo(function MarkdownText({
 }: MarkdownTextProps) {
   const fileSet = useMemo(() => new Set(projectFiles), [projectFiles]);
 
-  const components = useMemo(() => {
+  const components = useMemo<Components>(() => {
     const matchProjectFile = (token: string): string | null => {
       const clean = token.trim().replace(/^`|`$/g, "").replace(/^\.\//, "");
       if (!clean) return null;
@@ -266,16 +290,25 @@ export const MarkdownText = memo(function MarkdownText({
       td({ children }: { children?: ReactNode }) {
         return <td className="px-2.5 py-1.5 border-b border-border/60">{children}</td>;
       },
-      a({ href, children }: { href?: string; children?: ReactNode }) {
-        return (
+      a({ href, children, node }) {
+        const hasImage = containsImage(node);
+        const link = (
           <a
             href={href}
             target="_blank"
             rel="noopener noreferrer"
             className="text-accent underline underline-offset-2 hover:text-accent-hover"
           >
-            {children}
+            {hasImage ? "Open image link" : children}
           </a>
+        );
+        return hasImage ? (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            {children}
+            {link}
+          </span>
+        ) : (
+          link
         );
       },
     };

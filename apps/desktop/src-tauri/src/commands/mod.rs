@@ -4,6 +4,7 @@ pub mod checkpoints;
 pub mod fs;
 pub mod git;
 pub mod latex;
+pub mod project_assets;
 pub mod terminal;
 pub mod update;
 pub mod util;

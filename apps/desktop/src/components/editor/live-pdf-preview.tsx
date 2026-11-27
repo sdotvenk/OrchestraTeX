@@ -181,15 +181,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
   const handleDownloadPdf = async () => {
     if (!pdfPath) return;
-    const defaultName = pdfPath.split(/[\\/]/).pop() ?? "paper.pdf";
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const dest = await save({
-      defaultPath: defaultName,
-      filters: [{ name: "PDF Document", extensions: ["pdf"] }],
-    });
-    if (dest) {
-      await invoke("copy_file_to_path", { sourcePath: pdfPath, destPath: dest });
-    }
+    await invoke("export_project_pdf", { sourcePath: pdfPath }).catch(console.error);
   };
 
   const mainFileName = mainFile ? (mainFile.split("/").pop() ?? mainFile) : "Select…";

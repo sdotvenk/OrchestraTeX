@@ -50,6 +50,7 @@ interface AgentComposerProps {
   defaultRuntimeMode: RuntimeMode;
   draftInjection?: AgentDraftInjection | null;
   onDraftConsumed?: () => void;
+  onAgentInteraction: () => void;
   onSendMessage: (content: string, attachments?: AttachmentInput[]) => Promise<void>;
   onQueueMessage: (threadId: string, content: string, attachments?: AttachmentInput[]) => void;
   onRemoveQueuedMessage: (threadId: string, queueId: string) => void;
@@ -117,6 +118,7 @@ export function AgentComposer({
   defaultRuntimeMode,
   draftInjection,
   onDraftConsumed,
+  onAgentInteraction,
   onSendMessage,
   onQueueMessage,
   onRemoveQueuedMessage,
@@ -910,6 +912,7 @@ export function AgentComposer({
         <div className="pb-1.5">
           <textarea
             ref={textareaRef}
+            onFocus={onAgentInteraction}
             value={text}
             onChange={(e) => {
               setDismissedPopoverKey(null);
@@ -945,7 +948,10 @@ export function AgentComposer({
               aria-haspopup="dialog"
               aria-controls={settingsOpen ? menuId : undefined}
               aria-expanded={settingsOpen}
-              onClick={() => setSettingsOpen((open) => !open)}
+              onClick={() => {
+                if (!settingsOpen) onAgentInteraction();
+                setSettingsOpen(!settingsOpen);
+              }}
               className={`h-7 px-2.5 rounded-[7px] bg-subtle inline-flex items-center gap-1.5 text-[12px] transition-colors min-w-0 ${
                 settingsOpen ? "ring-[1.5px] ring-foreground" : "hover:bg-sunken"
               }`}

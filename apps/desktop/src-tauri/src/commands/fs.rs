@@ -4,10 +4,12 @@ use notify::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
@@ -29,7 +31,6 @@ pub struct FileChangeEvent {
 
 pub struct WatcherState {
     watcher: Option<RecommendedWatcher>,
-    watched_path: Option<String>,
     last_events: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
@@ -37,7 +38,6 @@ impl Default for WatcherState {
     fn default() -> Self {
         Self {
             watcher: None,
-            watched_path: None,
             last_events: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -46,34 +46,43 @@ impl Default for WatcherState {
 #[derive(Default)]
 pub struct ProjectState {
     pub project_path: Option<String>,
+    asset_scope: Option<tauri::scope::fs::Scope>,
 }
 
 pub(crate) fn validate_path_within_project(path: &str, project_path: &str) -> Result<(), String> {
-    let canonical_project =
-        std::fs::canonicalize(project_path).map_err(|e| format!("Invalid project path: {}", e))?;
+    canonical_project_path(Path::new(path), project_path).map(|_| ())
+}
 
-    // A new file can have several missing parent directories. Resolve the
-    // closest existing ancestor, rejecting dangling symlinks and any unresolved `..`.
-    let mut ancestor = Path::new(path);
-    let canonical_ancestor = loop {
+fn canonical_project_path(path: &Path, project_path: &str) -> Result<PathBuf, String> {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err("Invalid absolute project path".into());
+    }
+    let root =
+        dunce::canonicalize(project_path).map_err(|e| format!("Invalid project path: {e}"))?;
+
+    // Resolve the nearest existing ancestor first, including dangling symlinks.
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    let canonical = loop {
         match std::fs::symlink_metadata(ancestor) {
             Ok(_) => {
-                break std::fs::canonicalize(ancestor)
-                    .map_err(|e| format!("Invalid target path: {e}"))?;
+                break dunce::canonicalize(ancestor)
+                    .map_err(|e| format!("Invalid target path: {e}"))?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                ancestor.file_name().ok_or("Invalid target path")?;
+                missing.push(ancestor.file_name().ok_or("Invalid target path")?);
                 ancestor = ancestor.parent().ok_or("Invalid parent directory")?;
             }
             Err(e) => return Err(format!("Invalid target path: {e}")),
         }
     };
 
-    if !canonical_ancestor.starts_with(&canonical_project) {
-        return Err("Access denied: path is outside project directory".to_string());
+    if !canonical.starts_with(&root) {
+        return Err("Access denied: path is outside project directory".into());
     }
-
-    Ok(())
+    let mut canonical = canonical;
+    canonical.extend(missing.into_iter().rev());
+    Ok(canonical)
 }
 
 const IGNORED_DIRS: &[&str] = &[
@@ -119,32 +128,183 @@ async fn write_utf8_file(path: &str, content: &str) -> Result<(), String> {
     file.flush().await.map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub async fn set_project_path(
-    state: tauri::State<'_, Mutex<ProjectState>>,
+#[derive(Serialize)]
+pub struct OpenProject {
     path: String,
-) -> Result<Vec<FileNode>, String> {
-    let canonical = fs::canonicalize(&path)
-        .await
-        .map_err(|e| format!("Invalid project path: {e}"))?;
-
-    if !canonical.is_dir() {
-        return Err("Project path must be a directory".to_string());
-    }
-
-    let root = canonical.to_string_lossy().into_owned();
-    let files = get_file_tree_inner(&root, root.clone()).await?;
-    state.lock().map_err(|e| e.to_string())?.project_path = Some(root);
-    Ok(files)
+    files: Vec<FileNode>,
 }
 
-fn open_project_path(state: &Mutex<ProjectState>) -> Result<String, String> {
-    state
+const MAX_RECENT_PROJECTS: usize = 10;
+static APPROVED_PROJECTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) async fn validate_project_root(app: &AppHandle, root: &Path) -> Result<(), String> {
+    let app_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&app_dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let app_dir = dunce::canonicalize(app_dir).map_err(|e| e.to_string())?;
+    if root.starts_with(&app_dir) || app_dir.starts_with(root) {
+        return Err("Select a project folder outside the application's data directory".into());
+    }
+    Ok(())
+}
+
+async fn approved_projects(app: &AppHandle) -> Result<(PathBuf, Vec<String>), String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let file = dir.join("approved-projects.json");
+    let paths = match fs::read(&file).await {
+        Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok((file, paths))
+}
+
+async fn save_approved_projects(file: &Path, paths: &[String]) -> Result<(), String> {
+    fs::create_dir_all(file.parent().ok_or("Invalid app data directory")?)
+        .await
+        .map_err(|e| e.to_string())?;
+    let temp = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let contents = serde_json::to_vec(paths).map_err(|e| e.to_string())?;
+    let result = async {
+        fs::write(&temp, contents).await?;
+        fs::rename(&temp, file).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = fs::remove_file(temp).await;
+    }
+    result.map_err(|e| e.to_string())
+}
+
+pub(crate) async fn remember_project(app: &AppHandle, root: &Path) -> Result<(), String> {
+    let _guard = APPROVED_PROJECTS.lock().await;
+    let (file, mut paths) = approved_projects(app).await?;
+    let path = root
+        .to_str()
+        .ok_or("The project path must be valid Unicode")?;
+    paths.retain(|entry| entry != path);
+    paths.insert(0, path.to_owned());
+    paths.truncate(MAX_RECENT_PROJECTS);
+    save_approved_projects(&file, &paths).await
+}
+
+#[tauri::command]
+pub async fn forget_recent_project(app: AppHandle, path: Option<String>) -> Result<(), String> {
+    let _guard = APPROVED_PROJECTS.lock().await;
+    let (file, mut paths) = approved_projects(&app).await?;
+    paths.retain(|entry| path.as_ref().is_some_and(|path| entry != path));
+    save_approved_projects(&file, &paths).await
+}
+
+async fn choose_project_folder(
+    app: &AppHandle,
+    title: &'static str,
+    initial: Option<String>,
+) -> Result<Option<PathBuf>, String> {
+    let app = app.clone();
+    let choice = tokio::task::spawn_blocking(move || {
+        let mut dialog = app.dialog().file().set_title(title);
+        if let Some(path) = initial.filter(|path| Path::new(path).is_absolute()) {
+            dialog = dialog.set_directory(path);
+        }
+        dialog.blocking_pick_folder().map(|path| path.into_path())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .transpose()
+    .map_err(|e| e.to_string())?;
+
+    match choice {
+        Some(path) => dunce::canonicalize(path)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub async fn set_project_path(
+    app: AppHandle,
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    watcher: tauri::State<'_, Mutex<WatcherState>>,
+    path: Option<String>,
+) -> Result<Option<OpenProject>, String> {
+    let (_, approved) = approved_projects(&app).await?;
+    let recent = path
+        .as_ref()
+        .filter(|path| approved.contains(path))
+        .and_then(|path| {
+            dunce::canonicalize(path)
+                .ok()
+                .filter(|resolved| resolved.as_path() == Path::new(path))
+        });
+    let root = match recent {
+        Some(root) => root,
+        None => match choose_project_folder(&app, "Select LaTeX Project", path).await? {
+            Some(root) => root,
+            None => return Ok(None),
+        },
+    };
+    let _write_guard = PROJECT_WRITES.lock().await;
+    validate_project_root(&app, &root).await?;
+    let root_text = root
+        .to_str()
+        .ok_or("The project path must be valid Unicode")?
+        .to_owned();
+    let files = get_file_tree_inner(&root_text, root_text.clone()).await?;
+    let scope = tauri::scope::fs::Scope::new(&app, &app.config().app.security.asset_protocol.scope)
+        .map_err(|e| e.to_string())?;
+    scope
+        .allow_directory(&root, true)
+        .map_err(|e| e.to_string())?;
+    remember_project(&app, &root).await?;
+    let mut state = state.lock().map_err(|e| e.to_string())?;
+    stop_watch(watcher)?;
+    state.project_path = Some(root_text.clone());
+    state.asset_scope = Some(scope);
+    Ok(Some(OpenProject {
+        path: root_text,
+        files,
+    }))
+}
+
+pub(crate) async fn read_project_asset(app: &AppHandle, path: &Path) -> Result<Vec<u8>, String> {
+    let state = app.state::<Mutex<ProjectState>>();
+    let validated = {
+        let state = state.lock().map_err(|e| e.to_string())?;
+        let project = state.project_path.as_deref().ok_or("No project open")?;
+        ensure_project_identity(Path::new(project))?;
+        let validated = canonical_project_path(path, project)?;
+        if !state
+            .asset_scope
+            .as_ref()
+            .is_some_and(|scope| scope.is_allowed(&validated))
+        {
+            return Err("Asset is outside the current project scope".into());
+        }
+        validated
+    };
+    read_bytes(&validated).await
+}
+
+pub(crate) fn open_project_path(state: &Mutex<ProjectState>) -> Result<String, String> {
+    let project = state
         .lock()
         .map_err(|e| e.to_string())?
         .project_path
         .clone()
-        .ok_or_else(|| "No project open".to_string())
+        .ok_or("No project open")?;
+    ensure_project_identity(Path::new(&project))?;
+    Ok(project)
+}
+
+fn ensure_project_identity(path: &Path) -> Result<(), String> {
+    let canonical = dunce::canonicalize(path).map_err(|e| format!("Invalid project path: {e}"))?;
+    if canonical != path {
+        return Err("The project folder moved. Open it again to continue".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -152,19 +312,10 @@ pub async fn read_file(
     state: tauri::State<'_, Mutex<ProjectState>>,
     path: String,
 ) -> Result<String, String> {
-    let project_path = {
-        let state_guard = state.lock().map_err(|e| e.to_string())?;
-        state_guard
-            .project_path
-            .clone()
-            .ok_or_else(|| "No project open".to_string())?
-    };
-
-    validate_path_within_project(&path, &project_path)?;
-
+    let path = canonical_project_path(Path::new(&path), &open_project_path(&state)?)?;
     let metadata = fs::metadata(&path).await.map_err(|e| e.to_string())?;
-    if metadata.is_dir() {
-        return Err("Cannot read directory as file".to_string());
+    if !metadata.is_file() {
+        return Err("Path must be a regular file".into());
     }
     fs::read_to_string(&path).await.map_err(|e| e.to_string())
 }
@@ -174,23 +325,39 @@ pub async fn read_file_bytes(
     state: tauri::State<'_, Mutex<ProjectState>>,
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
-    let project_path = {
-        let state_guard = state.lock().map_err(|e| e.to_string())?;
-        state_guard
-            .project_path
-            .clone()
-            .ok_or_else(|| "No project open".to_string())?
-    };
+    let path = canonical_project_path(Path::new(&path), &open_project_path(&state)?)?;
+    Ok(tauri::ipc::Response::new(read_bytes(&path).await?))
+}
 
-    validate_path_within_project(&path, &project_path)?;
-
-    let metadata = fs::metadata(&path).await.map_err(|e| e.to_string())?;
-    if metadata.is_dir() {
-        return Err("Cannot read directory as binary file".to_string());
+async fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    if !fs::metadata(path)
+        .await
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
+        return Err("Path must be a regular file".into());
     }
+    fs::read(path).await.map_err(|e| e.to_string())
+}
 
-    let bytes = fs::read(&path).await.map_err(|e| e.to_string())?;
-    Ok(tauri::ipc::Response::new(bytes))
+async fn copy_file(source: &Path, dest: &Path) -> Result<(), String> {
+    if source == dest {
+        return Ok(());
+    }
+    if !fs::metadata(source)
+        .await
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
+        return Err("Source must be a regular file".into());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    fs::copy(source, dest).await.map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -199,100 +366,197 @@ pub async fn copy_file_to_path(
     source_path: String,
     dest_path: String,
 ) -> Result<(), String> {
-    let project_path = {
-        let state_guard = state.lock().map_err(|e| e.to_string())?;
-        state_guard
-            .project_path
-            .clone()
-            .ok_or_else(|| "No project open".to_string())?
+    let _write_guard = PROJECT_WRITES.lock().await;
+    let project = open_project_path(&state)?;
+    let source = canonical_project_path(Path::new(&source_path), &project)?;
+    let dest = canonical_project_path(Path::new(&dest_path), &project)?;
+    copy_file(&source, &dest).await
+}
+
+async fn save_dialog(
+    app: AppHandle,
+    title: &'static str,
+    name: String,
+    filter: &'static str,
+    ext: &'static str,
+) -> Result<Option<PathBuf>, String> {
+    let selected = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title(title)
+            .set_file_name(name)
+            .add_filter(filter, &[ext])
+            .blocking_save_file()
+            .map(|path| path.into_path())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .transpose()
+    .map_err(|e| e.to_string())?;
+    let Some(path) = selected else {
+        return Ok(None);
     };
-
-    validate_path_within_project(&source_path, &project_path)?;
-
-    if let Some(parent) = Path::new(&dest_path).parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|e| e.to_string())?;
+    match fs::symlink_metadata(&path).await {
+        Ok(metadata) if !metadata.is_file() => {
+            Err("Export destination must be a regular file".into())
         }
+        Ok(_) => Ok(Some(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
+        Err(e) => Err(e.to_string()),
     }
+}
 
-    fs::copy(&source_path, &dest_path)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+#[tauri::command]
+pub async fn export_project_pdf(
+    app: AppHandle,
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    source_path: String,
+) -> Result<bool, String> {
+    let project = open_project_path(&state)?;
+    let source = Path::new(&source_path);
+    canonical_project_path(source, &project)?;
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid PDF path")?;
+    if !source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        return Err("Select a PDF from the current project".into());
+    }
+    let Some(dest) = save_dialog(app, "Export PDF", name.into(), "PDF", "pdf").await? else {
+        return Ok(false);
+    };
+    let _write_guard = PROJECT_WRITES.lock().await;
+    if open_project_path(&state)? != project {
+        return Err("The active project changed".into());
+    }
+    let source = canonical_project_path(source, &project)?;
+    copy_file(&source, &dest).await?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn export_usage_csv(
+    app: AppHandle,
+    name: String,
+    content: String,
+) -> Result<bool, String> {
+    if !matches!(
+        Path::new(&name).components().collect::<Vec<_>>().as_slice(),
+        [Component::Normal(_)]
+    ) {
+        return Err("Invalid CSV file name".into());
+    }
+    let Some(dest) = save_dialog(app, "Export usage CSV", name, "CSV", "csv").await? else {
+        return Ok(false);
+    };
+    fs::write(dest, content).await.map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]
 pub async fn import_external_file(
+    app: AppHandle,
     state: tauri::State<'_, Mutex<ProjectState>>,
-    source_path: String,
-    dest_relative_path: String,
-) -> Result<String, String> {
-    let project_path = {
-        let state_guard = state.lock().map_err(|e| e.to_string())?;
-        state_guard
-            .project_path
-            .clone()
-            .ok_or_else(|| "No project open".to_string())?
-    };
+    directory: Option<String>,
+) -> Result<Vec<String>, String> {
+    let project = open_project_path(&state)?;
+    let dest_dir = Path::new(&project).join(directory.unwrap_or_default());
+    canonical_project_path(&dest_dir, &project)?;
+    let selected = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Import files into project")
+            .blocking_pick_files()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .unwrap_or_default();
 
-    let src = Path::new(&source_path);
-    if !src.exists() || !src.is_file() {
-        return Err(format!("Source file does not exist: {}", source_path));
+    let _write_guard = PROJECT_WRITES.lock().await;
+    if open_project_path(&state)? != project {
+        return Err("The active project changed".into());
+    }
+    let mut imported = Vec::new();
+    for source in selected {
+        let source = source.into_path().map_err(|e| e.to_string())?;
+        let name = source.file_name().ok_or("Invalid source file name")?;
+        let dest = dest_dir.join(name);
+        let canonical_dest = canonical_project_path(&dest, &project)?;
+        let canonical_source = dunce::canonicalize(&source).map_err(|e| e.to_string())?;
+        if canonical_source != canonical_dest {
+            copy_file(&canonical_source, &canonical_dest).await?;
+        }
+        let relative = dest.strip_prefix(&project).map_err(|e| e.to_string())?;
+        imported.push(relative.to_string_lossy().replace('\\', "/"));
+    }
+    Ok(imported)
+}
+
+#[tauri::command]
+pub async fn reveal_project_item(
+    app: AppHandle,
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    path: String,
+) -> Result<(), String> {
+    let path = canonical_project_path(Path::new(&path), &open_project_path(&state)?)?;
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn open_project_terminal(
+    app: AppHandle,
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    path: String,
+) -> Result<(), String> {
+    let path = canonical_project_path(Path::new(&path), &open_project_path(&state)?)?;
+    if !path.is_dir() {
+        return Err("Select a project directory".into());
+    }
+    #[cfg(target_os = "macos")]
+    return app
+        .opener()
+        .open_path(path.to_string_lossy(), Some("Terminal"))
+        .map_err(|e| e.to_string());
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        if tokio::process::Command::new("wt.exe")
+            .arg("-d")
+            .arg(&path)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+        return tokio::process::Command::new("cmd.exe")
+            .current_dir(&path)
+            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string());
     }
 
-    let normalized_rel = dest_relative_path
-        .trim()
-        .replace('\\', "/")
-        .trim_start_matches('/')
-        .to_string();
-    if normalized_rel.is_empty() {
-        return Err("Destination path cannot be empty".to_string());
-    }
-
-    let rel_path = Path::new(&normalized_rel);
-    for component in rel_path.components() {
-        match component {
-            std::path::Component::ParentDir
-            | std::path::Component::RootDir
-            | std::path::Component::Prefix(_) => {
-                return Err("Access denied: invalid relative destination path".to_string());
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = app;
+        for program in ["gnome-terminal", "konsole", "xfce4-terminal", "xterm"] {
+            if tokio::process::Command::new(program)
+                .current_dir(&path)
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
             }
-            _ => {}
         }
+        Err("Could not find a terminal application".into())
     }
-
-    let dest_full = Path::new(&project_path).join(rel_path);
-    if let Some(parent) = dest_full.parent() {
-        // Ensure any existing ancestor doesn't escape project_path via symlink before creating dirs
-        let mut ancestor = parent.to_path_buf();
-        while !ancestor.exists() {
-            match ancestor.parent() {
-                Some(p) => ancestor = p.to_path_buf(),
-                None => break,
-            }
-        }
-        let canonical_project = std::fs::canonicalize(&project_path)
-            .map_err(|e| format!("Invalid project path: {}", e))?;
-        let canonical_ancestor =
-            std::fs::canonicalize(&ancestor).map_err(|e| format!("Invalid parent path: {}", e))?;
-        if !canonical_ancestor.starts_with(&canonical_project) {
-            return Err("Access denied: destination is outside project directory".to_string());
-        }
-
-        if !parent.exists() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-    }
-
-    let dest_str = dest_full.to_string_lossy().to_string();
-    validate_path_within_project(&dest_str, &project_path)?;
-
-    fs::copy(src, &dest_full).await.map_err(|e| e.to_string())?;
-    Ok(normalized_rel)
 }
 
 #[tauri::command]
@@ -303,18 +567,12 @@ pub async fn write_file(
     encoding: Option<String>,
     expected_content: Option<String>,
 ) -> Result<(), String> {
-    let project_path = {
-        let state_guard = state.lock().map_err(|e| e.to_string())?;
-        state_guard
-            .project_path
-            .clone()
-            .ok_or_else(|| "No project open".to_string())?
-    };
-
-    validate_path_within_project(&path, &project_path)?;
-
     ensure_utf8_encoding(encoding.as_deref())?;
     let _write_guard = PROJECT_WRITES.lock().await;
+    let project_path = open_project_path(&state)?;
+    let path = canonical_project_path(Path::new(&path), &project_path)?
+        .to_string_lossy()
+        .into_owned();
     if let Some(expected) = expected_content {
         let current = fs::read_to_string(&path).await.map_err(|e| e.to_string())?;
         if current != expected {
@@ -325,12 +583,13 @@ pub async fn write_file(
 }
 
 #[tauri::command]
-pub async fn create_latex_project(directory: String) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt;
-
-    let root = fs::canonicalize(&directory)
-        .await
-        .map_err(|e| e.to_string())?;
+pub async fn create_latex_project(app: AppHandle) -> Result<Option<String>, String> {
+    let Some(root) = choose_project_folder(&app, "Choose a folder for the project", None).await?
+    else {
+        return Ok(None);
+    };
+    let _write_guard = PROJECT_WRITES.lock().await;
+    validate_project_root(&app, &root).await?;
     let main_file = root.join("main.tex");
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -339,12 +598,22 @@ pub async fn create_latex_project(directory: String) -> Result<(), String> {
         .await
         .map_err(|e| format!("Could not create main.tex: {e}"))?;
     let template = b"\\documentclass{article}\n\n\\begin{document}\n\n\\end{document}\n";
-    if let Err(error) = file.write_all(template).await {
+    let written = async {
+        file.write_all(template).await?;
+        file.flush().await
+    }
+    .await;
+    if let Err(error) = written {
         drop(file);
         let _ = fs::remove_file(&main_file).await;
         return Err(error.to_string());
     }
-    Ok(())
+    if let Err(error) = remember_project(&app, &root).await {
+        drop(file);
+        let _ = fs::remove_file(main_file).await;
+        return Err(error);
+    }
+    Ok(Some(root.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -353,6 +622,7 @@ pub async fn create_file(
     path: String,
     encoding: Option<String>,
 ) -> Result<(), String> {
+    let _write_guard = PROJECT_WRITES.lock().await;
     create_file_inner(&open_project_path(&state)?, &path, encoding).await
 }
 
@@ -362,19 +632,18 @@ async fn create_file_inner(
     encoding: Option<String>,
 ) -> Result<(), String> {
     ensure_utf8_encoding(encoding.as_deref())?;
-    validate_path_within_project(path, project_path)?;
+    let canonical = canonical_project_path(Path::new(path), project_path)?;
 
-    if let Some(parent) = Path::new(path).parent() {
+    if let Some(parent) = canonical.parent() {
         fs::create_dir_all(parent)
             .await
             .map_err(|e| e.to_string())?;
     }
 
-    validate_path_within_project(path, project_path)?;
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)
+        .open(canonical)
         .await
         .map(|_| ())
         .map_err(|e| match e.kind() {
@@ -384,7 +653,6 @@ async fn create_file_inner(
 }
 
 async fn duplicate_file_inner(project_path: &str, path: &str) -> Result<String, String> {
-    let _write_guard = PROJECT_WRITES.lock().await;
     let root = fs::canonicalize(project_path)
         .await
         .map_err(|e| format!("Invalid project path: {e}"))?;
@@ -448,13 +716,8 @@ pub async fn duplicate_file(
     state: tauri::State<'_, Mutex<ProjectState>>,
     path: String,
 ) -> Result<String, String> {
-    let project_path = state
-        .lock()
-        .map_err(|e| e.to_string())?
-        .project_path
-        .clone()
-        .ok_or("No project open")?;
-    duplicate_file_inner(&project_path, &path).await
+    let _write_guard = PROJECT_WRITES.lock().await;
+    duplicate_file_inner(&open_project_path(&state)?, &path).await
 }
 
 #[tauri::command]
@@ -462,10 +725,10 @@ pub async fn create_directory(
     state: tauri::State<'_, Mutex<ProjectState>>,
     path: String,
 ) -> Result<(), String> {
-    validate_path_within_project(&path, &open_project_path(&state)?)?;
-    // Check if directory already exists
-    if Path::new(&path).exists() {
-        return Err(format!("Directory already exists: {}", path));
+    let _write_guard = PROJECT_WRITES.lock().await;
+    let path = canonical_project_path(Path::new(&path), &open_project_path(&state)?)?;
+    if path.exists() {
+        return Err(format!("Directory already exists: {}", path.display()));
     }
 
     fs::create_dir_all(&path).await.map_err(|e| e.to_string())
@@ -539,15 +802,15 @@ async fn rename_path_inner(
     new_path: String,
     reference_updates: Option<Vec<RenameReferenceUpdate>>,
 ) -> Result<(), String> {
+    let old_path = project_entry(&old_path, project_path)?
+        .to_string_lossy()
+        .into_owned();
+    let new_path = project_entry(&new_path, project_path)?
+        .to_string_lossy()
+        .into_owned();
     validate_path_within_project(&old_path, project_path)?;
     validate_path_within_project(&new_path, project_path)?;
-
     let updates = reference_updates.unwrap_or_default();
-    for update in &updates {
-        validate_path_within_project(&update.path, project_path)?;
-    }
-
-    let _write_guard = PROJECT_WRITES.lock().await;
 
     let old_path_obj = Path::new(&old_path);
     let old_is_dir = fs::metadata(old_path_obj)
@@ -574,9 +837,7 @@ async fn rename_path_inner(
     let mut prepared_updates = Vec::with_capacity(updates.len());
 
     for update in updates {
-        let canonical_update = fs::canonicalize(&update.path)
-            .await
-            .map_err(|e| format!("Invalid reference path {}: {}", update.path, e))?;
+        let canonical_update = canonical_project_path(Path::new(&update.path), project_path)?;
         if !seen_paths.insert(canonical_update.clone()) {
             return Err(format!("Duplicate reference update path: {}", update.path));
         }
@@ -599,7 +860,7 @@ async fn rename_path_inner(
                 .map_err(|e| format!("Failed to relocate {}: {}", update.path, e))?;
             Path::new(&new_path).join(rel)
         } else {
-            PathBuf::from(&update.path)
+            canonical_update
         };
 
         prepared_updates.push(PreparedReferenceUpdate {
@@ -644,15 +905,14 @@ pub async fn rename_path(
     new_path: String,
     reference_updates: Option<Vec<RenameReferenceUpdate>>,
 ) -> Result<(), String> {
-    let project_path = {
-        let state_guard = state.lock().map_err(|e| e.to_string())?;
-        state_guard
-            .project_path
-            .clone()
-            .ok_or_else(|| "No project open".to_string())?
-    };
-
-    rename_path_inner(&project_path, old_path, new_path, reference_updates).await
+    let _write_guard = PROJECT_WRITES.lock().await;
+    rename_path_inner(
+        &open_project_path(&state)?,
+        old_path,
+        new_path,
+        reference_updates,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -660,22 +920,38 @@ pub async fn delete_path(
     state: tauri::State<'_, Mutex<ProjectState>>,
     path: String,
 ) -> Result<(), String> {
+    let _write_guard = PROJECT_WRITES.lock().await;
     delete_path_inner(&open_project_path(&state)?, &path).await
 }
 
+fn project_entry(path: &str, project_path: &str) -> Result<PathBuf, String> {
+    let entry = Path::new(path);
+    let parent = entry.parent().ok_or("Cannot modify the project root")?;
+    let parent = canonical_project_path(parent, project_path)?;
+    Ok(parent.join(entry.file_name().ok_or("Invalid entry name")?))
+}
+
 async fn delete_path_inner(project_path: &str, path: &str) -> Result<(), String> {
-    validate_path_within_project(path, project_path)?;
-    let metadata = fs::metadata(path)
+    let entry = project_entry(path, project_path)?;
+    let metadata = fs::symlink_metadata(&entry)
         .await
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => format!("Path not found: {path}"),
             _ => e.to_string(),
         })?;
 
-    if metadata.is_dir() {
-        fs::remove_dir_all(path).await.map_err(|e| e.to_string())
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if metadata.file_type().is_symlink_dir() {
+            return fs::remove_dir(entry).await.map_err(|e| e.to_string());
+        }
+    }
+
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        fs::remove_dir_all(entry).await.map_err(|e| e.to_string())
     } else {
-        fs::remove_file(path).await.map_err(|e| e.to_string())
+        fs::remove_file(entry).await.map_err(|e| e.to_string())
     }
 }
 
@@ -690,12 +966,11 @@ pub async fn get_file_tree(
 async fn get_file_tree_inner(project_path: &str, dir: String) -> Result<Vec<FileNode>, String> {
     let project_path = project_path.to_owned();
     tokio::task::spawn_blocking(move || {
-        validate_path_within_project(&dir, &project_path)?;
-        let path = Path::new(&dir);
+        let path = canonical_project_path(Path::new(&dir), &project_path)?;
         if !path.is_dir() {
             return Err(format!("Directory not found: {dir}"));
         }
-        Ok(build_file_tree(path, ""))
+        Ok(build_file_tree(&path, ""))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -797,23 +1072,18 @@ fn event_kind_to_string(kind: &EventKind) -> &'static str {
 pub fn watch_directory(
     app: AppHandle,
     state: tauri::State<'_, Mutex<WatcherState>>,
-    path: String,
+    project: tauri::State<'_, Mutex<ProjectState>>,
 ) -> Result<(), String> {
+    let project = project.lock().map_err(|e| e.to_string())?;
+    let path = project.project_path.as_deref().ok_or("No project open")?;
     let mut state_guard = state.lock().map_err(|e| e.to_string())?;
-    state_guard.watcher = None;
-    state_guard.watched_path = None;
-
-    let watch_path = Path::new(&path);
-    if !watch_path.exists() {
-        return Err(format!("Directory not found: {}", path));
-    }
+    let watch_path = Path::new(path);
+    ensure_project_identity(watch_path)?;
 
     let last_events = state_guard.last_events.clone();
     let app_handle = app.clone();
 
-    // Canonicalize base_path for reliable path comparison on Windows
-    let base_path: PathBuf =
-        std::fs::canonicalize(&path).map_err(|e| format!("Failed to canonicalize path: {}", e))?;
+    let base_path = watch_path.to_path_buf();
 
     let watcher = RecommendedWatcher::new(
         move |res: Result<notify::Event, notify::Error>| {
@@ -846,20 +1116,10 @@ pub fn watch_directory(
                         events.insert(path_str.clone(), now);
                     }
 
-                    // Calculate relative path with proper handling for Windows paths
-                    let relative_path = match event_path.canonicalize() {
-                        Ok(canonical_event_path) => canonical_event_path
-                            .strip_prefix(&base_path)
-                            .map(|p| p.to_string_lossy().replace("\\", "/"))
-                            .unwrap_or_else(|_| event_path.to_string_lossy().replace("\\", "/")),
-                        Err(_) => {
-                            // File might have been deleted, try direct comparison
-                            event_path
-                                .strip_prefix(&base_path)
-                                .map(|p| p.to_string_lossy().replace("\\", "/"))
-                                .unwrap_or_else(|_| event_path.to_string_lossy().replace("\\", "/"))
-                        }
+                    let Ok(relative_path) = event_path.strip_prefix(&base_path) else {
+                        continue;
                     };
+                    let relative_path = relative_path.to_string_lossy().replace('\\', "/");
 
                     let change_event = FileChangeEvent {
                         path: relative_path,
@@ -870,7 +1130,7 @@ pub fn watch_directory(
                 }
             }
         },
-        Config::default(),
+        Config::default().with_follow_symlinks(false),
     )
     .map_err(|e| format!("Failed to create watcher: {}", e))?;
 
@@ -880,7 +1140,6 @@ pub fn watch_directory(
         .map_err(|e| format!("Failed to watch directory: {}", e))?;
 
     state_guard.watcher = Some(watcher);
-    state_guard.watched_path = Some(path);
 
     Ok(())
 }
@@ -889,7 +1148,6 @@ pub fn watch_directory(
 pub fn stop_watch(state: tauri::State<'_, Mutex<WatcherState>>) -> Result<(), String> {
     let mut state_guard = state.lock().map_err(|e| e.to_string())?;
     state_guard.watcher = None;
-    state_guard.watched_path = None;
 
     // Clear debounce cache to free memory
     if let Ok(mut events) = state_guard.last_events.lock() {
@@ -1090,6 +1348,34 @@ mod tests {
             .await
             .is_err());
         assert!(!temp.path().join("outside copy.tex").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_unlinks_entries_without_following_their_targets() {
+        let temp = TempDir::new().unwrap();
+        let project = temp.path().join("project");
+        let outside = temp.path().join("outside");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let link = project.join("outside-link");
+        let dangling = project.join("dangling-link");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        std::os::unix::fs::symlink(outside.join("missing"), &dangling).unwrap();
+        let root = project.to_str().unwrap();
+
+        assert!(delete_path_inner(root, root).await.is_err());
+        delete_path_inner(root, link.to_str().unwrap())
+            .await
+            .unwrap();
+        delete_path_inner(root, dangling.to_str().unwrap())
+            .await
+            .unwrap();
+
+        assert!(project.is_dir());
+        assert!(outside.is_dir());
+        assert!(fs::symlink_metadata(link).is_err());
+        assert!(fs::symlink_metadata(dangling).is_err());
     }
 
     #[tokio::test]

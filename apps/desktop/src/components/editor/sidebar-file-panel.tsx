@@ -76,28 +76,10 @@ export function FileSidebarPanel({
 
   const handleImportFiles = async () => {
     try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const selected = await open({
-        multiple: true,
-        title: "Import files into project",
-      });
-      const paths = Array.isArray(selected)
-        ? selected
-        : typeof selected === "string"
-          ? [selected]
-          : [];
-      if (paths.length === 0) return;
-
-      for (const srcPath of paths) {
-        const base = srcPath.split(/[\\/]/).pop();
-        if (!base) continue;
-        const imported = await invoke<string>("import_external_file", {
-          sourcePath: srcPath,
-          destRelativePath: base,
-        });
-        onFileSelect(imported);
-      }
+      const imported = await invoke<string[]>("import_external_file");
+      if (imported.length === 0) return;
       await onRefreshFiles();
+      for (const path of imported) onFileSelect(path);
     } catch (error) {
       console.error("Failed to import files:", error);
     }

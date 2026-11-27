@@ -352,6 +352,7 @@ pub async fn probe_claude(
     let version = timeout(Duration::from_secs(4), async {
         let out = spawn_cli_command(&bin_path, &["--version".to_string()], "")
             .await
+            .kill_on_drop(true)
             .output()
             .await
             .ok()?;
@@ -380,6 +381,7 @@ pub async fn probe_claude(
         Duration::from_secs(5),
         spawn_cli_command(&bin_path, &["auth".to_string(), "status".to_string()], "")
             .await
+            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -518,7 +520,8 @@ async fn probe_claude_initialize(bin_path: &str) -> Result<Value, String> {
         "stdio".to_string(),
     ];
     let mut cmd = spawn_cli_command(bin_path, &args, "").await;
-    cmd.stdin(Stdio::piped())
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 

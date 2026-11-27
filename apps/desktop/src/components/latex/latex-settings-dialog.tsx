@@ -64,7 +64,7 @@ interface LaTeXSettingsDialogProps {
   ) => void;
   agentProviders?: ProviderStatus[];
   agentProvidersLoading?: boolean;
-  onEnsureAgentProviders?: () => Promise<unknown>;
+  onEnsureAgentProviders?: (signal: AbortSignal) => Promise<unknown>;
   onRefreshAgentProviders?: () => Promise<unknown> | undefined;
   initialTab?: "build" | "editor" | "agents" | "about";
 }
@@ -308,7 +308,13 @@ export function LaTeXSettingsDialog({
   const canResetActiveTab = activeTab === "build" || activeTab === "editor";
 
   useEffect(() => {
-    if (open && activeTab === "agents") void onEnsureAgentProviders?.();
+    if (!open || activeTab !== "agents" || !onEnsureAgentProviders) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void onEnsureAgentProviders(controller.signal), 600);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [activeTab, onEnsureAgentProviders, open]);
   const [cleaningAux, setCleaningAux] = useState(false);
 
