@@ -902,15 +902,9 @@ pub async fn probe_acp(
         }
     }
 
-    let rate_limits = if provider_id == AgentProviderId::Antigravity {
-        Some(if authenticated {
-            super::antigravity_usage::status_snapshot(false).await
-        } else {
-            super::antigravity_usage::ProbeOutcome::NoSignIn.into_snapshot(now_millis())
-        })
-    } else {
-        None
-    };
+    // Antigravity only supports ACP for external clients; Google has warned that
+    // calling its internal quota APIs can get an account flagged, so we report none.
+    let rate_limits = None;
 
     ProviderStatus {
         id: provider_id,

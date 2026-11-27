@@ -1265,7 +1265,7 @@ export function LaTeXSettingsDialog({
                           className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg"
                           style={{ color: voice.ink, backgroundColor: voice.tint }}
                         >
-                          <ProviderIcon providerId={provider.id} className="size-4" />
+                          <ProviderIcon providerId={provider.id} className="size-4" brand />
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-baseline gap-x-2">

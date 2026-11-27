@@ -364,7 +364,7 @@ export function HomeWorkspace({
                     className="shrink-0 flex items-center"
                     style={{ color: VOICE_COLORS[harness.id].ink }}
                   >
-                    <ProviderIcon providerId={harness.id} className="size-3.5" />
+                    <ProviderIcon providerId={harness.id} className="size-3.5" brand />
                   </span>
 
                   <div className="flex items-baseline gap-2 min-w-0 flex-1">

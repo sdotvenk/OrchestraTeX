@@ -570,7 +570,7 @@ export function AgentComposer({
                 }`}
               >
                 <span style={{ color: voice.ink }} className="inline-flex shrink-0">
-                  <ProviderIcon providerId={p.id} className="size-3.5" />
+                  <ProviderIcon providerId={p.id} className="size-3.5" brand />
                 </span>
                 <span className="text-[12px] font-medium truncate">{p.name}</span>
                 <span className="ml-auto flex items-center gap-1.5 text-[11px] text-muted shrink-0">
@@ -956,7 +956,7 @@ export function AgentComposer({
                 style={{ color: (VOICE_COLORS[currentProviderId] ?? VOICE_COLORS.claude).ink }}
                 className="inline-flex shrink-0 self-center"
               >
-                <ProviderIcon providerId={currentProviderId} className="size-3.5" />
+                <ProviderIcon providerId={currentProviderId} className="size-3.5" brand />
               </span>
               {/* Text shares a baseline; the group is centred with the icon and caret. */}
               <span className="inline-flex min-w-0 items-baseline gap-1.5">

@@ -1,12 +1,16 @@
 import { Cpu, Plugs } from "@phosphor-icons/react";
+import { useId } from "react";
 import type { AgentProviderId } from "@/lib/agent/types";
 
 export function ProviderIcon({
   providerId,
   className = "size-3.5",
+  brand = false,
 }: {
   providerId: AgentProviderId;
   className?: string;
+  /** Render the full-colour brand mark where one exists (only Gemini differs today). */
+  brand?: boolean;
 }) {
   switch (providerId) {
     case "claude":
@@ -22,9 +26,10 @@ export function ProviderIcon({
         </svg>
       );
     case "antigravity":
+      if (brand) return <GeminiColorMark className={className} />;
       return (
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
-          <path d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81" />
+          <path d={GEMINI_PATH} />
         </svg>
       );
     case "custom-acp":
@@ -32,6 +37,43 @@ export function ProviderIcon({
     default:
       return <Cpu className={className} weight="regular" aria-hidden="true" />;
   }
+}
+
+const GEMINI_PATH =
+  "M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81";
+
+/** Google's four-colour Gemini sparkle. */
+function GeminiColorMark({ className }: { className: string }) {
+  const id = useId().replace(/:/g, "");
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={`${id}r`} x1="12" y1="0" x2="12" y2="12" gradientUnits="userSpaceOnUse">
+          <stop offset="0.1" stopColor="#FF4641" />
+          <stop offset="1" stopColor="#FF4641" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id={`${id}y`} x1="0" y1="12" x2="12" y2="12" gradientUnits="userSpaceOnUse">
+          <stop offset="0.1" stopColor="#FFD314" />
+          <stop offset="1" stopColor="#FFD314" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient
+          id={`${id}g`}
+          x1="12"
+          y1="24"
+          x2="12"
+          y2="12"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0.1" stopColor="#00B95C" />
+          <stop offset="1" stopColor="#00B95C" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={GEMINI_PATH} fill="#3186FF" />
+      <path d={GEMINI_PATH} fill={`url(#${id}r)`} />
+      <path d={GEMINI_PATH} fill={`url(#${id}y)`} />
+      <path d={GEMINI_PATH} fill={`url(#${id}g)`} />
+    </svg>
+  );
 }
 
 export function ProviderBadge({

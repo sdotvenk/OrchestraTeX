@@ -3839,11 +3839,10 @@ export default function EditorPage() {
               </span>
             </>
           ) : (
-            daemon.projectPath && (
+            daemon.projectPath &&
+            !isHomeVisible && (
               <>
-                {!isHomeVisible && (
-                  <span className="h-[18px] w-px bg-border-dark shrink-0" aria-hidden="true" />
-                )}
+                <span className="h-[18px] w-px bg-border-dark shrink-0" aria-hidden="true" />
                 <ProjectSwitcher
                   projectPath={daemon.projectPath}
                   recentProjects={recentProjects.projects}
@@ -3876,7 +3875,7 @@ export default function EditorPage() {
         </div>
 
         {/* Center: Write / Agents / History Navigation */}
-        {daemon.projectPath || showUsageDashboard ? (
+        {(daemon.projectPath && !isHomeVisible) || showUsageDashboard ? (
           <div
             aria-label="Workspace"
             role="tablist"
@@ -4056,7 +4055,11 @@ export default function EditorPage() {
                             }}
                             className="size-[22px] rounded-full border-[1.5px] inline-flex items-center justify-center transition-transform hover:scale-105 hover:z-10"
                           >
-                            <ProviderIcon providerId={entry.provider} className="size-3 shrink-0" />
+                            <ProviderIcon
+                              providerId={entry.provider}
+                              className="size-3 shrink-0"
+                              brand
+                            />
                           </button>
                         );
                       })}
