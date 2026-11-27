@@ -674,8 +674,8 @@ pub async fn git_pull(dir: String) -> Result<(), String> {
     Ok(())
 }
 
-// Fallback .gitignore content from https://github.com/github/gitignore/blob/main/TeX.gitignore
-const FALLBACK_TEX_GITIGNORE: &str = r#"## Core latex/pdflatex auxiliary files:
+// Built-in .gitignore content from https://github.com/github/gitignore/blob/main/TeX.gitignore
+const TEX_GITIGNORE: &str = r#"## Core latex/pdflatex auxiliary files:
 *.aux
 *.lof
 *.log
@@ -863,21 +863,6 @@ TSWLatexianTemp*
 Thumbs.db
 "#;
 
-async fn fetch_gitignore() -> Option<String> {
-    let url = "https://raw.githubusercontent.com/github/gitignore/main/TeX.gitignore";
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .ok()?;
-
-    let response = client.get(url).send().await.ok()?;
-    if response.status().is_success() {
-        response.text().await.ok()
-    } else {
-        None
-    }
-}
-
 #[tauri::command]
 pub async fn git_init(dir: String) -> Result<(), String> {
     run_git(&dir, &["init"]).await?;
@@ -885,12 +870,8 @@ pub async fn git_init(dir: String) -> Result<(), String> {
     // Create a .gitignore file for LaTeX projects
     let gitignore_path = std::path::Path::new(&dir).join(".gitignore");
     if !gitignore_path.exists() {
-        // Try to fetch from GitHub, fallback to hardcoded version
-        let gitignore_content = fetch_gitignore()
+        tokio::fs::write(&gitignore_path, TEX_GITIGNORE)
             .await
-            .unwrap_or_else(|| FALLBACK_TEX_GITIGNORE.to_string());
-
-        std::fs::write(&gitignore_path, gitignore_content)
             .map_err(|e| format!("Failed to create .gitignore: {}", e))?;
     }
 

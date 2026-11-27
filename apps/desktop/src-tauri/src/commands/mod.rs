@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_image;
 pub mod checkpoints;
 pub mod fs;
 pub mod git;

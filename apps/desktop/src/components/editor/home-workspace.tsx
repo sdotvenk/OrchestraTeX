@@ -320,13 +320,18 @@ export function HomeWorkspace({
               const installed = status?.installed ?? false;
               const authenticated = status?.authenticated ?? false;
               const versionText = status?.version ? `v${status.version}` : harness.fallbackMeta;
-              const statusLabel = installed
-                ? authenticated
-                  ? `${versionText} · signed in`
-                  : `${versionText} · not signed in`
-                : harness.id === "custom-acp"
-                  ? harness.fallbackMeta
-                  : "not found";
+              const statusLabel =
+                providers.length === 0
+                  ? providersLoading
+                    ? "checking…"
+                    : "not checked yet"
+                  : installed
+                    ? authenticated
+                      ? `${versionText} · signed in`
+                      : `${versionText} · not signed in`
+                    : harness.id === "custom-acp"
+                      ? harness.fallbackMeta
+                      : "not found";
               const rightMeta: string | null =
                 status?.models.find((m) => m.isDefault)?.name ??
                 status?.models[0]?.name ??
@@ -394,11 +399,11 @@ export function HomeWorkspace({
             <div className="flex items-center gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => void Promise.all([onRefreshCompilers(), onRefreshProviders()])}
+                onClick={() => void onRefreshProviders()}
                 disabled={providersLoading}
                 className="btn btn-secondary btn-sm"
               >
-                {providersLoading ? "Detecting…" : "Detect again"}
+                {providersLoading ? "Detecting…" : providers.length ? "Detect again" : "Detect"}
               </button>
               <button type="button" onClick={onOpenAgentSettings} className="btn btn-ghost btn-sm">
                 Configure…

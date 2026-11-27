@@ -159,6 +159,18 @@ Install `sccache` on macOS with `brew install sccache`. The guarded build comman
 available and set `SCCACHE_CACHE_SIZE=5G`. Restart any already-running sccache server to apply the
 cache cap. The cache lives outside `target/` and is reusable after `cargo clean`.
 
+## Network access
+
+| Feature | Destination and trigger |
+| --- | --- |
+| Agent CLIs | The configured CLI may connect to its provider when the Agents panel, agent settings or usage view opens, when the user runs detection, or when the CLI runs an agent action or scheduled turn. Home setup waits for **Detect**. |
+| LaTeX | Tectonic may fetch missing packages from its configured bundle source during compilation. User-started LaTeX or SyncTeX installers may contact their download hosts and package mirrors. |
+| Update check | `api.github.com` for OrchestraTeX release metadata. Use **Check for updates** or enable automatic checks in Settings. The download opens on GitHub in the system browser. |
+| Git and GitHub | The repository's configured remote for user-initiated clone, fetch, pull and push. Git auto-fetch is opt-in. GitHub CLI actions such as sign-in, repository creation and pull request lookup run when requested. |
+| Images in agent replies | An image's public HTTP(S) host is contacted only after the user clicks **Load image**. Any redirect must also resolve to a public host. The WebView renders the downloaded bytes from a local blob URL. |
+
+The WebView uses bundled assets, Tauri IPC and loopback connections for development. The app does not send analytics or crash reports. Agent CLIs and installers manage their own network connections once launched.
+
 ## Conventions
 
 - **TypeScript**: `strict: true` + `noUncheckedIndexedAccess: true`; never use `as any` or `@ts-ignore`.

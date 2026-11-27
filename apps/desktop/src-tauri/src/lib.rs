@@ -38,7 +38,6 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_os::init())
-        .plugin(tauri_plugin_deep_link::init())
         .manage(PtyState::default())
         .manage(AgentManagerState::default())
         .manage(LaTeXCompilationState::default())
@@ -95,6 +94,7 @@ pub fn run() {
             commands::terminal::resize_pty,
             commands::terminal::kill_pty,
             commands::agent::agent_list_providers,
+            commands::agent_image::load_agent_image,
             commands::agent::agent_refresh_rate_limits,
             commands::agent::agent_list_threads,
             commands::agent::agent_list_all_threads,

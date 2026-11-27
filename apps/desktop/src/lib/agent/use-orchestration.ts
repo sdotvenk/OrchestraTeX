@@ -105,15 +105,11 @@ export function useOrchestration(settings: AgentSettings) {
         "id" | "projectPath" | "workspacePath" | "workspaceBranch"
       >,
     ) => {
-      try {
-        const value = await invoke<BranchPullRequest | null>("git_branch_pull_request", {
-          dir: thread.workspacePath ?? thread.projectPath,
-          branch: thread.workspaceBranch ?? undefined,
-        });
-        setPullRequests((previous) => ({ ...previous, [thread.id]: value }));
-      } catch {
-        // A missing remote or unavailable gh session leaves the PR status unknown.
-      }
+      const value = await invoke<BranchPullRequest | null>("git_branch_pull_request", {
+        dir: thread.workspacePath ?? thread.projectPath,
+        branch: thread.workspaceBranch ?? undefined,
+      });
+      setPullRequests((previous) => ({ ...previous, [thread.id]: value }));
     },
     [],
   );

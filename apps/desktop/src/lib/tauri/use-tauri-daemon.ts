@@ -164,7 +164,7 @@ function convertFileNode(node: {
 }
 
 export function useTauriDaemon(options?: TauriDaemonOptions) {
-  const gitAutoFetchEnabled = options?.gitAutoFetchEnabled ?? true;
+  const gitAutoFetchEnabled = options?.gitAutoFetchEnabled ?? false;
   const gitAutoFetchIntervalMs = Math.max(
     MIN_GIT_AUTO_FETCH_INTERVAL_MS,
     options?.gitAutoFetchIntervalMs ?? DEFAULT_GIT_AUTO_FETCH_INTERVAL_MS,
@@ -265,13 +265,10 @@ export function useTauriDaemon(options?: TauriDaemonOptions) {
       }));
 
       try {
-        const rawFiles = await invoke<unknown[]>("get_file_tree", {
-          dir: path,
-        });
+        const rawFiles = await invoke<unknown[]>("set_project_path", { path });
         const files = rawFiles.map((f) =>
           convertFileNode(f as Parameters<typeof convertFileNode>[0]),
         );
-        await invoke("set_project_path", { path });
 
         setProjectState((s) => ({
           ...s,

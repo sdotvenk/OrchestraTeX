@@ -94,7 +94,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   formatOnPaste: false,
 
   // Git
-  gitAutoFetchEnabled: true,
+  gitAutoFetchEnabled: false,
   gitAutoFetchIntervalSeconds: 120,
 
   // Updates (off by default; checking contacts GitHub)

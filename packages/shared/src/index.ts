@@ -181,7 +181,6 @@ export interface CompileError {
 // ============================================================================
 
 export interface CLIConfig {
-  apiUrl: string;
   accessToken?: string;
   refreshToken?: string;
   defaultEngine: LaTeXEngine;
@@ -189,7 +188,6 @@ export interface CLIConfig {
 }
 
 export const DEFAULT_CLI_CONFIG: CLIConfig = {
-  apiUrl: "https://lmms-lab-writer.vercel.app",
   defaultEngine: "xelatex",
   watchIgnore: [
     "*.aux",

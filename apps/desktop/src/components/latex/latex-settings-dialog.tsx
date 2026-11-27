@@ -63,6 +63,8 @@ interface LaTeXSettingsDialogProps {
     patch: Partial<ProviderCustomSettings>,
   ) => void;
   agentProviders?: ProviderStatus[];
+  agentProvidersLoading?: boolean;
+  onEnsureAgentProviders?: () => Promise<unknown>;
   onRefreshAgentProviders?: () => Promise<unknown> | undefined;
   initialTab?: "build" | "editor" | "agents" | "about";
 }
@@ -297,18 +299,18 @@ export function LaTeXSettingsDialog({
   onUpdateAgentSettings,
   onUpdateCustomProvider,
   agentProviders = [],
+  agentProvidersLoading = false,
+  onEnsureAgentProviders,
   onRefreshAgentProviders,
   initialTab = "build",
 }: LaTeXSettingsDialogProps) {
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const canResetActiveTab = activeTab === "build" || activeTab === "editor";
-  const [cleaningAux, setCleaningAux] = useState(false);
 
   useEffect(() => {
-    if (open && initialTab) {
-      setActiveTab(initialTab);
-    }
-  }, [initialTab, open]);
+    if (open && activeTab === "agents") void onEnsureAgentProviders?.();
+  }, [activeTab, onEnsureAgentProviders, open]);
+  const [cleaningAux, setCleaningAux] = useState(false);
 
   const handleResetLatexSettings = useCallback(() => {
     onUpdateSettings(DEFAULT_LATEX_SETTINGS);
@@ -1242,10 +1244,15 @@ export function LaTeXSettingsDialog({
                     <button
                       type="button"
                       onClick={() => void onRefreshAgentProviders()}
+                      disabled={agentProvidersLoading}
                       className="btn btn-secondary btn-sm shrink-0"
                     >
                       <ArrowsClockwiseIcon className="size-3.5" aria-hidden="true" />
-                      Detect again
+                      {agentProvidersLoading
+                        ? "Detecting…"
+                        : agentProviders.length
+                          ? "Detect again"
+                          : "Detect"}
                     </button>
                   )}
                 </div>

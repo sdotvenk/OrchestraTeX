@@ -2,7 +2,16 @@
 
 import "katex/dist/katex.min.css";
 import { Check, Copy, FileText } from "@phosphor-icons/react";
-import { isValidElement, memo, type ReactNode, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  isValidElement,
+  type MouseEvent,
+  memo,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
@@ -70,6 +79,86 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
+function RemoteMarkdownImage({ url, alt, title }: { url: URL; alt: string; title?: string }) {
+  const [image, setImage] = useState<Blob | null>(null);
+  const [src, setSrc] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    if (!image) return;
+    const localUrl = URL.createObjectURL(image);
+    setSrc(localUrl);
+    return () => URL.revokeObjectURL(localUrl);
+  }, [image]);
+
+  const load = async (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    setLoading(true);
+    setError(undefined);
+    try {
+      const response = await invoke<ArrayBuffer | number[]>("load_agent_image", { url: url.href });
+      const bytes = Array.isArray(response) ? Uint8Array.from(response) : response;
+      setImage(new Blob([bytes]));
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (src) {
+    return (
+      // biome-ignore lint/performance/noImgElement: User-loaded blob URLs require no image optimizer.
+      <img
+        src={src}
+        alt={alt}
+        title={title}
+        className="max-w-full rounded-md"
+        onError={() => {
+          setImage(null);
+          setSrc(undefined);
+          setError("Could not display the image");
+        }}
+      />
+    );
+  }
+
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <button type="button" className="btn btn-secondary btn-sm" onClick={load} disabled={loading}>
+        {loading ? "Loading image…" : `Load image from ${url.hostname}`}
+      </button>
+      {(alt || error) && <span className="text-xs text-muted">{error || alt}</span>}
+    </span>
+  );
+}
+
+function MarkdownImage({
+  src,
+  alt = "",
+  title,
+}: {
+  src?: string | Blob;
+  alt?: string;
+  title?: string;
+}) {
+  if (typeof src !== "string" || !src) return alt;
+
+  const normalized = src.trim().replace(/[\t\n\r]/g, "");
+  if (/^https?:|^[/\\]{2}/i.test(normalized)) {
+    try {
+      const url = new URL(normalized, "https://tauri.localhost");
+      return <RemoteMarkdownImage key={url.href} url={url} alt={alt} title={title} />;
+    } catch {
+      return alt;
+    }
+  }
+
+  // biome-ignore lint/performance/noImgElement: Local Markdown images have intrinsic dimensions and require no image optimizer.
+  return <img src={src} alt={alt} title={title} className="max-w-full rounded-md" />;
+}
+
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS = [rehypeKatex];
 
@@ -100,6 +189,7 @@ export const MarkdownText = memo(function MarkdownText({
     };
 
     return {
+      img: MarkdownImage,
       pre({ children }: { children?: ReactNode }) {
         let lang = "text";
         if (isValidElement<{ className?: string }>(children)) {

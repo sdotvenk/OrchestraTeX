@@ -72,12 +72,6 @@
           "sidecar": false
         },
         {
-          "name": "exec-sh",
-          "cmd": "sh",
-          "args": ["-c", { "validator": ".*" }],
-          "sidecar": false
-        },
-        {
           "name": "open",
           "cmd": "open",
           "args": true,
@@ -107,7 +101,6 @@
     "dialog:default",
     "notification:default",
     "os:default",
-    "process:default",
-    "deep-link:default"
+    "process:default"
   ]
 }

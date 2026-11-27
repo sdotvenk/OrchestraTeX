@@ -131,21 +131,21 @@ contained UI work. Small items may be done inline without a delegate.
   open as of 2026-11-25 unless marked:
   - [x] Antigravity usage probe sending the agy token to Google's internal `cloudcode-pa` APIs:
         removed (t3code#43026 compliance).
-  - [ ] Git auto-fetch every 2 minutes is on by default (`gitAutoFetchEnabled: true`): make it opt-in.
-  - [ ] Agent CLIs are probed at app launch: probe only when agents are first used.
-  - [ ] `.gitignore` template downloaded from raw.githubusercontent.com (`git.rs`): use the
+  - [x] Git auto-fetch every 2 minutes is on by default (`gitAutoFetchEnabled: true`): make it opt-in.
+  - [x] Agent CLIs are probed at app launch: probe only when agents are first used.
+  - [x] `.gitignore` template downloaded from raw.githubusercontent.com (`git.rs`): use the
         built-in copy only.
-  - [ ] PR lookup via `gh` on switching to Agents: only when the user opens PR features.
-  - [ ] CSP allows `*.supabase.co` (img and connect) and `*.githubusercontent.com` images: remove.
+  - [x] PR lookup via `gh` on switching to Agents: only when the user opens PR features.
+  - [x] CSP allows `*.supabase.co` (img and connect) and `*.githubusercontent.com` images: remove.
         Agent-reply images from remote hosts should be click-to-load.
-  - [ ] Diff viewer falls back to cdn.jsdelivr.net: bundle the Monaco loader or drop the fallback.
-  - [ ] Leftovers: unused `tauri-plugin-updater`, unused `deep-link` (`orchestratex://`) handler,
+  - [x] Diff viewer falls back to cdn.jsdelivr.net: bundle the Monaco loader or drop the fallback.
+  - [x] Leftovers: unused `tauri-plugin-updater`, unused `deep-link` (`orchestratex://`) handler,
         `lmms-lab-writer.vercel.app` `apiUrl` in `packages/shared`.
-  - [ ] **Security:** the shell capability allows `sh -c` with any argument (`exec-sh` in
+  - [x] **Security:** the shell capability allows `sh -c` with any argument (`exec-sh` in
         `capabilities/default.json`), and nothing uses it. Remove it.
-  - [ ] **Security:** `create_file`, `delete_path` and `get_file_tree` in `fs.rs` don't call
+  - [x] **Security:** `create_file`, `delete_path` and `get_file_tree` in `fs.rs` don't call
         `validate_path_within_project`. Add the check.
-  - [ ] Document the allowed network list in `docs/dev.md`: agent CLIs to their own providers,
+  - [x] Document the allowed network list in `docs/dev.md`: agent CLIs to their own providers,
         Tectonic package fetch, GitHub update check, and user-initiated git/GitHub actions.
 
   Neither audit could see what agent CLIs or LaTeX installers do once running, only our own code.

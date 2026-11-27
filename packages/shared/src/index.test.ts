@@ -124,8 +124,8 @@ describe("DEFAULT_CLI_CONFIG", () => {
     expect(DEFAULT_CLI_CONFIG.defaultEngine).toBe("xelatex");
   });
 
-  it("has the expected API URL", () => {
-    expect(DEFAULT_CLI_CONFIG.apiUrl).toBe("https://lmms-lab-writer.vercel.app");
+  it("has no remote API configured", () => {
+    expect(DEFAULT_CLI_CONFIG).not.toHaveProperty("apiUrl");
   });
 
   it("has watchIgnore patterns including common aux files", () => {

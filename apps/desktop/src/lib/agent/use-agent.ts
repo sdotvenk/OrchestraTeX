@@ -119,7 +119,6 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     () => buildProviderCustomConfigs({ customProviders }),
     [customProviders],
   );
-  const customConfigsKey = useMemo(() => JSON.stringify(customConfigs), [customConfigs]);
 
   const projectPathRef = useRef(projectPath);
   const settingsRef = useRef(settings);
@@ -216,28 +215,52 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     };
   }, [drainPendingDeltas, scheduleDeltaFlush]);
 
-  const refreshProviders = useCallback(async (overrideConfigs?: ProviderCustomConfig[]) => {
-    setState((prev) => ({ ...prev, loadingProviders: true }));
-    try {
-      const providers = await invoke<ProviderStatus[]>("agent_list_providers", {
-        customConfigs: overrideConfigs ?? customConfigsRef.current,
-      });
-      setState((prev) => ({
-        ...prev,
-        providers,
-        loadingProviders: false,
-      }));
-      return providers;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setState((prev) => ({
-        ...prev,
-        loadingProviders: false,
-        error: message,
-      }));
-      return [];
+  const providerProbe = useRef<{
+    key: string;
+    pending?: Promise<ProviderStatus[]>;
+    providers?: ProviderStatus[];
+  }>(undefined);
+
+  const probeProviders = useCallback((configs: ProviderCustomConfig[], force: boolean) => {
+    const key = JSON.stringify(configs);
+    const previous = providerProbe.current;
+    if (previous?.key === key) {
+      if (previous.pending) return previous.pending;
+      if (!force && previous.providers) return Promise.resolve(previous.providers);
     }
+
+    const probe: NonNullable<typeof providerProbe.current> = { key };
+    providerProbe.current = probe;
+    setState((prev) => ({ ...prev, loadingProviders: true }));
+    probe.pending = invoke<ProviderStatus[]>("agent_list_providers", { customConfigs: configs })
+      .then((providers) => {
+        probe.providers = providers;
+        if (providerProbe.current === probe) {
+          setState((prev) => ({ ...prev, providers, loadingProviders: false }));
+        }
+        return providers;
+      })
+      .catch((err: unknown) => {
+        if (providerProbe.current === probe) {
+          const error = err instanceof Error ? err.message : String(err);
+          setState((prev) => ({ ...prev, loadingProviders: false, error }));
+        }
+        return [];
+      })
+      .finally(() => {
+        delete probe.pending;
+      });
+    return probe.pending;
   }, []);
+
+  const refreshProviders = useCallback(
+    () => probeProviders(customConfigs, true),
+    [customConfigs, probeProviders],
+  );
+  const ensureProviders = useCallback(
+    () => probeProviders(customConfigs, false),
+    [customConfigs, probeProviders],
+  );
 
   const refreshRateLimits = useCallback(async (providerId: AgentProviderId) => {
     const cfg = customConfigsRef.current.find((c) => c.providerId === providerId);
@@ -329,30 +352,13 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     [loadThread],
   );
 
-  const hasProbedOnceRef = useRef(false);
-
-  // Initial provider probe (immediate) & debounced re-probe only when custom CLI/ACP paths change
-  useEffect(() => {
-    void customConfigsKey;
-    if (!hasProbedOnceRef.current) {
-      hasProbedOnceRef.current = true;
-      void refreshProviders(customConfigsRef.current);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void refreshProviders(customConfigsRef.current);
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [refreshProviders, customConfigsKey]);
-
   // Reload project threads when workspace changes
   useEffect(() => {
     void refreshThreads(projectPath ?? undefined);
   }, [projectPath, refreshThreads]);
 
-  const resolveDefaultProvider = useCallback((): AgentProviderId => {
+  const resolveDefaultProvider = useCallback((providers: ProviderStatus[]): AgentProviderId => {
     const preferred = settingsRef.current.defaultProvider;
-    const providers = stateRef.current.providers;
     const preferredStatus = providers.find((p) => p.id === preferred);
     if (preferredStatus?.installed && preferredStatus.authenticated) {
       return preferred;
@@ -365,8 +371,12 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
   }, []);
 
   const resolveDefaultModelAndEffort = useCallback(
-    (providerId: AgentProviderId, requestedModel?: string, requestedEffort?: string) => {
-      const provider = stateRef.current.providers.find((p) => p.id === providerId);
+    (
+      provider: ProviderStatus | undefined,
+      providerId: AgentProviderId,
+      requestedModel?: string,
+      requestedEffort?: string,
+    ) => {
       const savedModel = settingsRef.current.defaultModelByProvider[providerId];
       const fallbackModel =
         provider?.models.find((m) => m.isDefault)?.id ?? provider?.models[0]?.id;
@@ -383,8 +393,11 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     async (opts?: CreateThreadOptions): Promise<AgentThread | null> => {
       const targetProject = projectPathRef.current;
       if (!targetProject) return null;
-      const providerId = opts?.providerId ?? resolveDefaultProvider();
+      const providers = await ensureProviders();
+      if (projectPathRef.current !== targetProject) return null;
+      const providerId = opts?.providerId ?? resolveDefaultProvider(providers);
       const { model, reasoningEffort } = resolveDefaultModelAndEffort(
+        providers.find((provider) => provider.id === providerId),
         providerId,
         opts?.model,
         opts?.reasoningEffort,
@@ -408,7 +421,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       }));
       return thread;
     },
-    [resolveDefaultModelAndEffort, resolveDefaultProvider],
+    [ensureProviders, resolveDefaultModelAndEffort, resolveDefaultProvider],
   );
 
   const updateThread = useCallback(
@@ -732,14 +745,12 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       if (!targetProject) {
         throw new Error("No project open");
       }
+      const thread = stateRef.current.activeThread?.summary;
       const providerId =
-        opts?.providerId ??
-        stateRef.current.activeThread?.summary.providerId ??
-        resolveDefaultProvider();
+        opts?.providerId ?? thread?.providerId ?? resolveDefaultProvider(await ensureProviders());
+      if (projectPathRef.current !== targetProject) throw new Error("Project changed");
       const model =
-        opts?.model ??
-        stateRef.current.activeThread?.summary.model ??
-        settingsRef.current.defaultModelByProvider[providerId];
+        opts?.model ?? thread?.model ?? settingsRef.current.defaultModelByProvider[providerId];
       const cfg = customConfigsRef.current.find((c) => c.providerId === providerId);
       return invoke<string>("agent_one_shot_prompt", {
         projectPath: targetProject,
@@ -749,7 +760,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
         customBinaryPath: cfg?.binaryPath,
       });
     },
-    [resolveDefaultProvider],
+    [ensureProviders, resolveDefaultProvider],
   );
 
   const clearError = useCallback(() => {
@@ -802,6 +813,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       sending: state.sending,
       error: state.error,
       clearError,
+      ensureProviders,
       refreshProviders,
       refreshRateLimits,
       refreshThreads,
@@ -834,6 +846,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       state.sending,
       state.error,
       clearError,
+      ensureProviders,
       refreshProviders,
       refreshRateLimits,
       refreshThreads,

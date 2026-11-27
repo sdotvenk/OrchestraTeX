@@ -44,6 +44,7 @@ export interface ProjectInspectorProps {
   onPull?: () => Promise<void> | void;
   onPush?: () => Promise<void> | void;
   onReviewChanges?: () => void;
+  onCheckPullRequest?: () => Promise<void>;
   onCommitAndPr?: () => Promise<void>;
   onOpenThread?: (thread: OrchestrationThreadSummary) => void;
   onDelegate?: (input: DelegateTaskInput) => Promise<void> | void;
@@ -103,6 +104,7 @@ export function ProjectInspector({
   onPull,
   onPush,
   onReviewChanges,
+  onCheckPullRequest,
   onCommitAndPr,
   onOpenThread,
   onDelegate,
@@ -394,6 +396,21 @@ export function ProjectInspector({
                   {branchPr.title}
                 </span>
               </button>
+            )}
+            {onCheckPullRequest && (
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={checkoutPending}
+                  onClick={() => void runCheckoutAction(onCheckPullRequest)}
+                >
+                  {branchPr === undefined ? "Check pull request" : "Check again"}
+                </button>
+                {branchPr === null && (
+                  <span className="text-xs text-muted">No pull request found</span>
+                )}
+              </div>
             )}
             {onCreateWorktree && (
               <button

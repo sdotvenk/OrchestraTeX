@@ -52,19 +52,24 @@ pub(crate) fn validate_path_within_project(path: &str, project_path: &str) -> Re
     let canonical_project =
         std::fs::canonicalize(project_path).map_err(|e| format!("Invalid project path: {}", e))?;
 
-    let target_path = Path::new(path);
-    let canonical_target = if target_path.exists() {
-        std::fs::canonicalize(target_path).map_err(|e| format!("Invalid target path: {}", e))?
-    } else {
-        let parent = target_path
-            .parent()
-            .ok_or_else(|| "Invalid path: no parent directory".to_string())?;
-        let parent_canonical =
-            std::fs::canonicalize(parent).map_err(|e| format!("Invalid parent path: {}", e))?;
-        parent_canonical.join(target_path.file_name().unwrap_or_default())
+    // A new file can have several missing parent directories. Resolve the
+    // closest existing ancestor, rejecting dangling symlinks and any unresolved `..`.
+    let mut ancestor = Path::new(path);
+    let canonical_ancestor = loop {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                break std::fs::canonicalize(ancestor)
+                    .map_err(|e| format!("Invalid target path: {e}"))?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                ancestor.file_name().ok_or("Invalid target path")?;
+                ancestor = ancestor.parent().ok_or("Invalid parent directory")?;
+            }
+            Err(e) => return Err(format!("Invalid target path: {e}")),
+        }
     };
 
-    if !canonical_target.starts_with(&canonical_project) {
+    if !canonical_ancestor.starts_with(&canonical_project) {
         return Err("Access denied: path is outside project directory".to_string());
     }
 
@@ -118,17 +123,28 @@ async fn write_utf8_file(path: &str, content: &str) -> Result<(), String> {
 pub async fn set_project_path(
     state: tauri::State<'_, Mutex<ProjectState>>,
     path: String,
-) -> Result<(), String> {
-    let canonical =
-        std::fs::canonicalize(&path).map_err(|e| format!("Invalid project path: {}", e))?;
+) -> Result<Vec<FileNode>, String> {
+    let canonical = fs::canonicalize(&path)
+        .await
+        .map_err(|e| format!("Invalid project path: {e}"))?;
 
     if !canonical.is_dir() {
         return Err("Project path must be a directory".to_string());
     }
 
-    let mut state_guard = state.lock().map_err(|e| e.to_string())?;
-    state_guard.project_path = Some(canonical.to_string_lossy().to_string());
-    Ok(())
+    let root = canonical.to_string_lossy().into_owned();
+    let files = get_file_tree_inner(&root, root.clone()).await?;
+    state.lock().map_err(|e| e.to_string())?.project_path = Some(root);
+    Ok(files)
+}
+
+fn open_project_path(state: &Mutex<ProjectState>) -> Result<String, String> {
+    state
+        .lock()
+        .map_err(|e| e.to_string())?
+        .project_path
+        .clone()
+        .ok_or_else(|| "No project open".to_string())
 }
 
 #[tauri::command]
@@ -332,25 +348,39 @@ pub async fn create_latex_project(directory: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn create_file(path: String, encoding: Option<String>) -> Result<(), String> {
+pub async fn create_file(
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    path: String,
+    encoding: Option<String>,
+) -> Result<(), String> {
+    create_file_inner(&open_project_path(&state)?, &path, encoding).await
+}
+
+async fn create_file_inner(
+    project_path: &str,
+    path: &str,
+    encoding: Option<String>,
+) -> Result<(), String> {
     ensure_utf8_encoding(encoding.as_deref())?;
+    validate_path_within_project(path, project_path)?;
 
-    // Create parent directory if it doesn't exist
-    if let Some(parent) = Path::new(&path).parent() {
-        if !parent.exists() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
+    if let Some(parent) = Path::new(path).parent() {
+        fs::create_dir_all(parent)
+            .await
+            .map_err(|e| e.to_string())?;
     }
 
-    // Check if file already exists
-    if Path::new(&path).exists() {
-        return Err(format!("File already exists: {}", path));
-    }
-
-    // Create empty file
-    write_utf8_file(&path, "").await
+    validate_path_within_project(path, project_path)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .await
+        .map(|_| ())
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("File already exists: {path}"),
+            _ => e.to_string(),
+        })
 }
 
 async fn duplicate_file_inner(project_path: &str, path: &str) -> Result<String, String> {
@@ -428,7 +458,11 @@ pub async fn duplicate_file(
 }
 
 #[tauri::command]
-pub async fn create_directory(path: String) -> Result<(), String> {
+pub async fn create_directory(
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    path: String,
+) -> Result<(), String> {
+    validate_path_within_project(&path, &open_project_path(&state)?)?;
     // Check if directory already exists
     if Path::new(&path).exists() {
         return Err(format!("Directory already exists: {}", path));
@@ -622,35 +656,49 @@ pub async fn rename_path(
 }
 
 #[tauri::command]
-pub async fn delete_path(path: String) -> Result<(), String> {
-    let path_obj = Path::new(&path);
+pub async fn delete_path(
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    path: String,
+) -> Result<(), String> {
+    delete_path_inner(&open_project_path(&state)?, &path).await
+}
 
-    // Check if path exists
-    if !path_obj.exists() {
-        return Err(format!("Path not found: {}", path));
-    }
+async fn delete_path_inner(project_path: &str, path: &str) -> Result<(), String> {
+    validate_path_within_project(path, project_path)?;
+    let metadata = fs::metadata(path)
+        .await
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => format!("Path not found: {path}"),
+            _ => e.to_string(),
+        })?;
 
-    if path_obj.is_dir() {
-        fs::remove_dir_all(&path).await.map_err(|e| e.to_string())
+    if metadata.is_dir() {
+        fs::remove_dir_all(path).await.map_err(|e| e.to_string())
     } else {
-        fs::remove_file(&path).await.map_err(|e| e.to_string())
+        fs::remove_file(path).await.map_err(|e| e.to_string())
     }
 }
 
 #[tauri::command]
-pub async fn get_file_tree(dir: String) -> Result<Vec<FileNode>, String> {
-    let path = Path::new(&dir);
-    if !path.exists() {
-        return Err(format!("Directory not found: {}", dir));
-    }
+pub async fn get_file_tree(
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    dir: String,
+) -> Result<Vec<FileNode>, String> {
+    get_file_tree_inner(&open_project_path(&state)?, dir).await
+}
 
-    let dir_clone = dir.clone();
-    let result =
-        tauri::async_runtime::spawn_blocking(move || build_file_tree(Path::new(&dir_clone), ""))
-            .await
-            .map_err(|e| e.to_string())?;
-
-    Ok(result)
+async fn get_file_tree_inner(project_path: &str, dir: String) -> Result<Vec<FileNode>, String> {
+    let project_path = project_path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        validate_path_within_project(&dir, &project_path)?;
+        let path = Path::new(&dir);
+        if !path.is_dir() {
+            return Err(format!("Directory not found: {dir}"));
+        }
+        Ok(build_file_tree(path, ""))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn build_file_tree(dir: &Path, base_path: &str) -> Vec<FileNode> {
@@ -889,10 +937,11 @@ mod tests {
     #[tokio::test]
     async fn test_create_file_creates_utf8_file() {
         let temp_dir = TempDir::new().unwrap();
-        let file_path = temp_dir.path().join("new.txt");
+        let file_path = temp_dir.path().join("sections/new/new.txt");
 
-        create_file(
-            file_path.to_string_lossy().to_string(),
+        create_file_inner(
+            &temp_dir.path().to_string_lossy(),
+            &file_path.to_string_lossy(),
             Some("utf-8".to_string()),
         )
         .await
@@ -908,12 +957,73 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let file_path = temp_dir.path().join("new.txt");
 
-        let result = create_file(
-            file_path.to_string_lossy().to_string(),
+        let result = create_file_inner(
+            &temp_dir.path().to_string_lossy(),
+            &file_path.to_string_lossy(),
             Some("latin1".to_string()),
         )
         .await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn project_file_commands_reject_paths_outside_the_root() {
+        let temp = TempDir::new().unwrap();
+        let project = temp.path().join("project");
+        let outside = temp.path().join("outside");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let existing = outside.join("notes.txt");
+        fs::write(&existing, "Outside").unwrap();
+        let root = project.to_string_lossy();
+        let outside_via_parent = project.join("../outside");
+        let missing = outside_via_parent.join("nested/new.txt");
+
+        assert!(create_file_inner(&root, &missing.to_string_lossy(), None)
+            .await
+            .is_err());
+        assert!(!outside.join("nested").exists());
+        assert!(delete_path_inner(&root, &existing.to_string_lossy())
+            .await
+            .is_err());
+        assert!(existing.exists());
+        assert!(
+            get_file_tree_inner(&root, outside_via_parent.to_string_lossy().into_owned())
+                .await
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_file_commands_reject_symlinks_outside_the_root() {
+        let temp = TempDir::new().unwrap();
+        let project = temp.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let existing = temp.path().join("notes.txt");
+        fs::write(&existing, "Outside").unwrap();
+        let missing = temp.path().join("new.txt");
+        let dangling = project.join("dangling");
+        let outside_dir = project.join("outside");
+        std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+        std::os::unix::fs::symlink(temp.path(), &outside_dir).unwrap();
+        let root = project.to_string_lossy();
+
+        assert!(create_file_inner(&root, &dangling.to_string_lossy(), None)
+            .await
+            .is_err());
+        assert!(!missing.exists());
+        assert!(
+            delete_path_inner(&root, &outside_dir.join("notes.txt").to_string_lossy())
+                .await
+                .is_err()
+        );
+        assert!(existing.exists());
+        assert!(
+            get_file_tree_inner(&root, outside_dir.to_string_lossy().into_owned())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1001,9 +1111,12 @@ mod tests {
         assert!(!old_path.exists());
         assert!(new_path.exists());
 
-        delete_path(new_path.to_string_lossy().to_string())
-            .await
-            .unwrap();
+        delete_path_inner(
+            &temp_dir.path().to_string_lossy(),
+            &new_path.to_string_lossy(),
+        )
+        .await
+        .unwrap();
         assert!(!new_path.exists());
     }
 
@@ -1049,9 +1162,8 @@ mod tests {
         fs::create_dir(temp_dir.path().join("subdir")).unwrap();
         fs::write(temp_dir.path().join("subdir/nested.tex"), "").unwrap();
 
-        let tree = get_file_tree(temp_dir.path().to_string_lossy().to_string())
-            .await
-            .unwrap();
+        let root = temp_dir.path().to_string_lossy();
+        let tree = get_file_tree_inner(&root, root.to_string()).await.unwrap();
 
         assert!(!tree.is_empty());
 
@@ -1068,9 +1180,8 @@ mod tests {
         fs::write(temp_dir.path().join(".gitignore"), "").unwrap();
         fs::write(temp_dir.path().join("visible.tex"), "").unwrap();
 
-        let tree = get_file_tree(temp_dir.path().to_string_lossy().to_string())
-            .await
-            .unwrap();
+        let root = temp_dir.path().to_string_lossy();
+        let tree = get_file_tree_inner(&root, root.to_string()).await.unwrap();
 
         let names: Vec<&str> = tree.iter().map(|n| n.name.as_str()).collect();
         assert!(names.contains(&".gitignore"));
@@ -1086,9 +1197,8 @@ mod tests {
         fs::write(temp_dir.path().join("main.log"), "").unwrap();
         fs::write(temp_dir.path().join("main.synctex.gz"), "").unwrap();
 
-        let tree = get_file_tree(temp_dir.path().to_string_lossy().to_string())
-            .await
-            .unwrap();
+        let root = temp_dir.path().to_string_lossy();
+        let tree = get_file_tree_inner(&root, root.to_string()).await.unwrap();
 
         let names: Vec<&str> = tree.iter().map(|n| n.name.as_str()).collect();
         assert!(names.contains(&"main.tex"));
@@ -1099,7 +1209,16 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_file_tree_returns_error_for_nonexistent_dir() {
-        let result = get_file_tree("/nonexistent/directory".to_string()).await;
+        let project = TempDir::new().unwrap();
+        let result = get_file_tree_inner(
+            &project.path().to_string_lossy(),
+            project
+                .path()
+                .join("missing")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .await;
         assert!(result.is_err());
     }
 

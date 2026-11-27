@@ -472,6 +472,18 @@ export default function EditorPage() {
     settings: agentSettings.settings,
     onOpenUsage: handleOpenUsagePopover,
   });
+  const { ensureProviders } = agent;
+  const agentSurfaceVisible =
+    showUsageDashboard ||
+    Boolean(
+      daemon.projectPath &&
+        !showHomeWorkspace &&
+        (workspaceView === "agents" || (workspaceView === "write" && showRightPanel)),
+    );
+  useEffect(() => {
+    if (agentSurfaceVisible) void ensureProviders();
+  }, [agentSurfaceVisible, ensureProviders]);
+
   const orchestration = useOrchestration(agentSettings.settings);
   const mergedOrchestrationThreads = useMemo(() => {
     const byId = new Map<string, ThreadSummary>();
@@ -509,7 +521,6 @@ export default function EditorPage() {
       : null;
   const activeWorktreePath = activeWorkspaceThread?.workspacePath;
   const activeThreadBranch = activeWorkspaceThread?.workspaceBranch;
-  const activeWorkspaceThreadId = activeWorkspaceThread?.id;
   const { loadThread } = agent;
   const { refreshPullRequest } = orchestration;
   const activeWorktreePathRef = useRef(activeWorktreePath);
@@ -577,23 +588,6 @@ export default function EditorPage() {
       clearInterval(timer);
     };
   }, [activeWorktreePath, showThreadHistory, workspaceView]);
-
-  useEffect(() => {
-    if (workspaceView !== "agents" || !activeWorkspaceThreadId || !daemon.projectPath) return;
-    void refreshPullRequest({
-      id: activeWorkspaceThreadId,
-      projectPath: daemon.projectPath,
-      workspaceBranch: activeThreadBranch,
-      workspacePath: activeWorktreePath,
-    });
-  }, [
-    activeThreadBranch,
-    activeWorktreePath,
-    activeWorkspaceThreadId,
-    daemon.projectPath,
-    refreshPullRequest,
-    workspaceView,
-  ]);
 
   const projectThreads = useMemo(
     () => agent.threads.filter((thread) => !thread.archived),
@@ -2749,7 +2743,7 @@ export default function EditorPage() {
     const dir = thread.workspacePath ?? thread.projectPath;
     if (commitMessage) await invoke("git_commit", { dir, message: commitMessage });
     const url = await invoke<string>("git_open_branch_pull_request", { dir });
-    await refreshPullRequest(thread);
+    void refreshPullRequest(thread).catch(console.error);
     if (thread.workspacePath) await refreshWorktreeStatus();
     else void daemon.refreshGitStatus();
     const { open } = await import("@tauri-apps/plugin-shell");
@@ -4900,6 +4894,11 @@ export default function EditorPage() {
                             ? handleMergeThreadWorktree
                             : undefined
                         }
+                        onCheckPullRequest={
+                          inspectorGitStatus?.remote && activeWorkspaceThread
+                            ? () => refreshPullRequest(activeWorkspaceThread)
+                            : undefined
+                        }
                         onCommitAndPr={
                           inspectorGitStatus?.remote && activeWorkspaceThread
                             ? () =>
@@ -5466,6 +5465,7 @@ export default function EditorPage() {
       )}
 
       <LaTeXSettingsDialog
+        key={showLatexSettings ? settingsInitialTab : "closed"}
         open={showLatexSettings}
         onClose={() => setShowLatexSettings(false)}
         settings={latexSettings.settings}
@@ -5487,7 +5487,9 @@ export default function EditorPage() {
         onUpdateAgentSettings={agentSettings.updateSettings}
         onUpdateCustomProvider={agentSettings.updateCustomProvider}
         agentProviders={agent.providers}
+        onEnsureAgentProviders={ensureProviders}
         onRefreshAgentProviders={agent.refreshProviders}
+        agentProvidersLoading={agent.loadingProviders}
         initialTab={settingsInitialTab}
       />
 
