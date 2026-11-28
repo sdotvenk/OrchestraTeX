@@ -126,6 +126,7 @@ pub fn run() {
             commands::agent::agent_run_due_schedules,
             commands::agent::agent_shutdown_all,
             commands::latex::latex_detect_compilers,
+            commands::latex::texpresso::latex_detect_texpresso,
             commands::latex::latex_detect_main_file,
             commands::latex::latex_compile,
             commands::latex::latex_stop_compilation,

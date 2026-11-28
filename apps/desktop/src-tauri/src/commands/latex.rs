@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 
 pub(crate) mod live;
 pub(crate) mod profile;
+pub(crate) mod texpresso;
 mod synctex;
 
 use live::{BuildArtifacts, BuildMode, JobDirectory, SeedKey};
