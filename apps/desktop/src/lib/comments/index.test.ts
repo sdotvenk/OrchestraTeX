@@ -98,6 +98,26 @@ it("re-reads disk for each queued mutation and refuses corrupt data", async () =
   expect(disk).toBe("broken");
 });
 
+it("completes a mutation queued immediately before a reload", async () => {
+  const { CommentRegistry } = await import("./index");
+  let disk = serializeComments([comment]);
+  const registry = new CommentRegistry({
+    read: async (path) => (path.endsWith("comments.json") ? disk : "readme"),
+    write: async (path, value) => {
+      if (path.endsWith("comments.json")) disk = value;
+      return true;
+    },
+    createDirectory: async () => {},
+  });
+  await registry.load();
+  disk = serializeComments([{ ...comment, body: "external edit" }]);
+  const mutation = registry.resolve(comment.id, true);
+  const reload = registry.reload();
+  await Promise.all([mutation, reload]);
+  expect(registry.list()[0]).toMatchObject({ body: "external edit", status: "resolved" });
+  expect(parseComments(disk)[0]).toMatchObject({ body: "external edit", status: "resolved" });
+});
+
 it("reloads external edits, skips own writes, handles deletion, and fails closed on corrupt reloads", async () => {
   const { CommentRegistry } = await import("./index");
   let disk: string | null = serializeComments([comment]);

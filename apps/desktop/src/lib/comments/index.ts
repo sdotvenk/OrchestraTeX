@@ -243,9 +243,10 @@ export class CommentRegistry {
     for (const listener of this.listeners) listener();
   }
   private mutate(update: (comments: ReviewComment[]) => ReviewComment[]): Promise<void> {
+    const ready = this.ready;
     const operation = this.queue.then(async () => {
-      if (!this.ready) throw new Error("Comments have not been loaded");
-      await this.ready;
+      if (!ready) throw new Error("Comments have not been loaded");
+      await ready;
       const { comments: disk, raw } = await this.readDiskState();
       const next = update(disk);
       if (next === disk) return;

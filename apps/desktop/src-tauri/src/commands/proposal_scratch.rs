@@ -119,6 +119,7 @@ pub(crate) async fn materialize(
             .await
             .map_err(|e| e.to_string())?;
         file.write_all(&content).await.map_err(|e| e.to_string())?;
+        file.flush().await.map_err(|e| e.to_string())?;
     }
     Ok(scratch)
 }
@@ -394,7 +395,9 @@ mod tests {
         run(&["config", "user.email", "test@example.invalid"]);
         run(&["config", "user.name", "Test"]);
         std::fs::write(project.path().join("main.tex"), "checkpoint").unwrap();
-        run(&["add", "main.tex"]);
+        let large_content = "multi-chunk content\n".repeat(16_384);
+        std::fs::write(project.path().join("large.tex"), &large_content).unwrap();
+        run(&["add", "main.tex", "large.tex"]);
         run(&["commit", "-qm", "checkpoint"]);
         run(&[
             "update-ref",
@@ -409,6 +412,10 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(path.join("main.tex")).unwrap(),
             "checkpoint"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.join("large.tex")).unwrap(),
+            large_content
         );
         assert!(
             materialize(project.path().to_str().unwrap(), "test", project.path())
