@@ -70,6 +70,7 @@ import { useAgentEdits } from "@/lib/agent/use-agent-edits";
 import { useOrchestration } from "@/lib/agent/use-orchestration";
 import { useScore } from "@/lib/agent/use-score";
 import {
+  buildCommentPrompt,
   type CommentRange,
   CommentRegistry,
   createAnchor,
@@ -1692,8 +1693,10 @@ export default function EditorPage() {
           setCommentBody("");
           setCommentDraft({ file: relative, text, range });
         }
-        await handleFileSelect(resolvedFile);
-        setPendingGoToLine(result.line);
+        if (!addComment) {
+          await handleFileSelect(resolvedFile);
+          setPendingGoToLine(result.line);
+        }
       } catch (err) {
         console.error("SyncTeX lookup failed:", err);
         toast(
@@ -3954,8 +3957,49 @@ export default function EditorPage() {
     setCommentDraft({ file: currentCommentFile, text: fileContent, range });
   };
 
-  const primaryEditorPaneContent = (
-    <div className="relative h-full min-h-0 flex flex-col overflow-hidden">
+  const commentDispatchingRef = useRef(false);
+  const dispatchComments = async (items: ReviewComment[]) => {
+    const thread = filteredAgent.activeThread;
+    if (
+      !commentRegistry ||
+      commentDispatchingRef.current ||
+      !thread ||
+      thread.summary.status === "running" ||
+      thread.summary.status === "waiting_input" ||
+      agent.sending
+    ) {
+      toast("Select an idle chat thread before sending comments.", "info");
+      return;
+    }
+    commentDispatchingRef.current = true;
+    try {
+      const sources = await Promise.all(
+        items.map(async (comment) => {
+          const text =
+            comment.file === currentCommentFile ? fileContent : await daemon.readFile(comment.file);
+          if (text === null) throw new Error(`Could not read ${comment.file}`);
+          return { comment, text };
+        }),
+      );
+      await agent.sendMessage(buildCommentPrompt(sources), [], {
+        targetThreadId: thread.summary.id,
+        requireIdle: true,
+      });
+      // TODO: Resolve automatically when a successful completion can be tied to this exact turn.
+      await commentRegistry.setStatus(
+        items.map((comment) => comment.id),
+        "sent",
+        thread.summary.id,
+      );
+    } catch (error) {
+      reportCommentError(error);
+    } finally {
+      commentDispatchingRef.current = false;
+    }
+  };
+
+  const commentControls = (
+    <>
       {commentRegistry && (
         <div className="flex justify-end bg-panel border-b border-border px-2">
           <button
@@ -4020,12 +4064,26 @@ export default function EditorPage() {
           activeText={fileContent}
           readFile={daemon.readFile}
           onJump={(file, line) => {
+            setWorkspaceView("write");
             void handleFileSelect(file).then(() => setPendingGoToLine(line));
           }}
           onClose={() => setShowComments(false)}
           onError={reportCommentError}
+          onAddress={workspaceMode === "chat" ? (items) => void dispatchComments(items) : undefined}
+          dispatchDisabled={
+            !filteredAgent.activeThread ||
+            agent.sending ||
+            filteredAgent.activeThread.summary.status === "running" ||
+            filteredAgent.activeThread.summary.status === "waiting_input"
+          }
         />
       )}
+    </>
+  );
+
+  const primaryEditorPaneContent = (
+    <div className="relative h-full min-h-0 flex flex-col overflow-hidden">
+      {workspaceMode !== "chat" && commentControls}
       {selectedFile && (
         <TabBar
           tabs={editorTabs}
@@ -5344,10 +5402,11 @@ export default function EditorPage() {
                       }
                       className={
                         isAgentsView
-                          ? "ox-frame flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+                          ? "ox-frame relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
                           : "ox-frame flex flex-col flex-shrink-0 max-[1100px]:shadow-md"
                       }
                     >
+                      {isAgentsView && workspaceMode === "chat" && commentControls}
                       <AgentErrorBoundary onReset={handleResetAgentBoundary}>
                         <AgentPanel
                           chatMode={workspaceMode === "chat"}
@@ -5498,6 +5557,7 @@ export default function EditorPage() {
                           >
                             <LivePdfPreview
                               key={daemon.projectPath}
+                              enableComments={isAgentsView && workspaceMode === "chat"}
                               projectPath={daemon.projectPath}
                               mainFile={latexSettings.settings.mainFile}
                               pdfPath={latexCompiler.pdfPath}

@@ -10,6 +10,8 @@ type Props = {
   activeText: string;
   readFile: (path: string) => Promise<string | null>;
   onJump: (file: string, line: number) => void;
+  onAddress?: (comments: ReviewComment[]) => void;
+  dispatchDisabled?: boolean;
   onClose: () => void;
   onError: (error: unknown) => void;
 };
@@ -23,8 +25,10 @@ export function CommentsPanel({
   onJump,
   onClose,
   onError,
+  onAddress,
+  dispatchDisabled,
 }: Props) {
-  const [status, setStatus] = useState<"open" | "resolved" | "all">("open");
+  const [status, setStatus] = useState<"open" | "queued" | "sent" | "resolved" | "all">("open");
   const [scope, setScope] = useState<"all" | "file">("all");
   const [replyId, setReplyId] = useState<string | null>(null);
   const [replyBody, setReplyBody] = useState("");
@@ -77,6 +81,27 @@ export function CommentsPanel({
         </p>
       ))}
       <div className="flex gap-2 text-xs">
+        {onAddress && comment.status !== "resolved" && (
+          <>
+            <button
+              type="button"
+              className="hover:underline"
+              disabled={dispatchDisabled}
+              onClick={() => onAddress([comment])}
+            >
+              Address now
+            </button>
+            {comment.status !== "queued" && (
+              <button
+                type="button"
+                className="hover:underline"
+                onClick={() => void registry.setStatus([comment.id], "queued").catch(onError)}
+              >
+                Queue
+              </button>
+            )}
+          </>
+        )}
         <button
           type="button"
           className="hover:underline"
@@ -84,7 +109,7 @@ export function CommentsPanel({
             void registry.resolve(comment.id, comment.status !== "resolved").catch(onError)
           }
         >
-          {comment.status === "open" ? "Resolve" : "Reopen"}
+          {comment.status === "resolved" ? "Reopen" : "Resolve"}
         </button>
         <button
           type="button"
@@ -155,6 +180,8 @@ export function CommentsPanel({
           onChange={(e) => setStatus(e.target.value as typeof status)}
         >
           <option value="open">Open</option>
+          <option value="queued">Queued</option>
+          <option value="sent">Sent</option>
           <option value="resolved">Resolved</option>
           <option value="all">All statuses</option>
         </select>
@@ -167,6 +194,16 @@ export function CommentsPanel({
           <option value="file">This file</option>
         </select>
       </div>
+      {onAddress && (
+        <button
+          type="button"
+          className="btn-secondary px-2 py-1 text-xs"
+          disabled={dispatchDisabled || !comments.some((comment) => comment.status === "queued")}
+          onClick={() => onAddress(comments.filter((comment) => comment.status === "queued"))}
+        >
+          Run batch
+        </button>
+      )}
       {rows.filter((row) => row.range).map(renderRow)}
       {rows.some((row) => !row.range) && (
         <>

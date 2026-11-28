@@ -655,10 +655,13 @@ export function useAgent({
     async (
       content: string,
       attachments: AttachmentInput[] = [],
-      opts?: { targetThreadId?: string; forceNewThread?: boolean },
+      opts?: { targetThreadId?: string; forceNewThread?: boolean; requireIdle?: boolean },
     ) => {
       const targetProject = projectPathRef.current;
-      if (!targetProject) return;
+      if (!targetProject) {
+        if (opts?.requireIdle) throw new Error("No project is open");
+        return;
+      }
 
       const trimmed = content.trim();
       if (!trimmed && attachments.length === 0) return;
@@ -706,6 +709,7 @@ export function useAgent({
         thread.summary.projectPath !== targetProject ||
         (!opts?.targetThreadId && (thread.summary.mode ?? "ide") !== workspaceModeRef.current)
       ) {
+        if (opts?.requireIdle) throw new Error("The selected thread is no longer available");
         thread = await createThread();
       }
       if (!thread) return;
@@ -742,6 +746,7 @@ export function useAgent({
 
       // If this thread is currently mid-turn, queue rather than failing
       if (thread.summary.status === "running" || thread.summary.status === "waiting_input") {
+        if (opts?.requireIdle) throw new Error("This thread already has a turn in progress");
         queueMessage(thread.summary.id, finalText, attachments);
         return;
       }
@@ -765,6 +770,7 @@ export function useAgent({
             ...prev,
             error: `Could not read project memory: ${String(error)}`,
           }));
+          if (opts?.requireIdle) throw error;
           return;
         }
       }

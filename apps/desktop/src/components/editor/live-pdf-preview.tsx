@@ -71,6 +71,7 @@ interface LivePdfPreviewProps {
   onJumpToDiagnostic: (diag: LatexDiagnostic) => void;
   onFixDiagnosticsWithAi: (diags: LatexDiagnostic[]) => void;
   onOpenBuildActivity?: (tab: "problems" | "build-log") => void;
+  enableComments?: boolean;
   onClose: () => void;
 }
 
@@ -109,8 +110,10 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   onJumpToDiagnostic,
   onFixDiagnosticsWithAi,
   onOpenBuildActivity,
+  enableComments = false,
   onClose: _onClose,
 }: LivePdfPreviewProps) {
+  const [commentMode, setCommentMode] = useState(false);
   const [loaded, setLoaded] = useState<{ artifact: LatexPreviewArtifact; data: Uint8Array } | null>(
     null,
   );
@@ -218,6 +221,19 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
   return (
     <div className="h-full w-full flex flex-col bg-stage min-w-0">
+      {enableComments && (
+        <div className="flex items-center gap-2 px-2 py-1 bg-panel border-b border-border">
+          <button
+            type="button"
+            className="btn-secondary px-2 py-1 text-xs"
+            aria-pressed={commentMode}
+            onClick={() => setCommentMode((value) => !value)}
+          >
+            {commentMode ? "Cancel comment" : "Comment"}
+          </button>
+          {commentMode && <span className="text-xs text-muted">Click a location in the PDF</span>}
+        </div>
+      )}
       {/* Unified 44px PDF Header Strip */}
       <div className="@container h-11 px-2.5 border-b border-border bg-bg flex items-center gap-1.5 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -697,6 +713,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
         {loaded ? (
           <div className="flex-1 min-h-0">
             <PdfViewer
+              commentMode={commentMode}
               pdfData={loaded.data}
               artifactId={loaded.artifact.path}
               canDisplay={(id) =>
@@ -706,7 +723,10 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                 if (id === loaded.artifact.path) onDisplayed(loaded.artifact);
               }}
               onLoadError={(_id, error) => setLoadError(error.message)}
-              onArtifactSynctexClick={onSynctexClick}
+              onArtifactSynctexClick={(...args) => {
+                onSynctexClick(...args);
+                if (args[4]) setCommentMode(false);
+              }}
               highlightTarget={highlightTarget}
               hideToolbar
               onStateChange={setPdfState}

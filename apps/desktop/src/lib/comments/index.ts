@@ -1,3 +1,5 @@
+export type CommentStatus = "open" | "queued" | "sent" | "resolved";
+
 export interface CommentRange {
   startLine: number;
   startCol: number;
@@ -23,7 +25,7 @@ export interface ReviewComment {
   author: string;
   createdAt: string;
   updatedAt: string;
-  status: "open" | "resolved";
+  status: CommentStatus;
   threadId?: string;
   replies: CommentReply[];
 }
@@ -141,7 +143,7 @@ export function parseComments(raw: string): ReviewComment[] {
       [range.startLine, range.startCol, range.endLine, range.endCol].every(
         (n) => Number.isInteger(n) && Number(n) > 0,
       ) &&
-      (value.status === "open" || value.status === "resolved") &&
+      ["open", "queued", "sent", "resolved"].includes(String(value.status)) &&
       (value.threadId === undefined || isString(value.threadId)) &&
       value.replies.every(
         (reply: unknown) =>
@@ -243,6 +245,9 @@ export class CommentRegistry {
       ),
     );
   }
+  setStatus(ids: string[], status: CommentStatus, threadId?: string): Promise<void> {
+    return this.mutate((comments) => transitionComments(comments, ids, status, threadId));
+  }
   reply(id: string, body: string, author = "you"): Promise<void> {
     return this.mutate((comments) =>
       comments.map((c) =>
@@ -262,4 +267,35 @@ export class CommentRegistry {
   delete(id: string): Promise<void> {
     return this.mutate((comments) => comments.filter((c) => c.id !== id));
   }
+}
+
+export function transitionComments(
+  comments: ReviewComment[],
+  ids: string[],
+  status: CommentStatus,
+  threadId?: string,
+): ReviewComment[] {
+  const selected = new Set(ids);
+  const now = new Date().toISOString();
+  return comments.map((comment) =>
+    selected.has(comment.id)
+      ? { ...comment, status, updatedAt: now, ...(threadId ? { threadId } : {}) }
+      : comment,
+  );
+}
+
+export function buildCommentPrompt(items: { comment: ReviewComment; text: string }[]): string {
+  return `Please address the following review comments:\n\n${items
+    .map(({ comment, text }, index) => {
+      const range = reanchor(comment, text) ?? comment.range;
+      const lines = text.split("\n");
+      const start = Math.max(1, range.startLine - 2);
+      const end = Math.min(lines.length, range.endLine + 2);
+      const excerpt = lines
+        .slice(start - 1, end)
+        .map((line, i) => `${start + i}: ${line}`)
+        .join("\n");
+      return `${index + 1}. ${comment.file}:${range.startLine}\n${comment.body}\nSource context:\n${excerpt}`;
+    })
+    .join("\n\n")}`;
 }

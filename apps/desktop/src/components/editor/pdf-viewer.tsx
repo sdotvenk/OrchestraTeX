@@ -48,6 +48,7 @@ type Props = {
   ) => void;
   onSynctexClick?: (page: number, x: number, y: number, addComment?: boolean) => void;
   highlightTarget?: PdfHighlightTarget | null;
+  commentMode?: boolean;
   compactToolbar?: boolean;
   hideToolbar?: boolean;
   onStateChange?: (state: {
@@ -88,6 +89,7 @@ function pageViewport(page: PDFPageProxy) {
 
 interface PdfLayerProps {
   slot: DocumentSlot;
+  commentMode: boolean;
   active: boolean;
   scale: number;
   targetPage: number;
@@ -102,6 +104,7 @@ interface PdfLayerProps {
 
 function PdfLayer({
   slot,
+  commentMode,
   active,
   scale,
   targetPage,
@@ -174,7 +177,8 @@ function PdfLayer({
       ((event.clientY - rect.top) / rect.height) * viewport.height,
     );
     const [x, y] = page.getViewport({ scale: 1, rotation: 0 }).convertToViewportPoint(pdfX, pdfY);
-    if (x !== undefined && y !== undefined) onClick(slot, pageNumber, x, y, event.altKey);
+    if (x !== undefined && y !== undefined)
+      onClick(slot, pageNumber, x, y, event.altKey || commentMode);
   };
 
   return (
@@ -243,7 +247,7 @@ function PdfLayer({
                 data-preview-page={pageNumber}
                 onDoubleClick={(event) => syncClick(event, pageNumber)}
                 onMouseUp={(event) => {
-                  if (event.metaKey || event.ctrlKey || event.altKey) {
+                  if (commentMode || event.metaKey || event.ctrlKey || event.altKey) {
                     event.preventDefault();
                     syncClick(event, pageNumber);
                   }
@@ -293,6 +297,7 @@ export const PdfViewer = memo(function PdfViewer({
   onArtifactSynctexClick,
   onSynctexClick,
   highlightTarget,
+  commentMode = false,
   compactToolbar = false,
   hideToolbar = false,
   onStateChange,
@@ -725,6 +730,7 @@ export const PdfViewer = memo(function PdfViewer({
             <PdfLayer
               key={slot.key}
               slot={slot}
+              commentMode={commentMode}
               active={slot.key === visible?.slot.key}
               scale={scale}
               targetPage={currentPage}
