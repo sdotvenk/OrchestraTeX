@@ -242,6 +242,15 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 | J | Proposal previews (scratch compile) and sandboxed HTML artifacts | sol |
 | F | Agent-made graphics (TikZ, pgfplots, or SVG/PDF from sandbox tools) into `figures/` with `\includegraphics`; can preview via J | terra |
 
+**J1 security and remaining work.** HTML is untrusted agent output. It must not reach the
+project, Tauri IPC, or the network, even when it runs scripts. An opaque-origin sandbox and a
+restrictive CSP are necessary but insufficient: scripts can navigate their own frame to a network
+URL, and Wry documents that Windows initialization scripts are injected into subframes even when
+marked main-frame-only. `withGlobalTauri` is currently enabled. Artifact execution remains disabled
+until navigation and IPC are blocked on every supported platform. TODO: implement and verify those
+boundaries, then add the sandboxed viewer, validated reads, and a 5 MB limit. Chat currently only
+identifies candidate HTML paths; it does not load or execute them.
+
 Dependencies: M before G*; H1 and K before I and J.
 
 ### Wave 4: research only

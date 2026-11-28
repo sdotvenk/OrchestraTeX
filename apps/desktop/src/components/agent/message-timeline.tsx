@@ -7,6 +7,7 @@ import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/m
 import type { AgentMessage, AgentPart, AgentThread, InteractionResponse } from "@/lib/agent/types";
 import { parseMemoryProposals } from "@/lib/memory";
 import { ApprovalCard } from "./approval-card";
+import { findArtifactPaths } from "./artifact-paths";
 import { ProviderIcon } from "./icons";
 import { MarkdownText } from "./markdown-text";
 import { PlanApprovalCard } from "./plan-approval-card";
@@ -177,6 +178,8 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
       ((p.type === "text" || p.type === "reasoning") && p.text.trim().length > 0),
   );
 
+  const artifacts = findArtifactPaths(message.parts, projectPath);
+
   const voice = message.providerId === "custom-acp" ? "custom" : message.providerId;
   const voiceInk = voice ? `var(--voice-${voice}-ink)` : "var(--line)";
   const voiceText = voice ? `var(--voice-${voice}-text)` : "var(--text-muted)";
@@ -307,6 +310,16 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
           </output>
         )}
       </div>
+
+      {artifacts.map((path) => (
+        <div key={path} className="rounded-lg border border-border p-3 text-xs">
+          <div className="font-medium">HTML artifact</div>
+          <div className="mt-1 break-all font-mono text-muted">{path}</div>
+          <div className="mt-1 text-muted">
+            Preview unavailable until artifact isolation is supported.
+          </div>
+        </div>
+      ))}
 
       {message.error && (
         <div className="p-2.5 rounded-xl border border-error/30 bg-error-bg text-[12px] text-error flex items-start gap-2">
