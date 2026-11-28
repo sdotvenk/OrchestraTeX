@@ -3,7 +3,7 @@
 import type { FileNode, GitLogEntry, GitStatus } from "@orchestratex/shared";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AnimatePresence, motion, type PanInfo, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -370,13 +370,7 @@ export default function EditorPage() {
     setBuildActivityCollapsed(false);
     if (tab === "terminal") setTerminalMounted(true);
   }, []);
-  const [sidebarWidth, setSidebarWidth] = useState(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("sidebarWidth");
-      return saved ? parseInt(saved, 10) : 280;
-    }
-    return 280;
-  });
+  const [sidebarWidth, setSidebarWidth] = useState(280);
   const [rightPanelWidth, setRightPanelWidth] = useState(() => {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("rightPanelWidth");
@@ -701,6 +695,13 @@ export default function EditorPage() {
   const rightPanelWidthRef = useRef(rightPanelWidth);
   const livePreviewWidthRef = useRef(livePreviewWidth);
   const rafIdRef = useRef<number | null>(null);
+  const resizeRef = useRef<{
+    panel: "sidebar" | "right" | "preview";
+    startX: number;
+    startWidth: number;
+    latestX: number;
+  } | null>(null);
+  const previewPanelRef = useRef<HTMLDivElement>(null);
 
   const gitStatus = daemon.gitStatus;
 
@@ -814,6 +815,10 @@ export default function EditorPage() {
   const canFitThreePanes =
     windowWidth >= threePaneChromeBudget + 360 + threePaneAgentWidth + threePanePdfWidth;
   const showLivePreviewEffective = showLivePreview && (!showRightPanel || canFitThreePanes);
+  const maxDockedWidth = Math.max(380, windowWidth - (showSidebar ? sidebarWidth : 0) - 420);
+  const effectiveResizeRightWidth = showLivePreviewEffective
+    ? threePaneAgentWidth
+    : Math.min(Math.max(rightPanelWidth, 560), maxDockedWidth);
   const openPdfPreview = useCallback(() => {
     if (showRightPanel && !canFitThreePanes) {
       setShowRightPanel(false);
@@ -913,8 +918,47 @@ export default function EditorPage() {
   }, [openDockedAgentPanel, showRightPanel]);
 
   useEffect(() => {
-    localStorage.setItem("sidebarWidth", String(sidebarWidth));
-  }, [sidebarWidth]);
+    if (!daemon.projectPath) return;
+    try {
+      const saved = localStorage.getItem(`sidebar:${daemon.projectPath}`);
+      const value: unknown = saved ? JSON.parse(saved) : null;
+      if (
+        value &&
+        typeof value === "object" &&
+        "width" in value &&
+        "visible" in value &&
+        typeof value.width === "number" &&
+        Number.isFinite(value.width) &&
+        typeof value.visible === "boolean"
+      ) {
+        setSidebarWidth(Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_PANEL_WIDTH, value.width)));
+        setShowSidebar(value.visible);
+      } else {
+        setSidebarWidth(280);
+        setShowSidebar(true);
+      }
+    } catch {
+      setSidebarWidth(280);
+      setShowSidebar(true);
+    }
+  }, [daemon.projectPath]);
+
+  const saveSidebar = useCallback(
+    (visible: boolean, width: number) => {
+      if (!daemon.projectPath) return;
+      try {
+        localStorage.setItem(`sidebar:${daemon.projectPath}`, JSON.stringify({ visible, width }));
+      } catch {
+        // Storage may be unavailable; the current session still works.
+      }
+    },
+    [daemon.projectPath],
+  );
+  const toggleSidebar = useCallback(() => {
+    const next = !showSidebar;
+    setShowSidebar(next);
+    saveSidebar(next, sidebarWidth);
+  }, [saveSidebar, showSidebar, sidebarWidth]);
 
   useEffect(() => {
     localStorage.setItem("rightPanelWidth", String(rightPanelWidth));
@@ -1033,61 +1077,118 @@ export default function EditorPage() {
     return () => clearTimeout(timer);
   }, [fileContent, selectedFile]);
 
+  const applyResize = useCallback(() => {
+    rafIdRef.current = null;
+    const drag = resizeRef.current;
+    if (!drag) return;
+    const delta = drag.latestX - drag.startX;
+    if (drag.panel === "sidebar") {
+      sidebarWidthRef.current = Math.min(
+        MAX_SIDEBAR_WIDTH,
+        Math.max(MIN_PANEL_WIDTH, drag.startWidth + delta),
+      );
+      document.documentElement.style.setProperty("--sidebar-width", `${sidebarWidthRef.current}px`);
+    } else if (drag.panel === "right") {
+      rightPanelWidthRef.current = Math.min(
+        showLivePreviewEffective ? 360 : maxDockedWidth,
+        Math.max(
+          showLivePreviewEffective ? 330 : Math.min(560, maxDockedWidth),
+          drag.startWidth - delta,
+        ),
+      );
+      document.documentElement.style.setProperty(
+        "--right-panel-width",
+        `${rightPanelWidthRef.current}px`,
+      );
+    } else {
+      livePreviewWidthRef.current = Math.min(
+        Math.min(Math.floor(window.innerWidth * 0.55), showRightPanel ? 420 : Infinity),
+        Math.max(280, drag.startWidth - delta),
+      );
+      document.documentElement.style.setProperty(
+        "--preview-panel-width",
+        `${livePreviewWidthRef.current}px`,
+      );
+      document.documentElement.style.setProperty(
+        "--preview-drag-scale",
+        String(livePreviewWidthRef.current / drag.startWidth),
+      );
+    }
+  }, [showRightPanel, showLivePreviewEffective, maxDockedWidth]);
+
   const startResize = useCallback(
-    (panel: "sidebar" | "right" | "preview") => {
-      setResizing(panel);
+    (panel: "sidebar" | "right" | "preview", event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      const actualPreviewWidth =
+        previewPanelRef.current?.getBoundingClientRect().width ?? livePreviewWidth;
+      const startWidth =
+        panel === "sidebar"
+          ? sidebarWidth
+          : panel === "right"
+            ? effectiveResizeRightWidth
+            : actualPreviewWidth;
       sidebarWidthRef.current = sidebarWidth;
-      rightPanelWidthRef.current = rightPanelWidth;
-      livePreviewWidthRef.current = livePreviewWidth;
+      rightPanelWidthRef.current = effectiveResizeRightWidth;
+      livePreviewWidthRef.current = actualPreviewWidth;
+      resizeRef.current = { panel, startX: event.clientX, latestX: event.clientX, startWidth };
       document.documentElement.style.setProperty("--sidebar-width", `${sidebarWidth}px`);
-      document.documentElement.style.setProperty("--right-panel-width", `${rightPanelWidth}px`);
-      document.documentElement.style.setProperty("--preview-panel-width", `${livePreviewWidth}px`);
+      document.documentElement.style.setProperty(
+        "--right-panel-width",
+        `${effectiveResizeRightWidth}px`,
+      );
+      document.documentElement.style.setProperty(
+        "--preview-panel-width",
+        `${actualPreviewWidth}px`,
+      );
+      document.documentElement.style.setProperty("--preview-drag-scale", "1");
+      document.documentElement.style.setProperty(
+        "--preview-original-width",
+        `${previewPanelRef.current?.clientWidth ?? actualPreviewWidth}px`,
+      );
+      setResizing(panel);
     },
-    [sidebarWidth, rightPanelWidth, livePreviewWidth],
+    [sidebarWidth, effectiveResizeRightWidth, livePreviewWidth],
   );
 
-  const handleResizeDrag = useCallback((panel: "sidebar" | "right" | "preview", info: PanInfo) => {
-    if (rafIdRef.current !== null) return;
-
-    rafIdRef.current = requestAnimationFrame(() => {
-      if (panel === "sidebar") {
-        const newWidth = Math.min(Math.max(info.point.x, MIN_PANEL_WIDTH), MAX_SIDEBAR_WIDTH);
-        sidebarWidthRef.current = newWidth;
-        document.documentElement.style.setProperty("--sidebar-width", `${newWidth}px`);
-      } else if (panel === "right") {
-        const maxRightWidth = Math.floor(window.innerWidth / 2);
-        const newWidth = Math.min(
-          Math.max(window.innerWidth - info.point.x, MIN_PANEL_WIDTH),
-          maxRightWidth,
-        );
-        rightPanelWidthRef.current = newWidth;
-        document.documentElement.style.setProperty("--right-panel-width", `${newWidth}px`);
-      } else if (panel === "preview") {
-        const maxPreviewWidth = Math.floor(window.innerWidth * 0.6);
-        const nextWidth = Math.min(
-          Math.max(livePreviewWidthRef.current - info.delta.x, 280),
-          maxPreviewWidth,
-        );
-        livePreviewWidthRef.current = nextWidth;
-        document.documentElement.style.setProperty("--preview-panel-width", `${nextWidth}px`);
-      }
-      rafIdRef.current = null;
-    });
-  }, []);
+  const handleResizeDrag = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (!resizeRef.current) return;
+      resizeRef.current.latestX = event.clientX;
+      if (rafIdRef.current === null) rafIdRef.current = requestAnimationFrame(applyResize);
+    },
+    [applyResize],
+  );
 
   const endResize = useCallback(() => {
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-    setSidebarWidth(sidebarWidthRef.current);
-    setRightPanelWidth(rightPanelWidthRef.current);
-    setLivePreviewWidth(livePreviewWidthRef.current);
-    document.documentElement.style.removeProperty("--sidebar-width");
-    document.documentElement.style.removeProperty("--right-panel-width");
-    document.documentElement.style.removeProperty("--preview-panel-width");
+    const drag = resizeRef.current;
+    if (!drag) return;
+    if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
+    applyResize();
+    resizeRef.current = null;
+    if (drag.panel === "sidebar") {
+      setSidebarWidth(sidebarWidthRef.current);
+      saveSidebar(showSidebar, sidebarWidthRef.current);
+    } else if (drag.panel === "right") setRightPanelWidth(rightPanelWidthRef.current);
+    else setLivePreviewWidth(livePreviewWidthRef.current);
     setResizing(null);
-  }, []);
+  }, [applyResize, saveSidebar, showSidebar]);
+
+  useEffect(
+    () => () => {
+      if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
+      for (const name of [
+        "--sidebar-width",
+        "--right-panel-width",
+        "--preview-panel-width",
+        "--preview-drag-scale",
+        "--preview-original-width",
+      ])
+        document.documentElement.style.removeProperty(name);
+    },
+    [],
+  );
 
   const getFileType = useCallback((path: string): "text" | "image" | "pdf" => {
     const ext = path.split(".").pop()?.toLowerCase() || "";
@@ -2505,7 +2606,6 @@ export default function EditorPage() {
       if (!opened) return;
       recentProjects.addProject(opened.path, opened.aliases);
       setShowHomeWorkspace(false);
-      setShowSidebar(true);
       setShowRightPanel(true);
     } catch (err) {
       console.error("Failed to open project:", err);
@@ -2560,7 +2660,6 @@ export default function EditorPage() {
         if (!opened) return false;
         recentProjects.addProject(opened.path, opened.aliases);
         setShowHomeWorkspace(false);
-        setShowSidebar(true);
         setShowRightPanel(true);
         return true;
       } catch (err) {
@@ -3200,11 +3299,11 @@ export default function EditorPage() {
         return;
       }
 
-      // Toggle Sidebar: Cmd/Ctrl+\
-      if (isMod && !e.shiftKey && e.key === "\\") {
+      // Toggle Sidebar: Cmd/Ctrl+B (and the legacy shortcut)
+      if (isMod && !e.shiftKey && !e.altKey && (key === "b" || e.key === "\\")) {
         e.preventDefault();
         if (daemon.projectPath) {
-          setShowSidebar((prev) => !prev);
+          toggleSidebar();
         }
         return;
       }
@@ -3228,6 +3327,7 @@ export default function EditorPage() {
     handleCloseTab,
     handleCompileWithDetection,
     handleToggleRightPanel,
+    toggleSidebar,
     togglePdfPreview,
     workspaceView,
     showHomeWorkspace,
@@ -3787,10 +3887,7 @@ export default function EditorPage() {
     [daemon.files, daemon.projectPath],
   );
 
-  const maxDockedWidth = Math.max(380, windowWidth - (showSidebar ? sidebarWidth : 0) - 420);
-  const effectiveRightPanelWidth = showLivePreviewEffective
-    ? threePaneAgentWidth
-    : Math.min(Math.max(rightPanelWidth, 560), maxDockedWidth);
+  const effectiveRightPanelWidth = effectiveResizeRightWidth;
   const isHomeVisible = !showUsageDashboard && (!daemon.projectPath || showHomeWorkspace);
   const isWorkspaceVisible = !showHomeWorkspace && !showUsageDashboard;
   const activateWorkspaceTab = (view: (typeof WORKSPACE_VIEWS)[number]) => {
@@ -4075,13 +4172,13 @@ export default function EditorPage() {
                 <div className="flex items-center gap-0.5">
                   <button
                     type="button"
-                    onClick={() => setShowSidebar((prev) => !prev)}
+                    onClick={toggleSidebar}
                     className={`size-7 rounded-[7px] inline-flex items-center justify-center transition-colors ${
                       showSidebar
                         ? "text-foreground bg-subtle/80"
                         : "text-muted hover:text-foreground hover:bg-subtle"
                     }`}
-                    title="Toggle Sidebar (Cmd+\)"
+                    title="Toggle sidebar (Cmd/Ctrl+B)"
                     aria-label="Toggle Sidebar"
                     aria-pressed={showSidebar}
                   >
@@ -4568,16 +4665,13 @@ export default function EditorPage() {
                       </aside>
 
                       <div className="relative group w-1.5 flex-shrink-0 -mx-0.5">
-                        <motion.div
-                          drag="x"
-                          dragConstraints={{ left: 0, right: 0 }}
-                          dragElastic={0}
-                          dragMomentum={false}
-                          onDragStart={() => startResize("sidebar")}
-                          onDrag={(_event, info) => handleResizeDrag("sidebar", info)}
-                          onDragEnd={endResize}
-                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10"
-                          style={{ x: 0 }}
+                        <div
+                          onPointerDown={(event) => startResize("sidebar", event)}
+                          onPointerMove={handleResizeDrag}
+                          onPointerUp={endResize}
+                          onPointerCancel={endResize}
+                          onLostPointerCapture={endResize}
+                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none"
                         />
                         <div
                           className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
@@ -4684,16 +4778,13 @@ export default function EditorPage() {
                   >
                     {isDockedVisible && (
                       <div className="relative group w-1.5 flex-shrink-0 mr-0.5">
-                        <motion.div
-                          drag="x"
-                          dragConstraints={{ left: 0, right: 0 }}
-                          dragElastic={0}
-                          dragMomentum={false}
-                          onDragStart={() => startResize("right")}
-                          onDrag={(_event, info) => handleResizeDrag("right", info)}
-                          onDragEnd={endResize}
-                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10"
-                          style={{ x: 0 }}
+                        <div
+                          onPointerDown={(event) => startResize("right", event)}
+                          onPointerMove={handleResizeDrag}
+                          onPointerUp={endResize}
+                          onPointerCancel={endResize}
+                          onLostPointerCapture={endResize}
+                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none"
                         />
                         <div
                           className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
@@ -4761,16 +4852,13 @@ export default function EditorPage() {
                   {isWriteView && daemon.projectPath && showLivePreviewEffective && (
                     <>
                       <div className="relative group w-1 flex-shrink-0 -mx-1">
-                        <motion.div
-                          drag="x"
-                          dragConstraints={{ left: 0, right: 0 }}
-                          dragElastic={0}
-                          dragMomentum={false}
-                          onDragStart={() => startResize("preview")}
-                          onDrag={(_event, info) => handleResizeDrag("preview", info)}
-                          onDragEnd={endResize}
-                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10"
-                          style={{ x: 0 }}
+                        <div
+                          onPointerDown={(event) => startResize("preview", event)}
+                          onPointerMove={handleResizeDrag}
+                          onPointerUp={endResize}
+                          onPointerCancel={endResize}
+                          onLostPointerCapture={endResize}
+                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none"
                         />
                         <div
                           className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
@@ -4779,6 +4867,7 @@ export default function EditorPage() {
                         />
                       </div>
                       <div
+                        ref={previewPanelRef}
                         style={{
                           width:
                             resizing === "preview"
@@ -4789,46 +4878,64 @@ export default function EditorPage() {
                         }}
                         className="flex-shrink-0 min-w-0 max-w-[55%] h-full rounded-[10px] border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)]"
                       >
-                        <LivePdfPreview
-                          projectPath={daemon.projectPath}
-                          mainFile={latexSettings.settings.mainFile}
-                          pdfPath={latexCompiler.pdfPath}
-                          pdfVersion={latexCompiler.pdfVersion}
-                          compileStatus={latexCompiler.compileStatus}
-                          compileLog={latexCompiler.compileLog}
-                          diagnostics={latexCompiler.diagnostics}
-                          lastResult={latexCompiler.lastResult}
-                          lastCompileDurationMs={latexCompiler.lastCompileDurationMs}
-                          autoCompile={latexSettings.settings.autoCompile}
-                          staleAgentEdits={staleAgentEdits}
-                          compiler={latexSettings.settings.compiler}
-                          compilersStatus={latexCompiler.compilersStatus}
-                          shellEscape={latexSettings.settings.shellEscape}
-                          highlightTarget={pdfHighlightTarget}
-                          onCompile={handleCompileShortcut}
-                          onStopCompile={handleStopCompile}
-                          onToggleAutoCompile={handleToggleAutoCompile}
-                          onChangeCompiler={(nextCompiler) => {
-                            void latexSettings.updateSettings({ compiler: nextCompiler });
-                          }}
-                          onToggleShellEscape={() => {
-                            void latexSettings.updateSettings({
-                              shellEscape: !latexSettings.settings.shellEscape,
-                            });
-                          }}
-                          onOpenBuildSettings={() => {
-                            setSettingsInitialTab("build");
-                            setShowLatexSettings(true);
-                          }}
-                          onSelectMainFile={() => setShowMainFileDialog(true)}
-                          onCleanAuxFiles={handleCleanAuxFiles}
-                          onForwardSync={handleLivePreviewForwardSync}
-                          onSynctexClick={handleLivePreviewSynctexClick}
-                          onJumpToDiagnostic={handleJumpToDiagnostic}
-                          onFixDiagnosticsWithAi={handleFixDiagnosticsWithAi}
-                          onOpenBuildActivity={openBuildActivity}
-                          onClose={handleCloseLivePreview}
-                        />
+                        <div
+                          style={
+                            resizing === "preview"
+                              ? {
+                                  width: "var(--preview-original-width)",
+                                  height: "100%",
+                                  transformOrigin: "top left",
+                                  transform: "scaleX(var(--preview-drag-scale))",
+                                  pointerEvents: "none",
+                                }
+                              : {
+                                  width: "100%",
+                                  height: "100%",
+                                  pointerEvents: resizing ? "none" : undefined,
+                                }
+                          }
+                        >
+                          <LivePdfPreview
+                            projectPath={daemon.projectPath}
+                            mainFile={latexSettings.settings.mainFile}
+                            pdfPath={latexCompiler.pdfPath}
+                            pdfVersion={latexCompiler.pdfVersion}
+                            compileStatus={latexCompiler.compileStatus}
+                            compileLog={latexCompiler.compileLog}
+                            diagnostics={latexCompiler.diagnostics}
+                            lastResult={latexCompiler.lastResult}
+                            lastCompileDurationMs={latexCompiler.lastCompileDurationMs}
+                            autoCompile={latexSettings.settings.autoCompile}
+                            staleAgentEdits={staleAgentEdits}
+                            compiler={latexSettings.settings.compiler}
+                            compilersStatus={latexCompiler.compilersStatus}
+                            shellEscape={latexSettings.settings.shellEscape}
+                            highlightTarget={pdfHighlightTarget}
+                            onCompile={handleCompileShortcut}
+                            onStopCompile={handleStopCompile}
+                            onToggleAutoCompile={handleToggleAutoCompile}
+                            onChangeCompiler={(nextCompiler) => {
+                              void latexSettings.updateSettings({ compiler: nextCompiler });
+                            }}
+                            onToggleShellEscape={() => {
+                              void latexSettings.updateSettings({
+                                shellEscape: !latexSettings.settings.shellEscape,
+                              });
+                            }}
+                            onOpenBuildSettings={() => {
+                              setSettingsInitialTab("build");
+                              setShowLatexSettings(true);
+                            }}
+                            onSelectMainFile={() => setShowMainFileDialog(true)}
+                            onCleanAuxFiles={handleCleanAuxFiles}
+                            onForwardSync={handleLivePreviewForwardSync}
+                            onSynctexClick={handleLivePreviewSynctexClick}
+                            onJumpToDiagnostic={handleJumpToDiagnostic}
+                            onFixDiagnosticsWithAi={handleFixDiagnosticsWithAi}
+                            onOpenBuildActivity={openBuildActivity}
+                            onClose={handleCloseLivePreview}
+                          />
+                        </div>
                       </div>
                     </>
                   )}
@@ -5405,7 +5512,7 @@ export default function EditorPage() {
           });
         }}
         onCompile={handleCompileShortcut}
-        onToggleSidebar={() => setShowSidebar((p) => !p)}
+        onToggleSidebar={toggleSidebar}
         onTogglePdf={togglePdfPreview}
         onToggleAgent={handleToggleRightPanel}
         onToggleTerminal={toggleTerminal}
