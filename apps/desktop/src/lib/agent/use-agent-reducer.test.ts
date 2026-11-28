@@ -164,9 +164,14 @@ describe("use-agent-reducer", () => {
 
   it("manages per-thread queued messages", () => {
     let state = createInitialAgentState();
-    state = enqueueThreadMessage(state, "thread-1", "First", [], "q-1");
+    state = enqueueThreadMessage(state, "thread-1", "First", [], "q-1", {
+      displayText: "Short figure",
+      displayLabel: "Figure request",
+    });
     state = enqueueThreadMessage(state, "thread-1", "Second", [], "q-2");
     expect(state.queuesByThread["thread-1"]).toHaveLength(2);
+    expect(state.queuesByThread["thread-1"]?.[0]?.displayText).toBe("Short figure");
+    expect(state.queuesByThread["thread-1"]?.[0]?.displayLabel).toBe("Figure request");
 
     state = updateQueuedThreadMessage(state, "thread-1", "q-2", "Second edited");
     expect(state.queuesByThread["thread-1"]?.[1]?.content).toBe("Second edited");

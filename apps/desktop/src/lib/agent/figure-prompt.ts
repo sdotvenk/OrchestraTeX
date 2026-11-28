@@ -23,11 +23,11 @@ export function buildFigurePrompt(options: {
   ].join("\n\n");
 }
 
-export function addedFigurePaths(files: { path: string; status: string }[]): string[] {
+export function changedFigurePaths(files: { path: string; status: string }[]): string[] {
   return files
     .filter(
       ({ path, status }) =>
-        status === "added" &&
+        (status === "added" || status === "modified") &&
         /^figures\/[^\\]+\.(?:png|jpe?g|gif|webp|pdf)$/i.test(path) &&
         path.split("/").every((segment) => segment !== "." && segment !== ".." && segment !== ""),
     )

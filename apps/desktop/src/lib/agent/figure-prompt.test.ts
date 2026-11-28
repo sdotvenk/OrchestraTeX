@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addedFigurePaths, buildFigurePrompt } from "./figure-prompt";
+import { buildFigurePrompt, changedFigurePaths } from "./figure-prompt";
 
 describe("figure requests", () => {
   it("includes the selected location and inline figure conventions", () => {
@@ -23,14 +23,16 @@ describe("figure requests", () => {
     expect(prompt).toContain("\\includegraphics");
     expect(prompt).toContain("exact cursor position is unavailable");
   });
-  it("only returns newly added safe figure assets", () => {
+  it("returns added and modified safe figure assets and excludes deleted or unsafe paths", () => {
     expect(
-      addedFigurePaths([
+      changedFigurePaths([
         { path: "figures/a.png", status: "added" },
         { path: "figures/b.pdf", status: "added" },
         { path: "figures/../secret.png", status: "added" },
         { path: "figures/c.png", status: "modified" },
+        { path: "figures/d.png", status: "deleted" },
+        { path: "other/e.png", status: "modified" },
       ]),
-    ).toEqual(["figures/a.png", "figures/b.pdf"]);
+    ).toEqual(["figures/a.png", "figures/b.pdf", "figures/c.png"]);
   });
 });

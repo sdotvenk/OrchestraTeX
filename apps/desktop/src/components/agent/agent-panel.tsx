@@ -67,6 +67,9 @@ interface AgentPanelProps {
   onClose?: () => void;
   beforeChatMutation?: (dir: string) => void;
   onChatFilesChanged?: () => void;
+  onPreviewPdf?: (dir: string, threadId: string, checkpointId: string) => void;
+  previewBuilding?: boolean;
+  onCancelPreview?: () => void;
 }
 
 export const AgentPanel = memo(function AgentPanel({
@@ -99,6 +102,9 @@ export const AgentPanel = memo(function AgentPanel({
   onClose,
   beforeChatMutation,
   onChatFilesChanged,
+  onPreviewPdf,
+  previewBuilding,
+  onCancelPreview,
 }: AgentPanelProps) {
   const chatToggleRef = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<"chat" | "threads" | "providers">("chat");
@@ -222,10 +228,14 @@ export const AgentPanel = memo(function AgentPanel({
   };
 
   const handleSend = useCallback(
-    async (content: string, attachments?: AttachmentInput[]) => {
+    async (
+      content: string,
+      attachments?: AttachmentInput[],
+      opts?: { displayText?: string; displayLabel?: string },
+    ) => {
       setUserBypassedOnboarding(true);
       setView("chat");
-      await agent.sendMessage(content, attachments);
+      await agent.sendMessage(content, attachments, opts);
     },
     [agent],
   );
@@ -612,6 +622,9 @@ export const AgentPanel = memo(function AgentPanel({
                 open={chatTab === "diff"}
                 beforeMutation={beforeChatMutation}
                 onFilesChanged={onChatFilesChanged}
+                onPreviewPdf={onPreviewPdf}
+                previewBuilding={previewBuilding}
+                onCancelPreview={onCancelPreview}
               />
             )}
             {chatMode && activeThread && !readOnly && chatTab === "subagents" ? (

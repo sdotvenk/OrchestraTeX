@@ -46,6 +46,8 @@ pub struct CodexClient {
     codex_to_local: Arc<Mutex<HashMap<String, (String, String)>>>,
     active_turns: Arc<Mutex<HashMap<String, String>>>,
     active_assistant_msgs: ActiveAssistantMsgs,
+    pending_review_turns: Arc<Mutex<HashMap<String, super::ReviewTurn>>>,
+    active_review_turns: Arc<Mutex<HashMap<String, super::ReviewTurn>>>,
     pending_server_requests: Arc<Mutex<HashMap<String, PendingCodexServerRequest>>>,
     rate_limit_cache: Arc<Mutex<HashMap<AgentProviderId, RateLimitsSnapshot>>>,
 }
@@ -108,6 +110,8 @@ impl CodexClient {
             codex_to_local: codex_to_local.clone(),
             active_turns: active_turns.clone(),
             active_assistant_msgs: active_assistant_msgs.clone(),
+            pending_review_turns: Default::default(),
+            active_review_turns: Default::default(),
             pending_server_requests: pending_server_requests.clone(),
             rate_limit_cache: rate_limit_cache.clone(),
         };
@@ -196,9 +200,14 @@ impl CodexClient {
                 }
             }
 
-            let mut guard = pending_rpc.lock().await;
-            for (_, tx) in guard.drain() {
+            let pending = std::mem::take(&mut *pending_rpc.lock().await);
+            for (_, tx) in pending {
                 let _ = tx.send(Err("Codex app-server exited".to_string()));
+            }
+            let pending = std::mem::take(&mut *client_for_reader.pending_review_turns.lock().await);
+            let active = std::mem::take(&mut *client_for_reader.active_review_turns.lock().await);
+            for turn in pending.into_values().chain(active.into_values()) {
+                turn.finish(&app_out, false, None).await;
             }
         });
 
@@ -382,13 +391,14 @@ impl CodexClient {
         Ok(codex_tid)
     }
 
-    pub async fn start_turn(
+    pub(super) async fn start_turn(
         &self,
         app: &AppHandle,
         store: &ThreadStore,
         thread: &AgentThread,
         text: &str,
         attachments: &[AttachmentInput],
+        review_turn: Option<super::ReviewTurn>,
     ) -> Result<(), String> {
         let codex_tid = self.ensure_thread(app, store, thread).await?;
         let input = build_codex_user_input(app, text, attachments).await;
@@ -435,7 +445,22 @@ impl CodexClient {
             );
         }
 
-        let res = self.rpc_call("turn/start", Value::Object(params)).await?;
+        let tracked = review_turn.is_some();
+        if let Some(turn) = review_turn {
+            self.pending_review_turns
+                .lock()
+                .await
+                .insert(codex_tid.clone(), turn);
+        }
+        let res = match self.rpc_call("turn/start", Value::Object(params)).await {
+            Ok(res) => res,
+            Err(error) => {
+                if tracked {
+                    self.pending_review_turns.lock().await.remove(&codex_tid);
+                }
+                return Err(error);
+            }
+        };
         if let Some(turn_id) = res
             .get("turn")
             .and_then(|t| t.get("id"))
@@ -908,6 +933,8 @@ async fn ensure_codex_assistant_msg(
         parts: Vec::new(),
         changed_files: Vec::new(),
         error: None,
+        display_text: None,
+        display_label: None,
     };
     let _ = store
         .mutate_thread(project_path, local_tid, |t| {
@@ -977,6 +1004,13 @@ async fn handle_codex_notification(
                 client.codex_to_local.lock().await.get(codex_tid).cloned()
             {
                 if !turn_id.is_empty() {
+                    if let Some(turn) = client.pending_review_turns.lock().await.remove(codex_tid) {
+                        client
+                            .active_review_turns
+                            .lock()
+                            .await
+                            .insert(turn_id.to_string(), turn);
+                    }
                     client
                         .active_turns
                         .lock()
@@ -1010,10 +1044,7 @@ async fn handle_codex_notification(
                 .unwrap_or("");
             let turn = params.get("turn").cloned().unwrap_or(Value::Null);
             let turn_id = turn.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let status_str = turn
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("completed");
+            let status_str = turn.get("status").and_then(|v| v.as_str()).unwrap_or("");
             let err_msg = turn
                 .get("error")
                 .and_then(|e| e.get("message"))
@@ -1030,7 +1061,7 @@ async fn handle_codex_notification(
                 } else {
                     "idle"
                 };
-                let _ = store
+                let completed_thread = store
                     .mutate_thread(&project_path, &local_tid, |t| {
                         t.summary.status = final_status.to_string();
                         ThreadStore::set_pending_interaction(t, None);
@@ -1043,7 +1074,21 @@ async fn handle_codex_notification(
                             }
                         }
                     })
+                    .await
+                    .ok()
+                    .flatten();
+
+                let review_turn = client.active_review_turns.lock().await.remove(turn_id);
+                if let Some(turn) = review_turn {
+                    turn.finish_from_thread(
+                        app,
+                        status_str == "completed" && err_msg.is_none(),
+                        completed_thread.as_ref(),
+                        msg_entry.as_ref().map(|(id, _, _)| id.as_str()),
+                    )
                     .await;
+                }
+
                 let _ = app.emit(
                     "agent-event",
                     AgentStreamEvent::TurnStatus {

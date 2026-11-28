@@ -240,6 +240,7 @@ pub async fn set_project_path(
     app: AppHandle,
     state: tauri::State<'_, Mutex<ProjectState>>,
     watcher: tauri::State<'_, Mutex<WatcherState>>,
+    proposals: tauri::State<'_, super::proposal_scratch::ProposalPreviews>,
     path: Option<String>,
     recent_paths: Option<Vec<String>>,
 ) -> Result<Option<OpenProject>, String> {
@@ -282,13 +283,19 @@ pub async fn set_project_path(
                 && dunce::canonicalize(path).is_ok_and(|canonical| canonical == root)
         })
         .collect();
-    let mut state = state.lock().map_err(|e| e.to_string())?;
-    if state.project_path.as_deref() != Some(root_text.as_str()) {
-        stop_watch(watcher)?;
+    let changed = {
+        let mut state = state.lock().map_err(|e| e.to_string())?;
+        let changed = state.project_path.as_deref() != Some(root_text.as_str());
+        if changed {
+            stop_watch(watcher)?;
+        }
+        state.project_path = Some(root_text.clone());
+        state.asset_scope = Some(scope);
+        changed
+    };
+    if changed {
+        proposals.clear().await;
     }
-    state.project_path = Some(root_text.clone());
-    state.asset_scope = Some(scope);
-    drop(state);
     super::artifact_preview::close_other_projects(&app, &root_text);
     Ok(Some(OpenProject {
         path: root_text,
@@ -297,23 +304,23 @@ pub async fn set_project_path(
     }))
 }
 
-pub(crate) async fn read_project_asset(app: &AppHandle, path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn resolve_project_asset_path(
+    app: &AppHandle,
+    path: &Path,
+) -> Result<std::path::PathBuf, String> {
     let state = app.state::<Mutex<ProjectState>>();
-    let validated = {
-        let state = state.lock().map_err(|e| e.to_string())?;
-        let project = state.project_path.as_deref().ok_or("No project open")?;
-        ensure_project_identity(Path::new(project))?;
-        let validated = canonical_project_path(path, project)?;
-        if !state
-            .asset_scope
-            .as_ref()
-            .is_some_and(|scope| scope.is_allowed(&validated))
-        {
-            return Err("Asset is outside the current project scope".into());
-        }
-        validated
-    };
-    read_bytes(&validated).await
+    let state = state.lock().map_err(|e| e.to_string())?;
+    let project = state.project_path.as_deref().ok_or("No project open")?;
+    ensure_project_identity(Path::new(project))?;
+    let validated = canonical_project_path(path, project)?;
+    if !state
+        .asset_scope
+        .as_ref()
+        .is_some_and(|scope| scope.is_allowed(&validated))
+    {
+        return Err("Asset is outside the current project scope".into());
+    }
+    Ok(validated)
 }
 
 pub(crate) fn open_project_path(state: &Mutex<ProjectState>) -> Result<String, String> {

@@ -56,14 +56,24 @@ interface AgentComposerProps {
   draftInjection?: AgentDraftInjection | null;
   onDraftConsumed?: () => void;
   onAgentInteraction: () => void;
-  onSendMessage: (content: string, attachments?: AttachmentInput[]) => Promise<void>;
-  onQueueMessage: (threadId: string, content: string, attachments?: AttachmentInput[]) => void;
+  onSendMessage: (
+    content: string,
+    attachments?: AttachmentInput[],
+    opts?: { displayText?: string; displayLabel?: string },
+  ) => Promise<void>;
+  onQueueMessage: (
+    threadId: string,
+    content: string,
+    attachments?: AttachmentInput[],
+    opts?: { displayText?: string; displayLabel?: string },
+  ) => void;
   onRemoveQueuedMessage: (threadId: string, queueId: string) => void;
   onSteerQueuedMessage: (threadId: string, item: QueuedMessage) => Promise<void>;
   onSteerActiveTurn: (
     threadId: string,
     content: string,
     attachments?: AttachmentInput[],
+    opts?: { displayText?: string; displayLabel?: string },
   ) => Promise<void>;
   onInterruptTurn: (threadId: string) => Promise<void>;
   onChangeProvider: (providerId: AgentProviderId) => Promise<void> | void;
@@ -401,6 +411,12 @@ export function AgentComposer({
           })
         : text;
       const composedContent = `${chipPrefix}${buildLogPrefix}${request}`.trim();
+      const displayOpts = figureKind
+        ? {
+            displayText: trimmed,
+            displayLabel: "Figure request",
+          }
+        : undefined;
       const currentAtts = attachments.map((a) => a.input);
 
       const savedFigureKind = figureKind;
@@ -422,16 +438,21 @@ export function AgentComposer({
 
       try {
         if (mode === "steer" && activeThread && providerObj?.supportsSteer) {
-          await onSteerActiveTurn(activeThread.summary.id, composedContent, currentAtts);
+          await onSteerActiveTurn(
+            activeThread.summary.id,
+            composedContent,
+            currentAtts,
+            displayOpts,
+          );
           return;
         }
 
         if (mode === "queue" && activeThread) {
-          onQueueMessage(activeThread.summary.id, composedContent, currentAtts);
+          onQueueMessage(activeThread.summary.id, composedContent, currentAtts, displayOpts);
           return;
         }
 
-        await onSendMessage(composedContent, currentAtts);
+        await onSendMessage(composedContent, currentAtts, displayOpts);
       } catch (err) {
         if (err instanceof Error && err.name === "ThreadModeUpdateError") {
           setText((curr) => curr || savedText);
@@ -819,7 +840,11 @@ export function AgentComposer({
                 Queued
               </span>
               <span className="truncate flex-1">
-                {q.content || `${q.attachments.length} image(s)`}
+                {q.displayText
+                  ? q.displayLabel
+                    ? `${q.displayLabel}: ${q.displayText}`
+                    : q.displayText
+                  : q.content || `${q.attachments.length} image(s)`}
               </span>
               <div className="ml-auto flex items-center gap-2.5 shrink-0">
                 <button

@@ -454,6 +454,7 @@ export function enqueueThreadMessage(
   content: string,
   attachments: AttachmentInput[],
   id: string,
+  opts?: { displayText?: string; displayLabel?: string },
 ): AgentState {
   const existing = state.queuesByThread[threadId] ?? [];
   const nextItem: QueuedMessage = {
@@ -462,6 +463,8 @@ export function enqueueThreadMessage(
     content,
     attachments,
     createdAt: Date.now(),
+    displayText: opts?.displayText ?? null,
+    displayLabel: opts?.displayLabel ?? null,
   };
   return {
     ...state,

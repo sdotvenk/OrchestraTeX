@@ -1,17 +1,18 @@
 "use client";
 
 import { ArrowDown, CaretDown, CaretRight, SpinnerGap, WarningCircle } from "@phosphor-icons/react";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import Image from "next/image";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CheckpointDiffResult, CheckpointInfo } from "@/components/editor/history-workspace";
-import { addedFigurePaths } from "@/lib/agent/figure-prompt";
+import { changedFigurePaths } from "@/lib/agent/figure-prompt";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
 import { hasPendingAfterCheckpoint, threadTurnCheckpoints } from "@/lib/agent/turn-checkpoints";
 import type { AgentMessage, AgentPart, AgentThread, InteractionResponse } from "@/lib/agent/types";
 import { parseMemoryProposals } from "@/lib/memory";
 import { ApprovalCard } from "./approval-card";
 import { findArtifactPaths } from "./artifact-paths";
+import { FigurePreviewChip } from "./figure-preview-chip";
 import { ProviderIcon } from "./icons";
 import { MarkdownText } from "./markdown-text";
 import { PlanApprovalCard } from "./plan-approval-card";
@@ -368,30 +369,13 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
       {figureRoot && figurePaths.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {figurePaths.map((path) => (
-            <button
+            <FigurePreviewChip
               key={path}
-              type="button"
-              onClick={() => onFileClick?.(path)}
-              className="max-w-48 rounded-lg border border-border bg-subtle p-1 text-left text-xs text-foreground"
-              title={path}
-            >
-              {figureThumbnails && !/\.pdf$/i.test(path) && (
-                <Image
-                  unoptimized
-                  loading="lazy"
-                  decoding="async"
-                  src={convertFileSrc(
-                    `${figureRoot.replace(/[\\/]+$/, "")}/${path}`,
-                    "project-asset",
-                  )}
-                  alt={path}
-                  width={160}
-                  height={100}
-                  className="max-h-28 w-auto rounded object-contain"
-                />
-              )}
-              <span className="block truncate font-mono">{path}</span>
-            </button>
+              path={path}
+              figureRoot={figureRoot}
+              showThumbnail={figureThumbnails}
+              onFileClick={onFileClick}
+            />
           ))}
         </div>
       )}
@@ -492,7 +476,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               fromId: turn.before.id,
               toId: turn.after.id,
             });
-            const paths = addedFigurePaths(diff.files);
+            const paths = changedFigurePaths(diff.files);
             cache.set(cacheKey, paths);
             return [turn.message.id, paths] as const;
           }),
@@ -616,9 +600,18 @@ export const MessageTimeline = memo(function MessageTimeline({
                   (p): p is Extract<AgentPart, { type: "text" }> => p.type === "text",
                 );
 
+                const displayText = msg.displayText?.trim();
+
                 return (
                   <div key={msg.id} className="space-y-1.5">
-                    <div className="text-[11.5px] font-semibold text-foreground-strong">You</div>
+                    <div className="flex items-center gap-2">
+                      <div className="text-[11.5px] font-semibold text-foreground-strong">You</div>
+                      {msg.displayLabel && (
+                        <span className="rounded-md border border-border bg-subtle px-1.5 py-0.5 text-[10.5px] font-medium text-muted">
+                          {msg.displayLabel}
+                        </span>
+                      )}
+                    </div>
                     <div className="space-y-2 text-[13.5px] leading-[1.6] text-foreground">
                       {images.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
@@ -636,14 +629,20 @@ export const MessageTimeline = memo(function MessageTimeline({
                         </div>
                       )}
 
-                      {textParts.map((tp) => (
-                        <div
-                          key={tp.id}
-                          className="text-[13px] whitespace-pre-wrap break-words leading-relaxed"
-                        >
-                          {tp.text}
+                      {displayText ? (
+                        <div className="text-[13px] whitespace-pre-wrap break-words leading-relaxed">
+                          {displayText}
                         </div>
-                      ))}
+                      ) : (
+                        textParts.map((tp) => (
+                          <div
+                            key={tp.id}
+                            className="text-[13px] whitespace-pre-wrap break-words leading-relaxed"
+                          >
+                            {tp.text}
+                          </div>
+                        ))
+                      )}
                     </div>
                     {onStartFromMessage && (
                       <button

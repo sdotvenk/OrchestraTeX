@@ -32,8 +32,67 @@ pub struct AgentManagerState {
     acp_clients: Arc<Mutex<HashMap<String, AcpClient>>>,
     rate_limit_cache: Arc<Mutex<HashMap<AgentProviderId, RateLimitsSnapshot>>>,
     worktree_locks: worktree::WorktreeLockMap,
+    review_turns: Mutex<HashMap<String, ReviewTurn>>,
     provider_probe: Mutex<Option<(String, oneshot::Sender<()>)>>,
     approved_probe_commands: Mutex<HashSet<(String, Vec<String>)>>,
+}
+
+/// The local user message identifies a review turn across provider protocols.
+#[derive(Clone)]
+pub(super) struct ReviewTurn {
+    project_path: String,
+    thread_id: String,
+    message_id: String,
+}
+
+impl ReviewTurn {
+    async fn finish(self, app: &AppHandle, succeeded: bool, final_text: Option<&str>) {
+        let Some(manager) = app.try_state::<AgentManagerState>() else {
+            return;
+        };
+        if manager
+            .review_turns
+            .lock()
+            .await
+            .remove(&self.message_id)
+            .is_none()
+        {
+            return;
+        }
+        let _ = app.emit(
+            "agent-review-turn-completed",
+            json!({
+                "projectPath": self.project_path,
+                "threadId": self.thread_id,
+                "messageId": self.message_id,
+                "succeeded": succeeded,
+                "finalText": final_text,
+            }),
+        );
+    }
+
+    async fn finish_from_thread(
+        self,
+        app: &AppHandle,
+        succeeded: bool,
+        thread: Option<&AgentThread>,
+        assistant_id: Option<&str>,
+    ) {
+        let final_text = thread
+            .and_then(|thread| {
+                thread
+                    .messages
+                    .iter()
+                    .find(|m| Some(m.id.as_str()) == assistant_id)
+            })
+            .and_then(|message| {
+                message.parts.iter().rev().find_map(|part| match part {
+                    AgentPart::Text { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+                    _ => None,
+                })
+            });
+        self.finish(app, succeeded, final_text).await;
+    }
 }
 
 impl Default for AgentManagerState {
@@ -46,6 +105,7 @@ impl Default for AgentManagerState {
             acp_clients: Arc::new(Mutex::new(HashMap::new())),
             rate_limit_cache: Arc::new(Mutex::new(HashMap::new())),
             worktree_locks: Arc::new(Mutex::new(HashMap::new())),
+            review_turns: Mutex::new(HashMap::new()),
             provider_probe: Mutex::new(None),
             approved_probe_commands: Mutex::new(HashSet::new()),
         }
@@ -832,6 +892,12 @@ async fn resolve_attachments(
     .map_err(|e| e.to_string())?
 }
 
+fn normalize_optional_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_send_message(
@@ -842,10 +908,15 @@ pub async fn agent_send_message(
     content: String,
     attachments: Option<Vec<AttachmentInput>>,
     custom_configs: Option<Vec<ProviderCustomConfig>>,
+    review_message_id: Option<String>,
+    display_text: Option<String>,
+    display_label: Option<String>,
 ) -> Result<(), String> {
     let store = state.get_store(&app).await?;
     let atts = resolve_attachments(&project_path, attachments.unwrap_or_default()).await?;
     let configs = custom_configs.unwrap_or_default();
+    let display_text = normalize_optional_text(display_text);
+    let display_label = normalize_optional_text(display_label);
 
     let mut user_parts: Vec<AgentPart> = Vec::new();
     for (idx, att) in atts.iter().enumerate() {
@@ -865,8 +936,19 @@ pub async fn agent_send_message(
         });
     }
 
+    let review_message_id = review_message_id
+        .map(|id| {
+            uuid::Uuid::parse_str(&id)
+                .ok()
+                .filter(|uuid| uuid.to_string() == id)
+                .ok_or("Invalid review message ID")
+        })
+        .transpose()?;
+
     let user_msg = AgentMessage {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: review_message_id
+            .unwrap_or_else(uuid::Uuid::new_v4)
+            .to_string(),
         role: "user".to_string(),
         created_at: now_millis(),
         completed_at: Some(now_millis()),
@@ -875,8 +957,15 @@ pub async fn agent_send_message(
         parts: user_parts,
         changed_files: Vec::new(),
         error: None,
+        display_text,
+        display_label,
     };
 
+    let review_turn = review_message_id.map(|_| ReviewTurn {
+        project_path: project_path.clone(),
+        thread_id: thread_id.clone(),
+        message_id: user_msg.id.clone(),
+    });
     let thread = {
         let _wt_guard =
             worktree::acquire_thread_lock(&state.worktree_locks, &project_path, &thread_id).await;
@@ -887,14 +976,25 @@ pub async fn agent_send_message(
         if matches!(current.summary.status.as_str(), "running" | "waiting_input") {
             return Err("This thread already has a turn in progress".to_string());
         }
-        store
+        if review_turn.is_some() && current.messages.iter().any(|msg| msg.id == user_msg.id) {
+            return Err("This review turn was already dispatched".to_string());
+        }
+        let updated = store
             .mutate_thread(&project_path, &thread_id, |t| {
                 ThreadStore::append_message_to_thread(t, user_msg.clone());
                 t.summary.status = "running".to_string();
                 ThreadStore::set_pending_interaction(t, None);
             })
             .await?
-            .ok_or_else(|| format!("Thread '{}' not found", thread_id))?
+            .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
+        if let Some(turn) = &review_turn {
+            state
+                .review_turns
+                .lock()
+                .await
+                .insert(turn.message_id.clone(), turn.clone());
+        }
+        updated
     };
 
     let _ = app.emit(
@@ -957,7 +1057,7 @@ pub async fn agent_send_message(
                         .insert(thread_id.clone(), spawned.clone());
                     spawned
                 };
-                handle.send_turn(&content, &atts).await
+                handle.send_turn(&content, &atts, review_turn.clone()).await
             }
             AgentProviderId::Codex => {
                 let custom_bin = find_custom_config(&configs, AgentProviderId::Codex)
@@ -974,14 +1074,21 @@ pub async fn agent_send_message(
                 )
                 .await?;
                 client
-                    .start_turn(&app, &store, &thread, &content, &atts)
+                    .start_turn(&app, &store, &thread, &content, &atts, review_turn.clone())
                     .await
             }
             AgentProviderId::Antigravity | AgentProviderId::CustomAcp => {
                 let client =
                     ensure_acp_client_for_thread(&app, &state, &store, &thread, &configs).await?;
                 client
-                    .start_prompt(app.clone(), store.clone(), &thread, &content, &atts)
+                    .start_prompt(
+                        app.clone(),
+                        store.clone(),
+                        &thread,
+                        &content,
+                        &atts,
+                        review_turn.clone(),
+                    )
                     .await
             }
         }
@@ -989,6 +1096,9 @@ pub async fn agent_send_message(
     .await;
 
     if let Err(err) = dispatch_res {
+        if let Some(turn) = review_turn {
+            turn.finish(&app, false, None).await;
+        }
         let _ = store
             .mutate_thread(&project_path, &thread_id, |t| {
                 t.summary.status = "error".to_string();
@@ -1059,6 +1169,7 @@ async fn ensure_acp_client_for_thread(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn agent_steer_turn(
     app: AppHandle,
     state: State<'_, AgentManagerState>,
@@ -1067,6 +1178,8 @@ pub async fn agent_steer_turn(
     content: String,
     attachments: Option<Vec<AttachmentInput>>,
     custom_configs: Option<Vec<ProviderCustomConfig>>,
+    display_text: Option<String>,
+    display_label: Option<String>,
 ) -> Result<(), String> {
     let store = state.get_store(&app).await?;
     let thread = store
@@ -1075,6 +1188,8 @@ pub async fn agent_steer_turn(
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
     let atts = resolve_attachments(&project_path, attachments.unwrap_or_default()).await?;
     let configs = custom_configs.unwrap_or_default();
+    let display_text = normalize_optional_text(display_text);
+    let display_label = normalize_optional_text(display_label);
 
     if thread.summary.provider_id == AgentProviderId::Codex {
         let custom_bin = find_custom_config(&configs, AgentProviderId::Codex)
@@ -1104,6 +1219,8 @@ pub async fn agent_steer_turn(
             }],
             changed_files: Vec::new(),
             error: None,
+            display_text,
+            display_label,
         };
         let _ = store
             .mutate_thread(&project_path, &thread_id, |t| {
@@ -1137,6 +1254,9 @@ pub async fn agent_steer_turn(
         content,
         Some(atts),
         Some(configs),
+        None,
+        display_text,
+        display_label,
     )
     .await
 }
@@ -1153,6 +1273,18 @@ pub async fn agent_interrupt_turn(
         .get_thread(&project_path, &thread_id)
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
+
+    let review_turn = {
+        let turns = state.review_turns.lock().await;
+        thread
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| turns.get(&message.id).cloned())
+    };
+    if let Some(turn) = review_turn {
+        turn.finish(&app, false, None).await;
+    }
 
     match thread.summary.provider_id {
         AgentProviderId::Claude => {
@@ -1221,6 +1353,9 @@ pub async fn agent_compact_thread(
                     "/compact".to_string(),
                     None,
                     Some(configs),
+                    None,
+                    None,
+                    None,
                 )
                 .await
             }
@@ -1467,6 +1602,9 @@ pub async fn agent_delegate_thread(
         brief,
         None,
         custom_configs,
+        None,
+        None,
+        None,
     )
     .await?;
 
@@ -1530,6 +1668,9 @@ pub async fn agent_run_due_schedules(
             sched.prompt,
             None,
             custom_configs.clone(),
+            None,
+            None,
+            None,
         )
         .await;
 
@@ -1615,7 +1756,14 @@ mod attachment_limit_tests {
 
     #[tokio::test]
     async fn rejects_too_many_attachments() {
-        let attachment = AttachmentInput { data_url: Some("data:text/plain;base64,YQ==".into()), file_path: None, mime: "text/plain".into(), filename: "a.txt".into() };
-        assert!(resolve_attachments(".", vec![attachment; 11]).await.is_err());
+        let attachment = AttachmentInput {
+            data_url: Some("data:text/plain;base64,YQ==".into()),
+            file_path: None,
+            mime: "text/plain".into(),
+            filename: "a.txt".into(),
+        };
+        assert!(resolve_attachments(".", vec![attachment; 11])
+            .await
+            .is_err());
     }
 }

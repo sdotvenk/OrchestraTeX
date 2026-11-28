@@ -228,6 +228,8 @@ export interface AgentMessage {
   parts: AgentPart[];
   changedFiles: string[];
   error?: string | null;
+  displayText?: string | null;
+  displayLabel?: string | null;
 }
 
 export interface ThreadSchedule {
@@ -351,6 +353,8 @@ export interface QueuedMessage {
   content: string;
   attachments: AttachmentInput[];
   createdAt: number;
+  displayText?: string | null;
+  displayLabel?: string | null;
 }
 
 export interface PendingEdit {

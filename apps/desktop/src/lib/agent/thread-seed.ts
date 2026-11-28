@@ -7,6 +7,8 @@ export function buildThreadSeed(messages: AgentMessage[], throughId: string): st
   const selected = messages.slice(0, end + 1);
   const text = (role: string) => {
     const message = selected.findLast((item) => item.role === role);
+    const display = message?.displayText?.trim();
+    if (display) return display.slice(0, 1200);
     return message?.parts
       .filter((part) => part.type === "text")
       .map((part) => part.text)

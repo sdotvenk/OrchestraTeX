@@ -458,9 +458,16 @@ impl ThreadStore {
     }
 
     pub fn append_message_to_thread(thread: &mut AgentThread, message: AgentMessage) {
-        if let Some(preview) = message.parts.iter().find_map(|p| match p {
-            AgentPart::Text { text, .. } if !text.trim().is_empty() => Some(text.trim()),
-            _ => None,
+        let display_preview = message
+            .display_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(preview) = display_preview.or_else(|| {
+            message.parts.iter().find_map(|p| match p {
+                AgentPart::Text { text, .. } if !text.trim().is_empty() => Some(text.trim()),
+                _ => None,
+            })
         }) {
             let truncated: String = preview.chars().take(100).collect();
             thread.summary.last_preview = Some(truncated);
@@ -613,6 +620,8 @@ mod tests {
                         }],
                         changed_files: vec![],
                         error: None,
+                        display_text: None,
+                        display_label: None,
                     },
                 );
             })
@@ -667,6 +676,8 @@ mod tests {
                         parts: Vec::new(),
                         changed_files: Vec::new(),
                         error: None,
+                        display_text: None,
+                        display_label: None,
                     },
                 );
                 ThreadStore::append_delta_in_thread(t, "a1", "p1", "text", "Hello ");
@@ -902,6 +913,8 @@ mod tests {
             parts: vec![],
             changed_files: vec![],
             error: None,
+            display_text: None,
+            display_label: None,
         };
 
         let running = store
@@ -956,5 +969,84 @@ mod tests {
         super::super::capture_turn_checkpoint(&plain_summary, "u2", "before").await;
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn message_display_fields_are_optional_and_used_for_thread_preview() {
+        let legacy_json = serde_json::json!({
+            "id": "legacy-1",
+            "role": "user",
+            "createdAt": 1000,
+            "completedAt": 1000,
+            "providerId": null,
+            "model": null,
+            "parts": [{ "type": "text", "id": "p1", "text": "Legacy prompt" }],
+            "changedFiles": [],
+            "error": null
+        });
+        let legacy_msg: AgentMessage = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy_msg.display_text, None);
+        assert_eq!(legacy_msg.display_label, None);
+        let serialized = serde_json::to_value(&legacy_msg).unwrap();
+        assert!(serialized.get("displayText").is_none());
+        assert!(serialized.get("displayLabel").is_none());
+
+        let dir = TempDir::new().unwrap();
+        let store = ThreadStore::new(dir.path().to_path_buf());
+        let project = "/tmp/display-text-test";
+        let created = store
+            .create_thread(
+                project.to_string(),
+                AgentProviderId::Claude,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::AutoAcceptEdits,
+                None,
+            )
+            .await
+            .unwrap();
+
+        store
+            .mutate_thread(project, &created.summary.id, |t| {
+                ThreadStore::append_message_to_thread(
+                    t,
+                    AgentMessage {
+                        id: "fig-1".to_string(),
+                        role: "user".to_string(),
+                        created_at: 2000,
+                        completed_at: Some(2000),
+                        provider_id: None,
+                        model: None,
+                        parts: vec![AgentPart::Text {
+                            id: "p1".to_string(),
+                            text: "Create a figure for this paper.\n\nDescription: Flow chart"
+                                .to_string(),
+                        }],
+                        changed_files: vec![],
+                        error: None,
+                        display_text: Some("Flow chart".to_string()),
+                        display_label: Some("Figure request".to_string()),
+                    },
+                );
+            })
+            .await
+            .unwrap();
+
+        let reloaded = ThreadStore::new(dir.path().to_path_buf())
+            .get_thread(project, &created.summary.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded.summary.title, "Flow chart");
+        assert_eq!(reloaded.summary.last_preview.as_deref(), Some("Flow chart"));
+        assert_eq!(
+            reloaded.messages[0].display_text.as_deref(),
+            Some("Flow chart")
+        );
+        assert_eq!(
+            reloaded.messages[0].display_label.as_deref(),
+            Some("Figure request")
+        );
     }
 }

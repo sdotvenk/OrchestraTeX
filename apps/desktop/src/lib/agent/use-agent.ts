@@ -575,11 +575,16 @@ export function useAgent({
   );
 
   const queueMessage = useCallback(
-    (threadId: string, content: string, attachments: AttachmentInput[] = []) => {
+    (
+      threadId: string,
+      content: string,
+      attachments: AttachmentInput[] = [],
+      opts?: { displayText?: string; displayLabel?: string },
+    ) => {
       const trimmed = content.trim();
       if (!trimmed && attachments.length === 0) return;
       const id = `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      setState((prev) => enqueueThreadMessage(prev, threadId, content, attachments, id));
+      setState((prev) => enqueueThreadMessage(prev, threadId, content, attachments, id, opts));
     },
     [],
   );
@@ -593,7 +598,12 @@ export function useAgent({
   }, []);
 
   const steerTurn = useCallback(
-    async (threadId: string, content: string, attachments: AttachmentInput[] = []) => {
+    async (
+      threadId: string,
+      content: string,
+      attachments: AttachmentInput[] = [],
+      opts?: { displayText?: string; displayLabel?: string },
+    ) => {
       const targetProject = projectPathRef.current;
       if (!targetProject) return;
       await invoke("agent_steer_turn", {
@@ -602,13 +612,20 @@ export function useAgent({
         content,
         attachments: attachments.length > 0 ? attachments : undefined,
         customConfigs: customConfigsRef.current,
+        displayText: opts?.displayText,
+        displayLabel: opts?.displayLabel,
       });
     },
     [],
   );
 
   const dispatchMessageToThread = useCallback(
-    async (threadId: string, content: string, attachments: AttachmentInput[] = []) => {
+    async (
+      threadId: string,
+      content: string,
+      attachments: AttachmentInput[] = [],
+      opts?: { displayText?: string; displayLabel?: string; reviewMessageId?: string },
+    ) => {
       const targetProject = projectPathRef.current;
       if (!targetProject) return;
       setState((prev) => ({ ...prev, sending: true, error: null }));
@@ -617,8 +634,11 @@ export function useAgent({
           projectPath: targetProject,
           threadId,
           content,
+          reviewMessageId: opts?.reviewMessageId,
           attachments: attachments.length > 0 ? attachments : undefined,
           customConfigs: customConfigsRef.current,
+          displayText: opts?.displayText,
+          displayLabel: opts?.displayLabel,
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -641,11 +661,15 @@ export function useAgent({
       const provider = threadSummary
         ? stateRef.current.providers.find((p) => p.id === threadSummary.providerId)
         : undefined;
+      const displayOpts = {
+        displayText: item.displayText ?? undefined,
+        displayLabel: item.displayLabel ?? undefined,
+      };
       if (provider?.supportsSteer) {
-        await steerTurn(threadId, item.content, item.attachments);
+        await steerTurn(threadId, item.content, item.attachments, displayOpts);
       } else {
         await interruptTurn(threadId);
-        await dispatchMessageToThread(threadId, item.content, item.attachments);
+        await dispatchMessageToThread(threadId, item.content, item.attachments, displayOpts);
       }
     },
     [dispatchMessageToThread, interruptTurn, steerTurn],
@@ -655,7 +679,14 @@ export function useAgent({
     async (
       content: string,
       attachments: AttachmentInput[] = [],
-      opts?: { targetThreadId?: string; forceNewThread?: boolean; requireIdle?: boolean },
+      opts?: {
+        targetThreadId?: string;
+        forceNewThread?: boolean;
+        requireIdle?: boolean;
+        reviewMessageId?: string;
+        displayText?: string;
+        displayLabel?: string;
+      },
     ) => {
       const targetProject = projectPathRef.current;
       if (!targetProject) {
@@ -747,7 +778,10 @@ export function useAgent({
       // If this thread is currently mid-turn, queue rather than failing
       if (thread.summary.status === "running" || thread.summary.status === "waiting_input") {
         if (opts?.requireIdle) throw new Error("This thread already has a turn in progress");
-        queueMessage(thread.summary.id, finalText, attachments);
+        queueMessage(thread.summary.id, finalText, attachments, {
+          displayText: opts?.displayText,
+          displayLabel: opts?.displayLabel,
+        });
         return;
       }
 
@@ -774,7 +808,10 @@ export function useAgent({
           return;
         }
       }
-      await dispatchMessageToThread(thread.summary.id, outgoing, attachments);
+      if (opts?.requireIdle && targetProject !== projectPathRef.current) {
+        throw new Error("The project changed before the message was sent");
+      }
+      await dispatchMessageToThread(thread.summary.id, outgoing, attachments, opts);
       freshThreads.current.delete(thread.summary.id);
       if (memoryWasTruncated)
         setState((prev) => ({
@@ -807,7 +844,10 @@ export function useAgent({
 
     dispatchingQueueIdsRef.current.add(nextItem.id);
     setState((prev) => removeQueuedThreadMessage(prev, activeId, nextItem.id));
-    void dispatchMessageToThread(activeId, nextItem.content, nextItem.attachments).finally(() => {
+    void dispatchMessageToThread(activeId, nextItem.content, nextItem.attachments, {
+      displayText: nextItem.displayText ?? undefined,
+      displayLabel: nextItem.displayLabel ?? undefined,
+    }).finally(() => {
       dispatchingQueueIdsRef.current.delete(nextItem.id);
     });
   }, [activeId, activeQueue, activeStatus, dispatchMessageToThread, hasPendingInteraction]);

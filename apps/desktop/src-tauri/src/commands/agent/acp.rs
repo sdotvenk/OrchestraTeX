@@ -476,13 +476,14 @@ impl AcpClient {
         }
     }
 
-    pub async fn start_prompt(
+    pub(super) async fn start_prompt(
         &self,
         app: AppHandle,
         store: Arc<ThreadStore>,
         thread: &AgentThread,
         text: &str,
         attachments: &[AttachmentInput],
+        review_turn: Option<super::ReviewTurn>,
     ) -> Result<(), String> {
         let session_id = self.ensure_session(&store, &app, thread).await?;
 
@@ -590,6 +591,8 @@ impl AcpClient {
             parts: Vec::new(),
             changed_files: Vec::new(),
             error: None,
+            display_text: None,
+            display_label: None,
         };
         let _ = store
             .mutate_thread(&thread.summary.project_path, &thread.summary.id, |t| {
@@ -631,12 +634,26 @@ impl AcpClient {
                 )
                 .await;
 
-            client_clone.active_turns.lock().await.remove(&session_id);
+            let mut active = client_clone.active_turns.lock().await;
+            if active
+                .get(&session_id)
+                .is_some_and(|turn| turn.message_id == msg_id)
+            {
+                active.remove(&session_id);
+            }
+            drop(active);
+
+            let succeeded = result
+                .as_ref()
+                .ok()
+                .and_then(|reply| reply.get("stopReason"))
+                .and_then(Value::as_str)
+                == Some("end_turn");
 
             let err_msg = result.err();
             let final_status = if err_msg.is_some() { "error" } else { "idle" };
 
-            let _ = store
+            let completed_thread = store
                 .mutate_thread(&project_path, &local_tid, |t| {
                     t.summary.status = final_status.to_string();
                     ThreadStore::set_pending_interaction(t, None);
@@ -647,7 +664,13 @@ impl AcpClient {
                         }
                     }
                 })
-                .await;
+                .await
+                .ok()
+                .flatten();
+            if let Some(turn) = review_turn {
+                turn.finish_from_thread(&app, succeeded, completed_thread.as_ref(), Some(&msg_id))
+                    .await;
+            }
 
             let _ = app.emit(
                 "agent-event",
@@ -1761,7 +1784,8 @@ async fn validate_acp_terminal_cwd(
         let canonical_project = dunce::simplified(&canonical_project);
         let in_project = canonical_project == project_root && cwd.starts_with(canonical_project);
         if !in_project {
-            let outside_scope = "The terminal working directory is outside the thread's project and worktree";
+            let outside_scope =
+                "The terminal working directory is outside the thread's project and worktree";
             let worktree = thread_worktree.as_deref().ok_or(outside_scope)?;
             let wt_path = dunce::simplified(Path::new(worktree));
             if !wt_path.is_absolute() || !cwd.starts_with(wt_path) {
@@ -2229,30 +2253,26 @@ mod tests {
                 .unwrap(),
             subdir,
         );
-        assert!(
-            validate_acp_terminal_cwd(
-                &store,
-                &thread_id,
-                "",
-                root.to_str().unwrap(),
-                project_text,
-                None
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            validate_acp_terminal_cwd(
-                &store,
-                &thread_id,
-                "missing",
-                workspace_text,
-                project_text,
-                None
-            )
-            .await
-            .is_err()
-        );
+        assert!(validate_acp_terminal_cwd(
+            &store,
+            &thread_id,
+            "",
+            root.to_str().unwrap(),
+            project_text,
+            None
+        )
+        .await
+        .is_err());
+        assert!(validate_acp_terminal_cwd(
+            &store,
+            &thread_id,
+            "missing",
+            workspace_text,
+            project_text,
+            None
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]
@@ -2306,21 +2326,15 @@ mod tests {
         )
         .await
         .is_err());
-        assert!(validate_acp_terminal_cwd(
-            &store,
-            &thread_id,
-            "",
-            workspace,
-            project_path,
-            None,
-        )
-        .await
-        .is_err());
+        assert!(
+            validate_acp_terminal_cwd(&store, &thread_id, "", workspace, project_path, None,)
+                .await
+                .is_err()
+        );
 
         // A worktree outside the store's worktrees_dir must be rejected even if recorded on the thread.
         let external_text = external_dir.to_str().unwrap();
-        let forged_thread_id =
-            create_test_thread(&store, project_path, Some(external_text)).await;
+        let forged_thread_id = create_test_thread(&store, project_path, Some(external_text)).await;
         assert!(validate_acp_terminal_cwd(
             &store,
             &forged_thread_id,

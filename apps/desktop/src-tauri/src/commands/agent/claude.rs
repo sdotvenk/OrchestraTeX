@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use super::binary::{decode_data_url, find_cli_binary, spawn_cli_command};
 use super::store::ThreadStore;
 use super::types::{
@@ -66,13 +68,15 @@ pub struct ClaudeSessionHandle {
     pending_controls: Arc<Mutex<HashMap<String, PendingClaudeControl>>>,
     pending_rpc: Arc<Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>,
     session_config: Arc<Mutex<ClaudeSessionConfig>>,
+    review_turns: Arc<Mutex<VecDeque<Option<super::ReviewTurn>>>>,
 }
 
 impl ClaudeSessionHandle {
-    pub async fn send_turn(
+    pub(super) async fn send_turn(
         &self,
         text: &str,
         attachments: &[AttachmentInput],
+        review_turn: Option<super::ReviewTurn>,
     ) -> Result<(), String> {
         let mut content_blocks: Vec<Value> = Vec::new();
         for att in attachments {
@@ -105,7 +109,10 @@ impl ClaudeSessionHandle {
                 "content": content_blocks,
             }
         });
-        self.write_json(&payload)
+        let mut turns = self.review_turns.lock().await;
+        self.write_json(&payload)?;
+        turns.push_back(review_turn);
+        Ok(())
     }
 
     pub async fn interrupt(&self) -> Result<(), String> {
@@ -184,7 +191,7 @@ impl ClaudeSessionHandle {
     }
 
     pub async fn send_compact(&self) -> Result<(), String> {
-        self.send_turn("/compact", &[]).await
+        self.send_turn("/compact", &[], None).await
     }
 
     pub async fn respond_interaction(
@@ -777,11 +784,15 @@ pub async fn spawn_claude_session(
 
     let child_arc = Arc::new(Mutex::new(Some(child)));
     let pending_controls = Arc::new(Mutex::new(HashMap::<String, PendingClaudeControl>::new()));
-    let pending_rpc = Arc::new(Mutex::new(
-        HashMap::<String, oneshot::Sender<Result<(), String>>>::new(),
-    ));
-    let session_config = Arc::new(Mutex::new(ClaudeSessionConfig::from_summary(&thread.summary)));
+    let pending_rpc = Arc::new(Mutex::new(HashMap::<
+        String,
+        oneshot::Sender<Result<(), String>>,
+    >::new()));
+    let session_config = Arc::new(Mutex::new(ClaudeSessionConfig::from_summary(
+        &thread.summary,
+    )));
 
+    let review_turns = Arc::new(Mutex::new(VecDeque::new()));
     let handle = ClaudeSessionHandle {
         thread_id: thread.summary.id.clone(),
         project_path: thread.summary.project_path.clone(),
@@ -790,6 +801,7 @@ pub async fn spawn_claude_session(
         pending_controls: pending_controls.clone(),
         pending_rpc: pending_rpc.clone(),
         session_config,
+        review_turns: review_turns.clone(),
     };
 
     // Stderr logger
@@ -1574,6 +1586,7 @@ pub async fn spawn_claude_session(
                     }
                 }
                 "result" => {
+                    let review_turn = review_turns.lock().await.pop_front().flatten();
                     let is_error = val
                         .get("is_error")
                         .and_then(|v| v.as_bool())
@@ -1601,9 +1614,11 @@ pub async fn spawn_claude_session(
                         }
                     }
 
+                    let assistant_id = active_message_id.clone();
+                    let completed_thread;
                     let mut emitted_fallback_part: Option<(String, AgentPart)> = None;
                     if let Some(msg_id) = active_message_id.take() {
-                        let _ = store_out
+                        completed_thread = store_out
                             .mutate_thread(&project_path, &thread_id, |t| {
                                 ThreadStore::set_usage(t, last_usage.clone());
                                 ThreadStore::set_pending_interaction(t, None);
@@ -1640,9 +1655,9 @@ pub async fn spawn_claude_session(
                                     }
                                 }
                             })
-                            .await;
+                            .await.ok().flatten();
                     } else {
-                        let _ = store_out
+                        completed_thread = store_out
                             .mutate_thread(&project_path, &thread_id, |t| {
                                 ThreadStore::set_usage(t, last_usage.clone());
                                 ThreadStore::set_pending_interaction(t, None);
@@ -1652,7 +1667,27 @@ pub async fn spawn_claude_session(
                                     "idle".to_string()
                                 };
                             })
+                            .await
+                            .ok()
+                            .flatten();
+                    }
+
+                    if let Some(turn) = review_turn {
+                        if let Some(text) = val
+                            .get("result")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.trim().is_empty())
+                        {
+                            turn.finish(&app_out, !is_error, Some(text)).await;
+                        } else {
+                            turn.finish_from_thread(
+                                &app_out,
+                                !is_error,
+                                completed_thread.as_ref(),
+                                assistant_id.as_deref(),
+                            )
                             .await;
+                        }
                     }
 
                     if let Some((mid, part)) = emitted_fallback_part {
@@ -1705,7 +1740,12 @@ pub async fn spawn_claude_session(
                 }
             }
         }
-        if active_message_id.is_some() {
+        let unfinished = std::mem::take(&mut *review_turns.lock().await);
+        let had_unfinished_turn = !unfinished.is_empty();
+        for turn in unfinished.into_iter().flatten() {
+            turn.finish(&app_out, false, None).await;
+        }
+        if had_unfinished_turn || active_message_id.is_some() {
             let _ = store_out
                 .mutate_thread(&project_path, &thread_id, |t| {
                     t.summary.status = "idle".to_string();
@@ -1796,6 +1836,8 @@ async fn ensure_active_assistant_message(
         parts: Vec::new(),
         changed_files: Vec::new(),
         error: None,
+        display_text: None,
+        display_label: None,
     };
     let _ = store
         .mutate_thread(project_path, thread_id, |t| {
