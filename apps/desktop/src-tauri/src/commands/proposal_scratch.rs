@@ -1,11 +1,10 @@
 //! Bounded checkpoint materialization for proposal previews.
-//!
-//! TODO: Connect this to an isolated draft compiler and a preview UI. The normal
-//! compiler is deliberately restricted to the open project and must not be used
-//! with this directory until it supports isolated jobs.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use tauri::{Manager, State};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Mutex;
 
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
@@ -44,6 +43,7 @@ async fn git(project: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = super::util::command("git")
         .args(args)
         .current_dir(project)
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| e.to_string())?;
@@ -55,7 +55,6 @@ async fn git(project: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 
 /// Materialize only regular files from a checkpoint, never following symlinks.
 /// The cache root must be outside the project. Run this off the UI thread.
-#[allow(dead_code)] // Used by the forthcoming isolated preview compiler.
 pub(crate) async fn materialize(
     project: &str,
     checkpoint_id: &str,
@@ -124,6 +123,173 @@ pub(crate) async fn materialize(
     Ok(scratch)
 }
 
+// Each entry owns either a running task or its completed scratch tree. Removing an
+// entry aborts the task; kill_on_drop stops its compiler and dropping the tree cleans it.
+#[derive(Default)]
+pub struct ProposalPreviews(Mutex<HashMap<String, PreviewEntry>>);
+
+struct PreviewEntry {
+    token: uuid::Uuid,
+    task: Option<tokio::task::AbortHandle>,
+    _scratch: Option<ProposalScratch>,
+}
+
+impl Drop for PreviewEntry {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+impl ProposalPreviews {
+    pub async fn clear(&self) {
+        self.0.lock().await.clear();
+    }
+}
+
+#[tauri::command]
+pub async fn proposal_preview_close(
+    state: State<'_, ProposalPreviews>,
+    thread_id: String,
+) -> Result<(), String> {
+    state.0.lock().await.remove(&thread_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn proposal_preview_build(
+    app: tauri::AppHandle,
+    state: State<'_, ProposalPreviews>,
+    project_state: State<'_, std::sync::Mutex<super::fs::ProjectState>>,
+    dir: String,
+    thread_id: String,
+    checkpoint_id: String,
+    main_file: String,
+) -> Result<Vec<u8>, String> {
+    // Check the selected project before starting any Git or compiler process.
+    let project = project_state
+        .lock()
+        .map_err(|e| e.to_string())?
+        .project_path
+        .clone()
+        .ok_or("No project is open")?;
+    let relative = safe_path(&main_file)?;
+    if relative
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_none_or(|s| !s.eq_ignore_ascii_case("tex"))
+    {
+        return Err("Select a .tex main file".into());
+    }
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("proposal-previews");
+    let token = uuid::Uuid::new_v4();
+    let mut entries = state.0.lock().await;
+    if project_state
+        .lock()
+        .map_err(|e| e.to_string())?
+        .project_path
+        .as_deref()
+        != Some(project.as_str())
+    {
+        return Err("Project changed while starting preview".into());
+    }
+    let task = tokio::spawn(async move {
+        let root = tokio::fs::canonicalize(&project)
+            .await
+            .map_err(|e| e.to_string())?;
+        let selected = tokio::fs::canonicalize(&dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        if selected != root {
+            let listed = git(&root, &["worktree", "list", "--porcelain", "-z"]).await?;
+            let mut found = false;
+            for entry in listed.split(|byte| *byte == 0) {
+                if let Some(path) = entry.strip_prefix(b"worktree ") {
+                    if let Ok(path) = std::str::from_utf8(path) {
+                        if tokio::fs::canonicalize(path)
+                            .await
+                            .is_ok_and(|path| path == selected)
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !found {
+                return Err(
+                    "Proposal must belong to the open project or a registered worktree".into(),
+                );
+            }
+        }
+        tokio::fs::create_dir_all(&cache)
+            .await
+            .map_err(|e| e.to_string())?;
+        let scratch = materialize(&dir, &checkpoint_id, &cache).await?;
+        let root = tokio::fs::canonicalize(scratch.path())
+            .await
+            .map_err(|e| e.to_string())?;
+        let main = super::util::canonical_project_file(&root, &relative)?;
+        if !tokio::fs::metadata(&main)
+            .await
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
+            return Err("Main file does not exist in this checkpoint".to_string());
+        }
+        let output = root.join(format!(".proposal-output-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir(&output)
+            .await
+            .map_err(|e| e.to_string())?;
+        super::latex::build_proposal(&main, &output).await?;
+        let filename = main.file_name().ok_or("Invalid main file")?;
+        let pdf = output.join(filename).with_extension("pdf");
+        let data = tokio::fs::read(pdf).await.map_err(|e| e.to_string())?;
+        Ok::<_, String>((scratch, data))
+    });
+    entries.insert(
+        thread_id.clone(),
+        PreviewEntry {
+            token,
+            task: Some(task.abort_handle()),
+            _scratch: None,
+        },
+    );
+    drop(entries);
+    let result = task
+        .await
+        .map_err(|_| "Proposal preview cancelled".to_string())?;
+    let mut entries = state.0.lock().await;
+    if entries
+        .get(&thread_id)
+        .is_none_or(|entry| entry.token != token)
+    {
+        return Err("Proposal preview cancelled".into());
+    }
+    match result {
+        Ok((scratch, data)) => {
+            entries.insert(
+                thread_id,
+                PreviewEntry {
+                    token,
+                    task: None,
+                    _scratch: Some(scratch),
+                },
+            );
+            Ok(data)
+        }
+        Err(error) => {
+            entries.remove(&thread_id);
+            Err(error)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +316,64 @@ mod tests {
         drop(scratch);
         assert!(!path.exists());
     }
+    #[tokio::test]
+    async fn replacing_and_clearing_entries_removes_scratch_trees() {
+        let cache = tempfile::tempdir().unwrap();
+        let first = cache.path().join("first");
+        let second = cache.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let previews = ProposalPreviews::default();
+        let entry = |directory| PreviewEntry {
+            token: uuid::Uuid::new_v4(),
+            task: None,
+            _scratch: Some(ProposalScratch { directory }),
+        };
+        previews
+            .0
+            .lock()
+            .await
+            .insert("thread".into(), entry(first.clone()));
+        previews
+            .0
+            .lock()
+            .await
+            .insert("thread".into(), entry(second.clone()));
+        assert!(!first.exists());
+        assert!(second.exists());
+        previews.clear().await;
+        assert!(!second.exists());
+    }
+
+    #[tokio::test]
+    async fn removing_entry_aborts_running_task_and_cleans_scratch() {
+        let cache = tempfile::tempdir().unwrap();
+        let directory = cache.path().join("running");
+        std::fs::create_dir(&directory).unwrap();
+        let scratch = ProposalScratch {
+            directory: directory.clone(),
+        };
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _scratch = scratch;
+            let _ = ready_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        ready_rx.await.unwrap();
+        let previews = ProposalPreviews::default();
+        previews.0.lock().await.insert(
+            "thread".into(),
+            PreviewEntry {
+                token: uuid::Uuid::new_v4(),
+                task: Some(task.abort_handle()),
+                _scratch: None,
+            },
+        );
+        previews.clear().await;
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!directory.exists());
+    }
+
     #[tokio::test]
     async fn materializes_checkpoint_and_removes_it_on_drop() {
         let project = tempfile::tempdir().unwrap();

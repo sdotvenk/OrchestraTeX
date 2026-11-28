@@ -50,6 +50,7 @@ pub fn run() {
         .manage(commands::agent_image::ImageApprovals::default())
         .manage(artifact_preview::Previews::default())
         .manage(LaTeXCompilationState::default())
+        .manage(commands::proposal_scratch::ProposalPreviews::default())
         .manage(commands::latex::texpresso::Supervisor::default())
         .manage(Mutex::new(WatcherState::default()))
         .manage(Mutex::new(ProjectState::default()))
@@ -75,6 +76,8 @@ pub fn run() {
             artifact_preview::open_html_artifact,
             commands::dictation::start_dictation,
             commands::fs::set_project_path,
+            commands::proposal_scratch::proposal_preview_build,
+            commands::proposal_scratch::proposal_preview_close,
             commands::fs::forget_recent_project,
             commands::fs::export_project_pdf,
             commands::fs::export_usage_csv,
@@ -229,8 +232,14 @@ pub fn run() {
             let state = app_handle.state::<AgentManagerState>();
             let latex = app_handle.state::<LaTeXCompilationState>();
             let texpresso = app_handle.state::<commands::latex::texpresso::Supervisor>();
+            let proposals = app_handle.state::<commands::proposal_scratch::ProposalPreviews>();
             tauri::async_runtime::block_on(async {
-                tokio::join!(state.shutdown_all(), latex.shutdown(), texpresso.shutdown());
+                tokio::join!(
+                    state.shutdown_all(),
+                    latex.shutdown(),
+                    texpresso.shutdown(),
+                    proposals.clear()
+                );
             });
         }
     });

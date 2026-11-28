@@ -12,8 +12,8 @@ use tokio::sync::Mutex;
 
 pub(crate) mod live;
 pub(crate) mod profile;
-pub(crate) mod texpresso;
 mod synctex;
+pub(crate) mod texpresso;
 
 use live::{BuildArtifacts, BuildMode, JobDirectory, SeedKey};
 
@@ -769,6 +769,40 @@ async fn stop_process(process: &mut CompilationProcess) -> bool {
     }
     let _ = child.kill().await;
     true
+}
+
+/// Run the same Tectonic build arguments as the live compiler in an isolated tree.
+pub(crate) async fn build_proposal(main: &Path, output: &Path) -> Result<(), String> {
+    let env_path = build_tex_env_path();
+    let compiler = find_compiler_on_path("tectonic", &env_path)
+        .await
+        .path
+        .ok_or("Tectonic is required for proposal previews")?;
+    let name = main
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid main file")?;
+    let work_dir = main.parent().ok_or("Invalid main file")?;
+    let profile = profile::BuildProfile::default();
+    // The draft path needs the auxiliary files produced by a full build.
+    for mode in [BuildMode::Full, BuildMode::Draft] {
+        let args = live::build_args("tectonic", "pdflatex", &profile, name, output, mode, &[]);
+        let result = command(&compiler)
+            .current_dir(work_dir)
+            .args(args)
+            .env("PATH", &env_path)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|e| format!("Failed to start Tectonic: {e}"))?;
+        if !result.status.success() {
+            return Err(format!(
+                "Proposal build failed: {}",
+                String::from_utf8_lossy(&result.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

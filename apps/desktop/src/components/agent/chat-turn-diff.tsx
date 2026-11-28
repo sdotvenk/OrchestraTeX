@@ -17,11 +17,17 @@ export function ChatTurnDiff({
   open = true,
   beforeMutation,
   onFilesChanged,
+  onPreviewPdf,
+  previewBuilding = false,
+  onCancelPreview,
 }: {
   thread: AgentThread;
   open?: boolean;
   beforeMutation: (dir: string) => void;
   onFilesChanged: () => void;
+  onPreviewPdf?: (dir: string, threadId: string, checkpointId: string) => void;
+  previewBuilding?: boolean;
+  onCancelPreview?: () => void;
 }) {
   const dir = thread.summary.workspacePath ?? thread.summary.projectPath;
   const threadId = thread.summary.id;
@@ -188,6 +194,23 @@ export function ChatTurnDiff({
                 </option>
               ))}
             </select>
+            {onPreviewPdf && (
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                disabled={!afterId || previewBuilding}
+                onClick={() => {
+                  if (afterId) onPreviewPdf(dir, threadId, afterId);
+                }}
+              >
+                {previewBuilding ? "Building…" : "Preview PDF"}
+              </button>
+            )}
+            {previewBuilding && onCancelPreview && (
+              <button type="button" className="btn btn-sm btn-secondary" onClick={onCancelPreview}>
+                Cancel preview
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm btn-secondary"

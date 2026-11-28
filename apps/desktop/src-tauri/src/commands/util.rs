@@ -154,7 +154,6 @@ async fn write_approval_log(log_dir: &Path, detail: &str) -> std::io::Result<Pat
 }
 
 /// Resolve an existing source file within a canonical project root.
-#[cfg(target_os = "macos")]
 pub(crate) fn canonical_project_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let path = super::fs::canonical_path_in_project(&root.join(path), root)?;
     if !path.is_file() {
