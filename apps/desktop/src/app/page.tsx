@@ -723,7 +723,7 @@ export default function EditorPage() {
     void ensureProviders();
   }, [ensureProviders]);
 
-  const orchestration = useOrchestration(agentSettings.settings);
+  const orchestration = useOrchestration(daemon.projectPath);
   const mergedOrchestrationThreads = useMemo(() => {
     const byId = new Map<string, ThreadSummary>();
     for (const thread of orchestration.threads) {
@@ -2923,6 +2923,7 @@ export default function EditorPage() {
                   <iframe
                     key={splitPane.pdfRefreshKey}
                     src={splitPane.binaryPreviewUrl}
+                    sandbox=""
                     className="w-full h-full border-0"
                     title={`PDF: ${splitSelectedFile}`}
                   />
@@ -3332,7 +3333,6 @@ export default function EditorPage() {
       title,
       model: settings.defaultModelByProvider[providerId],
       reasoningEffort: settings.defaultEffortByProvider[providerId],
-      customConfigs: orchestration.customConfigs,
     });
     await orchestration.refreshThreads();
   };
@@ -4584,6 +4584,7 @@ export default function EditorPage() {
                 <iframe
                   key={pdfRefreshKey}
                   src={binaryPreviewUrl}
+                  sandbox=""
                   className="w-full h-full border-0"
                   title={`File: ${selectedFile}`}
                 />
@@ -5158,7 +5159,6 @@ export default function EditorPage() {
             <UsageDashboard
               providers={agent.providers}
               currentProjectPath={daemon.projectPath}
-              recentProjects={recentProjects.projects}
               threadTitles={Object.fromEntries(
                 mergedOrchestrationThreads.map((thread) => [thread.id, thread.title]),
               )}

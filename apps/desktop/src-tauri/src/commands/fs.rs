@@ -71,6 +71,10 @@ pub(crate) fn canonical_path_in_project(path: &Path, root: &Path) -> Result<Path
         return Err("Invalid absolute project path".into());
     }
 
+    if let Ok(relative) = path.strip_prefix(root) {
+        reject_git_metadata(relative)?;
+    }
+
     // Keep the root selected by the caller and resolve only the candidate path.
     let mut ancestor = path;
     let mut missing = Vec::new();
@@ -93,12 +97,22 @@ pub(crate) fn canonical_path_in_project(path: &Path, root: &Path) -> Result<Path
     }
     let mut canonical = canonical;
     canonical.extend(missing.into_iter().rev());
+    reject_git_metadata(canonical.strip_prefix(root).map_err(|e| e.to_string())?)?;
     Ok(canonical)
+}
+
+fn reject_git_metadata(relative: &Path) -> Result<(), String> {
+    if relative
+        .components()
+        .any(|component| component.as_os_str().eq_ignore_ascii_case(".git"))
+    {
+        return Err("Git metadata is outside the project file scope".into());
+    }
+    Ok(())
 }
 
 const IGNORED_DIRS: &[&str] = &[
     "node_modules",
-    ".git",
     ".next",
     "dist",
     "build",
@@ -150,13 +164,22 @@ const MAX_RECENT_PROJECTS: usize = 10;
 static APPROVED_PROJECTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) async fn validate_project_root(app: &AppHandle, root: &Path) -> Result<(), String> {
-    let app_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-    fs::create_dir_all(&app_dir)
-        .await
-        .map_err(|e| e.to_string())?;
-    let app_dir = dunce::canonicalize(app_dir).map_err(|e| e.to_string())?;
-    if root.starts_with(&app_dir) || app_dir.starts_with(root) {
-        return Err("Select a project folder outside the application's data directory".into());
+    for dir in [
+        app.path().app_local_data_dir(),
+        app.path().app_data_dir(),
+        app.path().app_config_dir(),
+    ] {
+        let dir = dir.map_err(|error| error.to_string())?;
+        fs::create_dir_all(&dir)
+            .await
+            .map_err(|error| error.to_string())?;
+        let dir = dunce::canonicalize(dir).map_err(|error| error.to_string())?;
+        if root.starts_with(&dir) || dir.starts_with(root) {
+            return Err(
+                "Select a project folder outside the application's settings and data directories"
+                    .into(),
+            );
+        }
     }
     Ok(())
 }
@@ -1301,10 +1324,12 @@ fn project_entry(path: &str, project_path: &str) -> Result<PathBuf, String> {
     let entry = Path::new(path);
     let parent = entry.parent().ok_or("Cannot modify the project root")?;
     let parent = canonical_project_path(parent, project_path)?;
-    Ok(parent.join(entry.file_name().ok_or("Invalid entry name")?))
+    let name = Path::new(entry.file_name().ok_or("Invalid entry name")?);
+    reject_git_metadata(name)?;
+    Ok(parent.join(name))
 }
 
-async fn delete_path_inner(project_path: &str, path: &str) -> Result<(), String> {
+pub(super) async fn delete_path_inner(project_path: &str, path: &str) -> Result<(), String> {
     let entry = project_entry(path, project_path)?;
     let metadata = fs::symlink_metadata(&entry)
         .await
@@ -1361,6 +1386,7 @@ fn build_file_tree(dir: &Path, base_path: &str) -> Vec<FileNode> {
         let name = entry.file_name().to_string_lossy().to_string();
 
         if IGNORED_DIRS.contains(&name.as_str())
+            || name.eq_ignore_ascii_case(".git")
             || name.starts_with(super::latex::live::BUILD_DIR_PREFIX)
         {
             continue;
@@ -1414,6 +1440,7 @@ fn should_ignore_path(path: &Path) -> bool {
     for component in path.components() {
         let name = component.as_os_str().to_string_lossy();
         if IGNORED_DIRS.contains(&name.as_ref())
+            || name.eq_ignore_ascii_case(".git")
             || name.starts_with(super::latex::live::BUILD_DIR_PREFIX)
         {
             return true;
@@ -1538,6 +1565,32 @@ pub fn stop_watch(state: tauri::State<'_, Mutex<WatcherState>>) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn filesystem_commands_reject_git_metadata_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let project = root.to_str().unwrap();
+        let git = root.join(".git");
+        fs::create_dir(&git).unwrap();
+        fs::write(git.join("config"), "private").unwrap();
+        assert!(canonical_project_path(&git.join("config"), project).is_err());
+        assert!(canonical_project_path(&root.join(".GIT/new"), project).is_err());
+        assert!(delete_path_inner(project, git.to_str().unwrap())
+            .await
+            .is_err());
+        assert!(git.join("config").exists());
+        assert!(build_file_tree(&root, "").is_empty());
+        assert!(should_ignore_path(&root.join(".GIT/config")));
+        assert!(canonical_project_path(&root.join(".gitignore"), project).is_ok());
+
+        #[cfg(unix)]
+        {
+            let alias = root.join("alias");
+            std::os::unix::fs::symlink(&git, &alias).unwrap();
+            assert!(canonical_project_path(&alias.join("config"), project).is_err());
+        }
+    }
+
     use super::*;
     use notify::event::{CreateKind, RemoveKind};
     use notify::EventKind;

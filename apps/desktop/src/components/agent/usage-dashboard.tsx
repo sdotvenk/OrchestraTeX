@@ -1,6 +1,5 @@
 "use client";
 
-import { CaretDown } from "@phosphor-icons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatModelDisplayName } from "@/lib/agent/model-display";
@@ -13,7 +12,6 @@ import {
   type UsageDailyRow,
   type UsageDatePreset,
   type UsageLogQueryResult,
-  type UsageProjectOption,
   VOICE_TOKENS,
 } from "@/lib/agent/usage-dashboard";
 import { HarnessQuotaCard } from "./harness-quota-card";
@@ -32,7 +30,6 @@ export interface UsageDashboardTopBarState {
 interface UsageDashboardProps {
   providers: ProviderStatus[];
   currentProjectPath?: string | null;
-  recentProjects?: UsageProjectOption[];
   threadTitles?: Record<string, string>;
   onTopBarStateChange?: (state: UsageDashboardTopBarState) => void;
 }
@@ -66,57 +63,16 @@ function formatRatioPercent(value: number | null | undefined): string {
 export function UsageDashboard({
   providers,
   currentProjectPath,
-  recentProjects = [],
   threadTitles,
   onTopBarStateChange,
 }: UsageDashboardProps) {
   const [datePreset, setDatePreset] = useState<UsageDatePreset>("7d");
-  const [selectedProject, setSelectedProject] = useState<string>(currentProjectPath ?? "__all__");
+  const selectedProject = currentProjectPath ?? "";
+  const projectLabel = selectedProject.split(/[\\/]/).filter(Boolean).pop() ?? selectedProject;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
-  const projectMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!projectMenuOpen) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (!projectMenuRef.current?.contains(e.target as Node)) {
-        setProjectMenuOpen(false);
-      }
-    };
-    // Capture phase + preventDefault, so Escape closes only this menu, not the whole Usage view.
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      setProjectMenuOpen(false);
-    };
-    document.addEventListener("mousedown", handleOutside);
-    window.addEventListener("keydown", handleEsc, true);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      window.removeEventListener("keydown", handleEsc, true);
-    };
-  }, [projectMenuOpen]);
-
-  const projectOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const options: UsageProjectOption[] = [];
-    if (currentProjectPath) {
-      seen.add(currentProjectPath);
-      const name = currentProjectPath.split(/[\\/]/).filter(Boolean).pop() ?? currentProjectPath;
-      options.push({ path: currentProjectPath, name: `${name} (current)` });
-    }
-    for (const proj of recentProjects) {
-      if (!seen.has(proj.path)) {
-        seen.add(proj.path);
-        options.push(proj);
-      }
-    }
-    return options;
-  }, [currentProjectPath, recentProjects]);
-
   const [loadedScope, setLoadedScope] = useState<{
     result: UsageLogQueryResult;
     datePreset: UsageDatePreset;
@@ -137,13 +93,14 @@ export function UsageDashboard({
     setError(null);
     setExportStatus(null);
     const rangeLabel = DATE_PRESETS.find((p) => p.id === datePreset)?.label ?? datePreset;
-    const projectLabel =
-      selectedProject === "__all__"
-        ? "All projects"
-        : (projectOptions.find((p) => p.path === selectedProject)?.name ?? selectedProject);
     try {
+      if (!selectedProject) {
+        setLoadedScope(null);
+        setError("Open a project to view its usage.");
+        return;
+      }
       const { startMs, endMs } = computeDateRange(datePreset);
-      const projectPath = selectedProject === "__all__" ? null : selectedProject;
+      const projectPath = selectedProject;
       const data = await queryUsageLog({ startMs, endMs, projectPath });
       if (requestIdRef.current !== requestId) return;
       setLoadedScope({
@@ -163,7 +120,7 @@ export function UsageDashboard({
         setLoading(false);
       }
     }
-  }, [datePreset, selectedProject, projectOptions]);
+  }, [datePreset, selectedProject, projectLabel]);
 
   useEffect(() => {
     void loadUsage();
@@ -305,74 +262,11 @@ export function UsageDashboard({
             })}
           </fieldset>
 
-          <div ref={projectMenuRef} className="relative">
-            <button
-              type="button"
-              aria-haspopup="listbox"
-              aria-expanded={projectMenuOpen}
-              aria-label="Project scope"
-              onClick={() => setProjectMenuOpen((open) => !open)}
-              className="btn btn-secondary btn-sm whitespace-nowrap inline-flex items-center gap-1.5"
-            >
-              <span className="max-w-[180px] truncate">
-                {selectedProject === "__all__"
-                  ? "All projects"
-                  : (projectOptions.find((p) => p.path === selectedProject)?.name ??
-                    selectedProject)}
-              </span>
-              <CaretDown className="size-3 opacity-75 shrink-0" aria-hidden="true" />
-            </button>
-            {projectMenuOpen && (
-              <div
-                role="listbox"
-                aria-label="Project scope options"
-                className="ox-popover absolute right-0 top-full mt-1.5 z-30 min-w-[200px] max-h-60 overflow-y-auto p-1"
-              >
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={selectedProject === "__all__"}
-                  onClick={() => {
-                    setSelectedProject("__all__");
-                    setProjectMenuOpen(false);
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-[6px] text-left text-[12px] flex items-center justify-between gap-2 transition-colors ${
-                    selectedProject === "__all__"
-                      ? "bg-subtle text-foreground-strong font-medium"
-                      : "text-foreground hover:bg-subtle"
-                  }`}
-                >
-                  <span>All projects</span>
-                  {selectedProject === "__all__" && (
-                    <span className="font-mono text-[11px]">✓</span>
-                  )}
-                </button>
-                {projectOptions.map((proj) => {
-                  const selected = selectedProject === proj.path;
-                  return (
-                    <button
-                      key={proj.path}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      onClick={() => {
-                        setSelectedProject(proj.path);
-                        setProjectMenuOpen(false);
-                      }}
-                      className={`w-full px-2.5 py-1.5 rounded-[6px] text-left text-[12px] flex items-center justify-between gap-2 transition-colors ${
-                        selected
-                          ? "bg-subtle text-foreground-strong font-medium"
-                          : "text-foreground hover:bg-subtle"
-                      }`}
-                    >
-                      <span className="truncate">{proj.name}</span>
-                      {selected && <span className="font-mono text-[11px]">✓</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          {projectLabel && (
+            <span className="max-w-[180px] truncate text-[12px] text-muted" title={selectedProject}>
+              {projectLabel}
+            </span>
+          )}
         </div>
       </div>
 

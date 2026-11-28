@@ -1,26 +1,29 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   BranchPullRequest,
   OrchestrationThreadSummary,
 } from "@/components/agent/orchestration-types";
-import type { AgentSettings, AgentStreamEvent } from "./types";
-import { buildProviderCustomConfigs } from "./use-agent-settings";
+import type { AgentStreamEvent } from "./types";
 
-export function useOrchestration(settings: AgentSettings) {
+export function useOrchestration(projectPath: string | null) {
   const [threads, setThreads] = useState<OrchestrationThreadSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pullRequests, setPullRequests] = useState<Record<string, BranchPullRequest | null>>({});
   const refreshGeneration = useRef(0);
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
-  const customConfigs = useMemo(() => buildProviderCustomConfigs(settings), [settings]);
 
   const refreshThreads = useCallback(async () => {
     const generation = ++refreshGeneration.current;
+    setThreads((previous) => previous.filter((thread) => thread.projectPath === projectPath));
+    setError(null);
+    if (!projectPath) return;
     try {
-      const listed = await invoke<OrchestrationThreadSummary[]>("agent_list_all_threads");
+      const listed = await invoke<OrchestrationThreadSummary[]>("agent_list_threads", {
+        projectPath,
+      });
       if (generation === refreshGeneration.current) {
         setThreads(listed);
         setError(null);
@@ -28,7 +31,7 @@ export function useOrchestration(settings: AgentSettings) {
     } catch (cause) {
       if (generation === refreshGeneration.current) setError(String(cause));
     }
-  }, []);
+  }, [projectPath]);
 
   useEffect(() => {
     let active = true;
@@ -37,6 +40,7 @@ export function useOrchestration(settings: AgentSettings) {
       if (!active) return;
       if (payload.type === "threadUpdated") {
         const thread = payload.thread;
+        if (thread.projectPath !== projectPath) return;
         setThreads((previous) => [thread, ...previous.filter((item) => item.id !== thread.id)]);
       } else if (payload.type === "threadDeleted") {
         setThreads((previous) =>
@@ -58,32 +62,25 @@ export function useOrchestration(settings: AgentSettings) {
       refreshGeneration.current += 1;
       void unlisten.then((dispose) => dispose());
     };
-  }, [refreshThreads]);
+  }, [projectPath, refreshThreads]);
 
   useEffect(() => {
     let running = false;
     let active = true;
     const runDue = async () => {
-      if (running) return;
+      if (running || !projectPath) return;
       const now = Date.now();
-      const projects = new Set(
-        threadsRef.current
-          .filter(
-            (thread) =>
-              typeof thread.schedule?.runAt === "number" &&
-              thread.schedule.runAt <= now &&
-              !thread.archived,
-          )
-          .map((thread) => thread.projectPath),
+      const hasDue = threadsRef.current.some(
+        (thread) =>
+          thread.projectPath === projectPath &&
+          typeof thread.schedule?.runAt === "number" &&
+          thread.schedule.runAt <= now &&
+          !thread.archived,
       );
-      if (!projects.size) return;
+      if (!hasDue) return;
       running = true;
       try {
-        await Promise.all(
-          [...projects].map((projectPath) =>
-            invoke("agent_run_due_schedules", { projectPath, customConfigs }),
-          ),
-        );
+        await invoke("agent_run_due_schedules", { projectPath });
       } catch (cause) {
         if (active) setError(String(cause));
       } finally {
@@ -96,7 +93,7 @@ export function useOrchestration(settings: AgentSettings) {
       active = false;
       clearInterval(timer);
     };
-  }, [customConfigs, refreshThreads]);
+  }, [projectPath, refreshThreads]);
 
   const refreshPullRequest = useCallback(
     async (
@@ -114,5 +111,5 @@ export function useOrchestration(settings: AgentSettings) {
     [],
   );
 
-  return { threads, refreshThreads, pullRequests, refreshPullRequest, customConfigs, error };
+  return { threads, refreshThreads, pullRequests, refreshPullRequest, error };
 }

@@ -1,5 +1,6 @@
 use crate::commands::agent::store::ThreadStore;
 use crate::commands::agent::types::{now_millis, AgentStreamEvent, ThreadSummary};
+#[cfg(test)]
 use crate::commands::util::command;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,9 +40,9 @@ async fn validate_project_dir(project_path: &str) -> Result<PathBuf, String> {
 }
 
 async fn run_git(project_dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = command("git")
-        .arg("-C")
-        .arg(project_dir)
+    let directory = project_dir.to_str().ok_or("Invalid project directory")?;
+    let output = super::super::git::checkout_git_command(directory)
+        .current_dir(project_dir)
         .args(args)
         .output()
         .await

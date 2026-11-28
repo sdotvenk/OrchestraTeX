@@ -10,6 +10,10 @@ use tauri::webview::WebviewWindowBuilder;
 use tauri::{Manager, WebviewUrl};
 use tauri_plugin_opener::OpenerExt;
 
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 fn is_app_url(url: &url::Url, dev: bool) -> bool {
     match (url.scheme(), url.host_str(), url.port()) {
         ("tauri", Some("localhost"), None) => true,
@@ -147,7 +151,7 @@ pub fn run() {
             commands::agent_image::load_agent_image,
             commands::agent::agent_refresh_rate_limits,
             commands::agent::agent_list_threads,
-            commands::agent::agent_list_all_threads,
+            commands::agent::agent_save_provider_settings,
             commands::agent::agent_load_thread,
             commands::agent::agent_create_thread,
             commands::agent::agent_create_worktree,
@@ -190,7 +194,7 @@ pub fn run() {
         .setup(|app| {
             let app_handle = app.handle().clone();
 
-            let webview_url = if cfg!(debug_assertions) {
+            let webview_url = if tauri::is_dev() {
                 WebviewUrl::External("http://localhost:3000".parse().unwrap())
             } else {
                 WebviewUrl::App("index.html".into())
@@ -214,7 +218,7 @@ pub fn run() {
 
             let opener_handle = app_handle.clone();
             builder = builder.on_navigation(move |url| {
-                if is_app_url(url, cfg!(debug_assertions)) {
+                if is_app_url(url, tauri::is_dev()) {
                     return true;
                 }
                 if is_web_url(url) {
@@ -234,7 +238,7 @@ pub fn run() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
@@ -261,6 +265,43 @@ mod tests {
 
     fn parse_url(s: &str) -> url::Url {
         url::Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn packaged_next_bootstrap_scripts_have_csp_hashes() {
+        use tauri::utils::assets::{AssetKey, CspHash};
+
+        if tauri::is_dev() {
+            return; // The Next development server owns its HTTP responses.
+        }
+        let context = app_context();
+        let index = AssetKey::from("index.html");
+        let html = context.assets().get(&index).expect("embedded Next index");
+        let html = std::str::from_utf8(&html).unwrap();
+        let inline_scripts = html
+            .split("<script")
+            .skip(1)
+            .filter(|script| {
+                script.split_once('>').is_some_and(|(tag, body)| {
+                    !tag.contains(" src=") && !body.starts_with("</script>")
+                })
+            })
+            .count();
+        let script_hash_count = |path: &AssetKey| {
+            context
+                .assets()
+                .csp_hashes(path)
+                .filter(
+                    |hash| matches!(hash, CspHash::Script(hash) if hash.starts_with("'sha256-")),
+                )
+                .count()
+        };
+        let external_script_hashes = script_hash_count(&AssetKey::from("missing.html"));
+        assert!(inline_scripts > 0);
+        assert_eq!(
+            script_hash_count(&index),
+            external_script_hashes + inline_scripts
+        );
     }
 
     #[test]

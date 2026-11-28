@@ -12,7 +12,6 @@ import type {
   AttachmentInput,
   InteractionMode,
   InteractionResponse,
-  ProviderCustomConfig,
   ProviderStatus,
   QueuedMessage,
   RateLimitsSnapshot,
@@ -32,7 +31,6 @@ import {
   updateQueuedThreadMessage,
   upsertThreadSummary,
 } from "./use-agent-reducer";
-import { buildProviderCustomConfigs } from "./use-agent-settings";
 
 export const BUILTIN_SLASH_COMMANDS: SlashCommandInfo[] = [
   { name: "new", description: "Start a new conversation thread" },
@@ -122,12 +120,6 @@ export function useAgent({
 }: UseAgentOptions) {
   const [state, setState] = useState<AgentState>(createInitialAgentState);
 
-  const customProviders = settings.customProviders;
-  const customConfigs = useMemo(
-    () => buildProviderCustomConfigs({ customProviders }),
-    [customProviders],
-  );
-
   const workspaceModeRef = useRef(workspaceMode);
   workspaceModeRef.current = workspaceMode;
   const clearActiveThread = useCallback(
@@ -136,13 +128,11 @@ export function useAgent({
   );
   const projectPathRef = useRef(projectPath);
   const settingsRef = useRef(settings);
-  const customConfigsRef = useRef(customConfigs);
   const stateRef = useRef(state);
   const onOpenUsageRef = useRef(onOpenUsage);
 
   projectPathRef.current = projectPath;
   settingsRef.current = settings;
-  customConfigsRef.current = customConfigs;
   stateRef.current = state;
   onOpenUsageRef.current = onOpenUsage;
 
@@ -230,75 +220,64 @@ export function useAgent({
   }, [drainPendingDeltas, scheduleDeltaFlush]);
 
   const providerProbe = useRef<{
-    key: string;
     pending?: Promise<ProviderStatus[]>;
     providers?: ProviderStatus[];
     cancel?: () => void;
   }>(undefined);
 
-  const probeProviders = useCallback(
-    (configs: ProviderCustomConfig[], force: boolean, signal?: AbortSignal) => {
-      const key = JSON.stringify(configs);
-      const previous = providerProbe.current;
-      if (previous?.key === key) {
-        if (previous.pending) return previous.pending;
-        if (!force && previous.providers) return Promise.resolve(previous.providers);
-      }
+  const probeProviders = useCallback((force: boolean, signal?: AbortSignal) => {
+    const previous = providerProbe.current;
+    if (previous) {
+      if (!force && previous.pending) return previous.pending;
+      if (!force && previous.providers) return Promise.resolve(previous.providers);
+    }
 
-      previous?.cancel?.();
-      const requestId = crypto.randomUUID();
-      const probe: NonNullable<typeof providerProbe.current> = { key };
-      const abort = () => {
-        if (providerProbe.current !== probe) return;
-        providerProbe.current = undefined;
-        setState((prev) => ({ ...prev, loadingProviders: false }));
-        void invoke("agent_cancel_provider_probe", { requestId }).catch(console.error);
-      };
-      probe.cancel = abort;
-      providerProbe.current = probe;
-      signal?.addEventListener("abort", abort, { once: true });
-      setState((prev) => ({ ...prev, loadingProviders: true }));
-      probe.pending = invoke<ProviderStatus[]>("agent_list_providers", {
-        customConfigs: configs,
-        requestId,
+    previous?.cancel?.();
+    const requestId = crypto.randomUUID();
+    const probe: NonNullable<typeof providerProbe.current> = {};
+    const abort = () => {
+      if (providerProbe.current !== probe) return;
+      providerProbe.current = undefined;
+      setState((prev) => ({ ...prev, loadingProviders: false }));
+      void invoke("agent_cancel_provider_probe", { requestId }).catch(console.error);
+    };
+    probe.cancel = abort;
+    providerProbe.current = probe;
+    signal?.addEventListener("abort", abort, { once: true });
+    setState((prev) => ({ ...prev, loadingProviders: true }));
+    probe.pending = invoke<ProviderStatus[]>("agent_list_providers", {
+      requestId,
+    })
+      .then((providers) => {
+        if (providerProbe.current !== probe) return [];
+        probe.providers = providers;
+        setState((prev) => ({ ...prev, providers, loadingProviders: false }));
+        return providers;
       })
-        .then((providers) => {
-          if (providerProbe.current !== probe) return [];
-          probe.providers = providers;
-          setState((prev) => ({ ...prev, providers, loadingProviders: false }));
-          return providers;
-        })
-        .catch((err: unknown) => {
-          if (providerProbe.current === probe) {
-            const error = err instanceof Error ? err.message : String(err);
-            setState((prev) => ({ ...prev, loadingProviders: false, error }));
-          }
-          return [];
-        })
-        .finally(() => {
-          signal?.removeEventListener("abort", abort);
-          delete probe.cancel;
-          delete probe.pending;
-        });
-      return probe.pending;
-    },
-    [],
-  );
+      .catch((err: unknown) => {
+        if (providerProbe.current === probe) {
+          const error = err instanceof Error ? err.message : String(err);
+          setState((prev) => ({ ...prev, loadingProviders: false, error }));
+        }
+        return [];
+      })
+      .finally(() => {
+        signal?.removeEventListener("abort", abort);
+        delete probe.cancel;
+        delete probe.pending;
+      });
+    return probe.pending;
+  }, []);
 
-  const refreshProviders = useCallback(
-    () => probeProviders(customConfigs, true),
-    [customConfigs, probeProviders],
-  );
+  const refreshProviders = useCallback(() => probeProviders(true), [probeProviders]);
   const ensureProviders = useCallback(
-    (signal?: AbortSignal) => probeProviders(customConfigs, false, signal),
-    [customConfigs, probeProviders],
+    (signal?: AbortSignal) => probeProviders(false, signal),
+    [probeProviders],
   );
 
   const refreshRateLimits = useCallback(async (providerId: AgentProviderId) => {
-    const cfg = customConfigsRef.current.find((c) => c.providerId === providerId);
     const snap = await invoke<RateLimitsSnapshot | null>("agent_refresh_rate_limits", {
       providerId,
-      customBinaryPath: cfg?.binaryPath,
     });
     if (snap) {
       setState((prev) => ({
@@ -519,15 +498,10 @@ export function useAgent({
   const forkThread = useCallback(async (threadId: string): Promise<AgentThread | null> => {
     const targetProject = projectPathRef.current;
     if (!targetProject) return null;
-    const summary = stateRef.current.threads.find((t) => t.id === threadId);
-    const cfg = summary
-      ? customConfigsRef.current.find((c) => c.providerId === summary.providerId)
-      : undefined;
     const forked = normalizeAgentThread(
       await invoke<AgentThread>("agent_fork_thread", {
         projectPath: targetProject,
         threadId,
-        customBinaryPath: cfg?.binaryPath,
       }),
     );
     setState((prev) => ({
@@ -545,7 +519,6 @@ export function useAgent({
     await invoke("agent_compact_thread", {
       projectPath: targetProject,
       threadId,
-      customConfigs: customConfigsRef.current,
     });
   }, []);
 
@@ -609,7 +582,6 @@ export function useAgent({
         threadId,
         content,
         attachments: attachments.length > 0 ? attachments : undefined,
-        customConfigs: customConfigsRef.current,
         displayText: opts?.displayText,
         displayLabel: opts?.displayLabel,
       });
@@ -634,7 +606,6 @@ export function useAgent({
           content,
           reviewMessageId: opts?.reviewMessageId,
           attachments: attachments.length > 0 ? attachments : undefined,
-          customConfigs: customConfigsRef.current,
           displayText: opts?.displayText,
           displayLabel: opts?.displayLabel,
         });
@@ -858,13 +829,11 @@ export function useAgent({
       if (projectPathRef.current !== targetProject) throw new Error("Project changed");
       const model =
         opts?.model ?? thread?.model ?? settingsRef.current.defaultModelByProvider[providerId];
-      const cfg = customConfigsRef.current.find((c) => c.providerId === providerId);
       return invoke<string>("agent_one_shot_prompt", {
         projectPath: targetProject,
         providerId,
         model: model ?? undefined,
         prompt,
-        customBinaryPath: cfg?.binaryPath,
       });
     },
     [ensureProviders, resolveDefaultProvider],

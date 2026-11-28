@@ -1,4 +1,3 @@
-use super::util::command;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -121,7 +120,7 @@ fn validate_ref_component(name: &str, kind: &str) -> Result<(), String> {
 }
 
 async fn run_git_env(cwd: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
-    let mut cmd = command("git");
+    let mut cmd = super::git::checkout_git_command(cwd);
     cmd.args(args).current_dir(cwd);
     for (k, v) in envs {
         cmd.env(k, v);
@@ -142,7 +141,7 @@ async fn run_git_stdin_env(
     stdin_data: &str,
     env: &[(&str, &str)],
 ) -> Result<(String, String), String> {
-    let mut cmd = command("git");
+    let mut cmd = super::git::checkout_git_command(cwd);
     cmd.env("LC_ALL", "C");
     cmd.args(args)
         .current_dir(cwd)
@@ -170,7 +169,7 @@ async fn run_git_stdin_env(
     }
 }
 
-async fn require_open_checkout(
+pub(super) async fn require_open_checkout(
     app: &AppHandle,
     requested: &str,
 ) -> Result<(String, String), String> {

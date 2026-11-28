@@ -313,7 +313,6 @@ pub async fn agent_cancel_provider_probe(
 pub async fn agent_list_providers(
     app: AppHandle,
     state: State<'_, AgentManagerState>,
-    custom_configs: Option<Vec<ProviderCustomConfig>>,
     request_id: String,
 ) -> Result<Vec<ProviderStatus>, String> {
     let (cancel, cancelled) = oneshot::channel();
@@ -321,10 +320,71 @@ pub async fn agent_list_providers(
     let result = tokio::select! {
         biased;
         _ = cancelled => return Err("Agent discovery cancelled".into()),
-        result = list_providers(&app, &state, custom_configs) => result,
+        result = list_providers(&app, &state) => result,
     };
     agent_cancel_provider_probe(state, request_id).await?;
     result
+}
+
+fn provider_settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    if super::fs::open_project_path(&app.state()).is_ok_and(|root| dir.starts_with(root)) {
+        return Err("Agent settings must be stored outside the open project".into());
+    }
+    Ok(dir.join("agent-provider-settings.json"))
+}
+
+async fn load_provider_settings(app: &AppHandle) -> Result<Vec<ProviderCustomConfig>, String> {
+    match tokio::fs::read(provider_settings_path(app)?).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn agent_save_provider_settings(
+    app: AppHandle,
+    state: State<'_, AgentManagerState>,
+    mut configs: Vec<ProviderCustomConfig>,
+) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for config in &mut configs {
+        let provider = config.provider_id.ok_or("Missing agent provider")?;
+        if !seen.insert(provider) {
+            return Err("Duplicate agent provider".into());
+        }
+        if provider == AgentProviderId::CustomAcp {
+            if let Some(program) = config.custom_command.as_mut() {
+                *program = approve_probe_command(
+                    &app,
+                    &state,
+                    program,
+                    config.custom_args.as_deref().unwrap_or_default(),
+                )
+                .await?;
+            }
+        } else if let Some(program) = config.binary_path.as_mut() {
+            *program = approve_probe_command(&app, &state, program, &[]).await?;
+        }
+    }
+    let path = provider_settings_path(&app)?;
+    let dir = path.parent().ok_or("Missing agent settings directory")?;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let pending = dir.join(format!("agent-settings-{}.tmp", uuid::Uuid::new_v4()));
+    let bytes = serde_json::to_vec(&configs).map_err(|e| e.to_string())?;
+    let result = async {
+        tokio::fs::write(&pending, bytes).await?;
+        tokio::fs::rename(&pending, path).await
+    }
+    .await;
+    if let Err(error) = result {
+        let _ = tokio::fs::remove_file(pending).await;
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 type ApprovedCommands = HashSet<(String, Vec<String>)>;
@@ -430,10 +490,9 @@ async fn approved_custom_binary(
 async fn list_providers(
     app: &AppHandle,
     state: &AgentManagerState,
-    custom_configs: Option<Vec<ProviderCustomConfig>>,
 ) -> Result<Vec<ProviderStatus>, String> {
     let store = state.get_store(app).await?;
-    let mut configs = custom_configs.unwrap_or_default();
+    let mut configs = load_provider_settings(app).await?;
     let mut custom_acp_configured = false;
     for provider in [
         AgentProviderId::Claude,
@@ -504,13 +563,17 @@ pub async fn agent_refresh_rate_limits(
     app: AppHandle,
     state: State<'_, AgentManagerState>,
     provider_id: AgentProviderId,
-    custom_binary_path: Option<String>,
 ) -> Result<Option<RateLimitsSnapshot>, String> {
     match provider_id {
         AgentProviderId::Codex => {
             let store = state.get_store(&app).await?;
-            let custom_binary_path =
-                approved_custom_binary(&app, &state, custom_binary_path.as_deref()).await?;
+            let custom_binary_path = approved_custom_binary(
+                &app,
+                &state,
+                find_custom_config(&load_provider_settings(&app).await?, provider_id)
+                    .and_then(|config| config.binary_path.as_deref()),
+            )
+            .await?;
             let bin = find_cli_binary(&["codex"], custom_binary_path.as_deref())
                 .await
                 .ok_or_else(|| "Codex CLI not found.".to_string())?;
@@ -550,6 +613,7 @@ pub async fn agent_create_worktree(
     project_path: String,
     thread_id: String,
 ) -> Result<ThreadSummary, String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     worktree::create_worktree_core(
         Some(&app),
@@ -567,16 +631,9 @@ pub async fn agent_list_threads(
     state: State<'_, AgentManagerState>,
     project_path: String,
 ) -> Result<Vec<ThreadSummary>, String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     store.list_threads(&project_path).await
-}
-
-#[tauri::command]
-pub async fn agent_list_all_threads(
-    app: AppHandle,
-    state: State<'_, AgentManagerState>,
-) -> Result<Vec<ThreadSummary>, String> {
-    state.get_store(&app).await?.list_all_threads().await
 }
 
 #[tauri::command]
@@ -586,11 +643,33 @@ pub async fn agent_load_thread(
     project_path: String,
     thread_id: String,
 ) -> Result<AgentThread, String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     store
         .get_thread(&project_path, &thread_id)
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))
+}
+
+async fn confirm_full_access(app: &AppHandle, project: &str) -> Result<(), String> {
+    let dialog = super::util::approval_dialog(
+        app,
+        "Allow this agent thread to run with full access?",
+        &[
+            project,
+            "The agent may run commands and edit files with your account's permissions.",
+        ],
+    )?
+    .title("Agent full access")
+    .buttons(MessageDialogButtons::YesNo);
+    if !tokio::task::spawn_blocking(move || dialog.blocking_show())
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Err("Agent full access was declined".into());
+    }
+    super::fs::require_open_project(&app.state(), project)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -607,6 +686,10 @@ pub async fn agent_create_thread(
     title: Option<String>,
     mode: Option<String>,
 ) -> Result<AgentThread, String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
+    if runtime_mode == Some(RuntimeMode::FullAccess) {
+        confirm_full_access(&app, &project_path).await?;
+    }
     let store = state.get_store(&app).await?;
     let mut thread = store
         .create_thread(
@@ -649,6 +732,7 @@ pub async fn agent_update_thread(
     interaction_mode: Option<InteractionMode>,
     runtime_mode: Option<RuntimeMode>,
 ) -> Result<ThreadSummary, String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let _thread_guard =
         worktree::acquire_thread_lock(&state.worktree_locks, &project_path, &thread_id).await;
     let store = state.get_store(&app).await?;
@@ -696,6 +780,12 @@ pub async fn agent_update_thread(
             "Stop the active turn before changing provider, effort, or access mode on a running thread."
                 .to_string(),
         );
+    }
+
+    if runtime_mode.unwrap_or(existing.summary.runtime_mode) == RuntimeMode::FullAccess
+        && (full_access_changed || provider_changed)
+    {
+        confirm_full_access(&app, &project_path).await?;
     }
 
     let existing_claude_handle =
@@ -777,6 +867,7 @@ pub async fn agent_update_thread(
             }
             if let Some(rm) = runtime_mode {
                 t.summary.runtime_mode = rm;
+                t.full_access_approved = rm == RuntimeMode::FullAccess;
             }
         })
         .await?
@@ -829,6 +920,7 @@ pub async fn agent_delete_thread(
     project_path: String,
     thread_id: String,
 ) -> Result<(), String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     if let Some(turn) = state.active_review_turn(&project_path, &thread_id).await {
         turn.finish(&app, false, None).await;
     }
@@ -867,9 +959,9 @@ pub async fn agent_fork_thread(
     state: State<'_, AgentManagerState>,
     project_path: String,
     thread_id: String,
-    custom_binary_path: Option<String>,
     fork_to_main_workspace: Option<bool>,
 ) -> Result<AgentThread, String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     let source = store
         .get_thread(&project_path, &thread_id)
@@ -881,7 +973,16 @@ pub async fn agent_fork_thread(
             source.summary.provider_id,
             AgentProviderId::Claude | AgentProviderId::Codex
         ) {
-        approved_custom_binary(&app, &state, custom_binary_path.as_deref()).await?
+        approved_custom_binary(
+            &app,
+            &state,
+            find_custom_config(
+                &load_provider_settings(&app).await?,
+                source.summary.provider_id,
+            )
+            .and_then(|config| config.binary_path.as_deref()),
+        )
+        .await?
     } else {
         None
     };
@@ -911,6 +1012,7 @@ pub async fn agent_fork_thread(
     }
 
     let forked = AgentThread {
+        full_access_approved: source.full_access_approved,
         summary: ThreadSummary {
             id: new_id.clone(),
             mode: source.summary.mode.clone(),
@@ -1102,15 +1204,15 @@ pub async fn agent_send_message(
     thread_id: String,
     content: String,
     attachments: Option<Vec<AttachmentInput>>,
-    custom_configs: Option<Vec<ProviderCustomConfig>>,
     review_message_id: Option<String>,
     display_text: Option<String>,
     display_label: Option<String>,
 ) -> Result<(), String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     let atts =
         resolve_attachments(&app.state(), &project_path, attachments.unwrap_or_default()).await?;
-    let configs = custom_configs.unwrap_or_default();
+    let configs = load_provider_settings(&app).await?;
     let display_text = normalize_optional_text(display_text);
     let display_label = normalize_optional_text(display_label);
 
@@ -1393,10 +1495,10 @@ pub async fn agent_steer_turn(
     thread_id: String,
     content: String,
     attachments: Option<Vec<AttachmentInput>>,
-    custom_configs: Option<Vec<ProviderCustomConfig>>,
     display_text: Option<String>,
     display_label: Option<String>,
 ) -> Result<(), String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     let thread = store
         .get_thread(&project_path, &thread_id)
@@ -1404,7 +1506,7 @@ pub async fn agent_steer_turn(
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
     let atts =
         resolve_attachments(&app.state(), &project_path, attachments.unwrap_or_default()).await?;
-    let configs = custom_configs.unwrap_or_default();
+    let configs = load_provider_settings(&app).await?;
     let display_text = normalize_optional_text(display_text);
     let display_label = normalize_optional_text(display_label);
 
@@ -1472,7 +1574,6 @@ pub async fn agent_steer_turn(
         thread_id,
         content,
         Some(atts),
-        Some(configs),
         None,
         display_text,
         display_label,
@@ -1487,6 +1588,7 @@ pub async fn agent_interrupt_turn(
     project_path: String,
     thread_id: String,
 ) -> Result<(), String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     let thread = store
         .get_thread(&project_path, &thread_id)
@@ -1542,14 +1644,14 @@ pub async fn agent_compact_thread(
     state: State<'_, AgentManagerState>,
     project_path: String,
     thread_id: String,
-    custom_configs: Option<Vec<ProviderCustomConfig>>,
 ) -> Result<(), String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     let thread = store
         .get_thread(&project_path, &thread_id)
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
-    let configs = custom_configs.unwrap_or_default();
+    let configs = load_provider_settings(&app).await?;
 
     match thread.summary.provider_id {
         AgentProviderId::Claude => {
@@ -1564,7 +1666,6 @@ pub async fn agent_compact_thread(
                     thread_id,
                     "/compact".to_string(),
                     None,
-                    Some(configs),
                     None,
                     None,
                     None,
@@ -1598,6 +1699,17 @@ pub async fn agent_compact_thread(
     }
 }
 
+fn require_pending_interaction(thread: &AgentThread, id: &str) -> Result<(), String> {
+    if thread
+        .pending_interaction
+        .as_ref()
+        .is_some_and(|pending| pending.id() == id && pending.thread_id() == thread.summary.id)
+    {
+        return Ok(());
+    }
+    Err("This interaction is no longer pending for this thread".into())
+}
+
 #[tauri::command]
 pub async fn agent_respond_interaction(
     app: AppHandle,
@@ -1607,11 +1719,14 @@ pub async fn agent_respond_interaction(
     interaction_id: String,
     response: InteractionResponse,
 ) -> Result<(), String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     let thread = store
         .get_thread(&project_path, &thread_id)
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
+
+    require_pending_interaction(&thread, &interaction_id)?;
 
     match thread.summary.provider_id {
         AgentProviderId::Claude => {
@@ -1634,7 +1749,7 @@ pub async fn agent_respond_interaction(
                 .clone()
                 .ok_or_else(|| "Codex app-server not active".to_string())?;
             client
-                .respond_interaction(&interaction_id, &response)
+                .respond_interaction(&project_path, &thread_id, &interaction_id, &response)
                 .await?;
         }
         AgentProviderId::Antigravity | AgentProviderId::CustomAcp => {
@@ -1654,8 +1769,10 @@ pub async fn agent_respond_interaction(
 
     let _ = store
         .mutate_thread(&project_path, &thread_id, |t| {
-            ThreadStore::set_pending_interaction(t, None);
-            t.summary.status = "running".to_string();
+            if require_pending_interaction(t, &interaction_id).is_ok() {
+                ThreadStore::set_pending_interaction(t, None);
+                t.summary.status = "running".to_string();
+            }
         })
         .await;
     let _ = app.emit_to(
@@ -1687,12 +1804,16 @@ pub async fn agent_one_shot_prompt(
     provider_id: AgentProviderId,
     model: Option<String>,
     prompt: String,
-    custom_binary_path: Option<String>,
 ) -> Result<String, String> {
     let project = app.state::<std::sync::Mutex<super::fs::ProjectState>>();
     let project_path = super::fs::require_open_project(&project, &project_path)?;
-    let custom_binary_path =
-        approved_custom_binary(&app, &state, custom_binary_path.as_deref()).await?;
+    let custom_binary_path = approved_custom_binary(
+        &app,
+        &state,
+        find_custom_config(&load_provider_settings(&app).await?, provider_id)
+            .and_then(|config| config.binary_path.as_deref()),
+    )
+    .await?;
     match provider_id {
         AgentProviderId::Claude => {
             run_claude_one_shot(
@@ -1776,7 +1897,6 @@ pub async fn agent_delegate_thread(
     interaction_mode: Option<InteractionMode>,
     runtime_mode: Option<RuntimeMode>,
     title: Option<String>,
-    custom_configs: Option<Vec<ProviderCustomConfig>>,
 ) -> Result<AgentThread, String> {
     if brief.trim().is_empty() {
         return Err("Delegation brief cannot be empty".to_string());
@@ -1829,7 +1949,6 @@ pub async fn agent_delegate_thread(
         child_id.clone(),
         brief,
         None,
-        custom_configs,
         None,
         None,
         None,
@@ -1850,6 +1969,7 @@ pub async fn agent_set_thread_schedule(
     thread_id: String,
     schedule: Option<ThreadSchedule>,
 ) -> Result<ThreadSummary, String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     if let Some(ref sched) = schedule {
         if sched.prompt.trim().is_empty() {
             return Err("Schedule prompt cannot be empty".to_string());
@@ -1881,8 +2001,8 @@ pub async fn agent_run_due_schedules(
     app: AppHandle,
     state: State<'_, AgentManagerState>,
     project_path: String,
-    custom_configs: Option<Vec<ProviderCustomConfig>>,
 ) -> Result<Vec<ScheduleRunResult>, String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     let now = now_millis();
     let claimed = store.claim_due_schedules(&project_path, now).await?;
@@ -1896,7 +2016,6 @@ pub async fn agent_run_due_schedules(
             thread_id.clone(),
             sched.prompt,
             None,
-            custom_configs.clone(),
             None,
             None,
             None,
@@ -1977,13 +2096,54 @@ pub async fn agent_query_usage_log(
     end_ms: Option<i64>,
     project_path: Option<String>,
 ) -> Result<usage_log::UsageLogQueryResult, String> {
+    let project = app.state::<std::sync::Mutex<super::fs::ProjectState>>();
+    let project_path = match project_path.as_deref() {
+        Some(path) => super::fs::require_open_project(&project, path)?,
+        None => super::fs::open_project_path(&project)?,
+    };
     let log = state.get_usage_log(&app).await?;
-    log.query(start_ms, end_ms, project_path.as_deref()).await
+    let result = log.query(start_ms, end_ms, Some(&project_path)).await?;
+    super::fs::require_open_project(&project, &project_path)?;
+    Ok(result)
 }
 
 #[cfg(test)]
 mod attachment_limit_tests {
-    use super::*;
+    use super::{types::PendingInteraction, *};
+
+    #[tokio::test]
+    async fn interaction_must_be_pending_on_the_requested_thread() {
+        let storage = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(storage.path().into());
+        let mut thread = store
+            .create_thread(
+                "/paper".into(),
+                AgentProviderId::Codex,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::ApprovalRequired,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(require_pending_interaction(&thread, "prompt").is_err());
+        thread.pending_interaction = Some(PendingInteraction::PlanApproval {
+            id: "prompt".into(),
+            thread_id: "other".into(),
+            tool_call_id: None,
+            plan_text: String::new(),
+        });
+        assert!(require_pending_interaction(&thread, "prompt").is_err());
+        thread.pending_interaction = Some(PendingInteraction::PlanApproval {
+            id: "prompt".into(),
+            thread_id: thread.summary.id.clone(),
+            tool_call_id: None,
+            plan_text: String::new(),
+        });
+        assert!(require_pending_interaction(&thread, "other").is_err());
+        assert!(require_pending_interaction(&thread, "prompt").is_ok());
+    }
 
     #[test]
     fn custom_command_approval_requires_the_exact_arguments_and_an_external_binary() {

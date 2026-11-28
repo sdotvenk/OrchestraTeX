@@ -159,8 +159,8 @@ contained UI work. Small items may be done inline without a delegate.
         swapped in after validation. Reject local file URLs in the clone dialog, require approval
         for all image redirects, and restore the FTP and loopback port navigation tests.
 
-  - [ ] Verify TinyTeX and Tectonic installer downloads against trusted checksums or signatures
-        before execution. The current Unix installers pipe remote scripts directly to `sh`.
+  - [x] Removed unverified installer scripts. Tectonic uses Homebrew or WinGet where available,
+        and the installer offers official manual instructions for the remaining paths.
 
   Neither audit could see what agent CLIs or LaTeX installers do once running, only our own code.
 
@@ -203,16 +203,15 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
    worktree before spawning. ACP writes, project copies, imports, exports and duplication use
    directory-relative, no-follow file opens. Native approval dialogs bound and sanitize message
    text and escape percent signs for GTK.
-2. **Keep script out of the WebView:** CSP without `'unsafe-inline'`/`'unsafe-eval'` for scripts;
-   HTML artifacts render in an isolated frame/origin with no IPC; reconsider `withGlobalTauri`.
-3. **Dangerous settings live in Rust, not IPC arguments:** compiler path, shell-escape, extra compiler
-   args, custom agent command lines and full-access mode come from settings saved through the
-   Settings UI; `agent_respond_interaction` approvals tied to a real prompt; git, checkpoints,
-   terminal and `latex_*` commands confined to the open project; `.git/` blocked for fs commands;
-   `--` before user-supplied git/gh names; attachments only from the project or a file dialog;
-   agent thread/usage reads limited to the open project.
+2. [x] **Keep script out of the packaged WebView.** Tauri hashes Next.js inline scripts at build time, the main CSP blocks inline and eval script, artifact windows have their own origin and no IPC, and the frontend imports Tauri APIs with the global API disabled. The debug HTTP server remains a local development surface.
+3. [x] **Enforce settings and project authority in Rust.** Compiler and provider overrides load from native-approved settings, and threads persist native full-access approval.
+   - Interaction responses require a matching pending prompt on the active thread and a live provider request.
+   - Git and checkpoints resolve the active checkout or a registered worktree, terminal sessions and LaTeX operations use the active project, and filesystem paths reject Git metadata.
+   - Git and GitHub use option terminators for positional names and validated values for named options.
+   - Attachment path reads use bounded, no-follow project access. The file chooser supplies bytes directly and grants no arbitrary path access.
+   - Thread, schedule, and usage queries use the open project.
 4. **Accepted:** opening links in the system browser; native image-approval prompts.
-5. **Still open from wave 0:** installer integrity (TinyTeX/Tectonic scripts piped without checksums).
+5. [x] **Installer integrity.** Tectonic uses Homebrew or WinGet where available. TinyTeX and Linux Tectonic use official manual instructions because the app has no verified automatic installer for those paths.
 
 ### Wave 1: IDE basics (several also serve Chat mode)
 

@@ -33,7 +33,7 @@ import type {
   RuntimeMode,
   WorkspaceMode,
 } from "@/lib/agent/types";
-import { splitArgsString } from "@/lib/agent/use-agent-settings";
+import { buildProviderCustomConfigs, splitArgsString } from "@/lib/agent/use-agent-settings";
 import {
   DEFAULT_EDITOR_SETTINGS,
   type EditorSettings,
@@ -410,6 +410,26 @@ export function LaTeXSettingsDialog({
   onRefreshAgentProviders,
   initialTab = "build",
 }: LaTeXSettingsDialogProps) {
+  const [savingProviderSettings, setSavingProviderSettings] = useState(false);
+  const [providerSettingsMessage, setProviderSettingsMessage] = useState<string | null>(null);
+
+  const saveProviderSettings = async () => {
+    if (!agentSettings) return;
+    setSavingProviderSettings(true);
+    setProviderSettingsMessage(null);
+    try {
+      await invoke("agent_save_provider_settings", {
+        configs: buildProviderCustomConfigs(agentSettings),
+      });
+      setProviderSettingsMessage("CLI settings saved.");
+      await onRefreshAgentProviders?.();
+    } catch (error) {
+      setProviderSettingsMessage(String(error));
+    } finally {
+      setSavingProviderSettings(false);
+    }
+  };
+
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const [isMacOS, setIsMacOS] = useState(false);
   const [texpressoStatus, setTexpressoStatus] = useState<TexpressoStatus | null>(null);
@@ -1567,6 +1587,21 @@ export function LaTeXSettingsDialog({
                           </label>
                         ))}
                       </section>
+                      <div className="flex items-center gap-2 sm:col-span-2">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={savingProviderSettings}
+                          onClick={() => void saveProviderSettings()}
+                        >
+                          {savingProviderSettings ? "Saving…" : "Save CLI settings"}
+                        </button>
+                        {providerSettingsMessage && (
+                          <span role="status" className="text-xs text-muted">
+                            {providerSettingsMessage}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   )}
                 </>

@@ -229,6 +229,14 @@ pub enum PendingInteraction {
 }
 
 impl PendingInteraction {
+    pub fn thread_id(&self) -> &str {
+        match self {
+            Self::Question { thread_id, .. }
+            | Self::Approval { thread_id, .. }
+            | Self::PlanApproval { thread_id, .. } => thread_id,
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             PendingInteraction::Question { id, .. } => id,
@@ -397,6 +405,8 @@ impl ThreadSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentThread {
+    #[serde(default)]
+    pub(super) full_access_approved: bool,
     pub summary: ThreadSummary,
     pub messages: Vec<AgentMessage>,
     pub usage: Option<TokenUsageSnapshot>,

@@ -94,8 +94,17 @@ pub struct GitLogEntry {
     pub date: String,
 }
 
+pub(super) fn checkout_git_command(cwd: &str) -> tokio::process::Command {
+    let mut git = command("git");
+    // Never discover a repository above the selected checkout.
+    if let Some(parent) = std::path::Path::new(cwd).parent() {
+        git.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    git
+}
+
 async fn run_git(cwd: &str, args: &[&str]) -> Result<String, String> {
-    let output = command("git")
+    let output = checkout_git_command(cwd)
         .args(args)
         .current_dir(cwd)
         .output()
@@ -121,9 +130,11 @@ pub struct GitBranchPullRequest {
 
 #[tauri::command]
 pub async fn git_branch_pull_request(
+    app: tauri::AppHandle,
     dir: String,
     branch: Option<String>,
 ) -> Result<Option<GitBranchPullRequest>, String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     run_git(&dir, &["rev-parse", "--show-toplevel"]).await?;
     let branch = match branch {
         Some(branch) => branch,
@@ -140,9 +151,10 @@ pub async fn git_branch_pull_request(
         .args([
             "pr",
             "view",
-            &branch,
             "--json",
             "number,title,state,url,isDraft",
+            "--",
+            &branch,
         ])
         .current_dir(&dir)
         .output()
@@ -171,21 +183,26 @@ pub async fn git_branch_pull_request(
 }
 
 #[tauri::command]
-pub async fn git_open_branch_pull_request(dir: String) -> Result<String, String> {
+pub async fn git_open_branch_pull_request(
+    app: tauri::AppHandle,
+    dir: String,
+) -> Result<String, String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let branch = run_git(&dir, &["branch", "--show-current"]).await?;
     let branch = branch.trim();
     if branch.is_empty() || branch.starts_with('-') {
         return Err("Check out a branch before opening a pull request".to_string());
     }
-    let existing = git_branch_pull_request(dir.clone(), Some(branch.to_string())).await?;
-    git_push(dir.clone()).await?;
+    let existing =
+        git_branch_pull_request(app.clone(), dir.clone(), Some(branch.to_string())).await?;
+    git_push(app, dir.clone()).await?;
     if let Some(pr) = existing {
         if pr.state == "OPEN" {
             return Ok(pr.url);
         }
     }
     let output = command("gh")
-        .args(["pr", "create", "--fill", "--head", branch])
+        .args(["pr", "create", "--fill", &format!("--head={branch}")])
         .current_dir(&dir)
         .output()
         .await
@@ -199,21 +216,25 @@ pub async fn git_open_branch_pull_request(dir: String) -> Result<String, String>
 
 #[tauri::command]
 pub async fn git_merge_thread_worktree(
+    app: tauri::AppHandle,
     dir: String,
     workspace: String,
     target_branch: String,
 ) -> Result<(), String> {
-    let common_dir = |checkout: String| async move {
-        let path = run_git(&checkout, &["rev-parse", "--git-common-dir"]).await?;
-        tokio::fs::canonicalize(std::path::Path::new(&checkout).join(path.trim()))
-            .await
-            .map_err(|error| error.to_string())
-    };
-    let (project_git_dir, worktree_git_dir) =
-        tokio::try_join!(common_dir(dir.clone()), common_dir(workspace.clone()))?;
-    if project_git_dir != worktree_git_dir {
-        return Err("The worktree belongs to a different repository".to_string());
+    let (project, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
+    let (workspace_project, workspace) =
+        super::checkpoints::require_open_checkout(&app, &workspace).await?;
+    if project != dir || project != workspace_project || dir == workspace {
+        return Err("Select an active project and one of its thread worktrees".into());
     }
+    merge_thread_worktree(dir, workspace, target_branch).await
+}
+
+async fn merge_thread_worktree(
+    dir: String,
+    workspace: String,
+    target_branch: String,
+) -> Result<(), String> {
     let current_branch = run_git(&dir, &["branch", "--show-current"]).await?;
     if target_branch.is_empty() || current_branch.trim() != target_branch {
         return Err(
@@ -350,7 +371,8 @@ fn parse_porcelain_v1_z(output: &str) -> Vec<GitFileChange> {
 }
 
 #[tauri::command]
-pub async fn git_status(dir: String) -> Result<GitStatus, String> {
+pub async fn git_status(app: tauri::AppHandle, dir: String) -> Result<GitStatus, String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let git_dir = std::path::Path::new(&dir).join(".git");
     if !git_dir.exists() {
         return Ok(GitStatus {
@@ -454,7 +476,12 @@ pub async fn git_status(dir: String) -> Result<GitStatus, String> {
 }
 
 #[tauri::command]
-pub async fn git_log(dir: String, limit: Option<i32>) -> Result<Vec<GitLogEntry>, String> {
+pub async fn git_log(
+    app: tauri::AppHandle,
+    dir: String,
+    limit: Option<i32>,
+) -> Result<Vec<GitLogEntry>, String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let limit = limit.unwrap_or(20);
     let format = "%H%n%h%n%s%n%an%n%cI%n---";
 
@@ -491,7 +518,12 @@ pub async fn git_log(dir: String, limit: Option<i32>) -> Result<Vec<GitLogEntry>
 }
 
 #[tauri::command]
-pub async fn git_graph(dir: String, limit: Option<i32>) -> Result<Vec<String>, String> {
+pub async fn git_graph(
+    app: tauri::AppHandle,
+    dir: String,
+    limit: Option<i32>,
+) -> Result<Vec<String>, String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let limit = limit.unwrap_or(40).clamp(1, 200);
     let limit_arg = format!("-{}", limit);
 
@@ -525,10 +557,12 @@ pub async fn git_graph(dir: String, limit: Option<i32>) -> Result<Vec<String>, S
 
 #[tauri::command]
 pub async fn git_diff(
+    app: tauri::AppHandle,
     dir: String,
     file: Option<String>,
     staged: Option<bool>,
 ) -> Result<String, String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let mut args = vec!["-c", "core.quotepath=false", "--literal-pathspecs", "diff"];
     if staged.unwrap_or(false) {
         args.push("--staged");
@@ -541,7 +575,12 @@ pub async fn git_diff(
 }
 
 #[tauri::command]
-pub async fn git_commit_diff(dir: String, hash: String) -> Result<String, String> {
+pub async fn git_commit_diff(
+    app: tauri::AppHandle,
+    dir: String,
+    hash: String,
+) -> Result<String, String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let trimmed = hash.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('-')
@@ -567,7 +606,8 @@ pub async fn git_commit_diff(dir: String, hash: String) -> Result<String, String
 }
 
 #[tauri::command]
-pub async fn git_discard_all(dir: String) -> Result<(), String> {
+pub async fn git_discard_all(app: tauri::AppHandle, dir: String) -> Result<(), String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     // Restore all tracked modified/deleted files
     run_git(&dir, &["checkout", "--", "."]).await?;
     // Remove all untracked files and directories
@@ -576,7 +616,19 @@ pub async fn git_discard_all(dir: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn git_discard_file(dir: String, file: String) -> Result<(), String> {
+pub async fn git_discard_file(
+    app: tauri::AppHandle,
+    dir: String,
+    file: String,
+) -> Result<(), String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
+    let relative = std::path::Path::new(&file);
+    if !relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("A project-relative file is required".into());
+    }
     // Check if it's an untracked file by looking at git status
     let status = run_git(
         &dir,
@@ -586,12 +638,7 @@ pub async fn git_discard_file(dir: String, file: String) -> Result<(), String> {
     if status.starts_with("??") {
         // Untracked file: delete it
         let path = std::path::Path::new(&dir).join(&file);
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-                .map_err(|e| format!("Failed to remove {}: {}", file, e))?;
-        } else {
-            std::fs::remove_file(&path).map_err(|e| format!("Failed to remove {}: {}", file, e))?;
-        }
+        super::fs::delete_path_inner(&dir, path.to_str().ok_or("Invalid file path")?).await?;
     } else {
         // Tracked file: restore it
         run_git(&dir, &["--literal-pathspecs", "checkout", "--", &file]).await?;
@@ -600,7 +647,12 @@ pub async fn git_discard_file(dir: String, file: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn git_unstage(dir: String, files: Vec<String>) -> Result<(), String> {
+pub async fn git_unstage(
+    app: tauri::AppHandle,
+    dir: String,
+    files: Vec<String>,
+) -> Result<(), String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let mut args = vec!["--literal-pathspecs", "reset", "HEAD", "--"];
     let file_refs: Vec<&str> = files.iter().map(|s| s.as_str()).collect();
     args.extend(file_refs);
@@ -609,7 +661,8 @@ pub async fn git_unstage(dir: String, files: Vec<String>) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub async fn git_add(dir: String, files: Vec<String>) -> Result<(), String> {
+pub async fn git_add(app: tauri::AppHandle, dir: String, files: Vec<String>) -> Result<(), String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let mut args = vec!["--literal-pathspecs", "add", "--"];
     let file_refs: Vec<&str> = files.iter().map(|s| s.as_str()).collect();
     args.extend(file_refs);
@@ -618,7 +671,12 @@ pub async fn git_add(dir: String, files: Vec<String>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn git_commit(dir: String, message: String) -> Result<String, String> {
+pub async fn git_commit(
+    app: tauri::AppHandle,
+    dir: String,
+    message: String,
+) -> Result<String, String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     run_git(&dir, &["commit", "-m", &message]).await?;
     run_git(&dir, &["rev-parse", "--short", "HEAD"])
         .await
@@ -626,7 +684,8 @@ pub async fn git_commit(dir: String, message: String) -> Result<String, String> 
 }
 
 #[tauri::command]
-pub async fn git_push(dir: String) -> Result<(), String> {
+pub async fn git_push(app: tauri::AppHandle, dir: String) -> Result<(), String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let has_commits = run_git(&dir, &["rev-parse", "--verify", "HEAD"])
         .await
         .is_ok();
@@ -660,14 +719,15 @@ pub async fn git_push(dir: String) -> Result<(), String> {
     if has_upstream {
         run_git(&dir, &["push"]).await?;
     } else {
-        run_git(&dir, &["push", "-u", "origin", &branch]).await?;
+        run_git(&dir, &["push", "-u", "--", "origin", &branch]).await?;
     }
 
     Ok(())
 }
 
 #[tauri::command]
-pub async fn git_fetch(dir: String) -> Result<(), String> {
+pub async fn git_fetch(app: tauri::AppHandle, dir: String) -> Result<(), String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     let remotes = run_git(&dir, &["remote"]).await?;
     if remotes.lines().all(|line| line.trim().is_empty()) {
         return Ok(());
@@ -678,7 +738,8 @@ pub async fn git_fetch(dir: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn git_pull(dir: String) -> Result<(), String> {
+pub async fn git_pull(app: tauri::AppHandle, dir: String) -> Result<(), String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     if run_git(&dir, &["remote", "get-url", "origin"])
         .await
         .is_err()
@@ -716,7 +777,7 @@ pub async fn git_pull(dir: String) -> Result<(), String> {
     if has_upstream {
         run_git(&dir, &["pull"]).await?;
     } else {
-        run_git(&dir, &["pull", "-u", "origin", &branch]).await?;
+        run_git(&dir, &["pull", "-u", "--", "origin", &branch]).await?;
     }
 
     Ok(())
@@ -912,15 +973,27 @@ Thumbs.db
 "#;
 
 #[tauri::command]
-pub async fn git_init(dir: String) -> Result<(), String> {
+pub async fn git_init(app: tauri::AppHandle, dir: String) -> Result<(), String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
     run_git(&dir, &["init"]).await?;
 
     // Create a .gitignore file for LaTeX projects
     let gitignore_path = std::path::Path::new(&dir).join(".gitignore");
-    if !gitignore_path.exists() {
-        tokio::fs::write(&gitignore_path, TEX_GITIGNORE)
-            .await
-            .map_err(|e| format!("Failed to create .gitignore: {}", e))?;
+    use tokio::io::AsyncWriteExt;
+    match tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(gitignore_path)
+        .await
+    {
+        Ok(mut file) => {
+            file.write_all(TEX_GITIGNORE.as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+            file.flush().await.map_err(|e| e.to_string())?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("Failed to create .gitignore: {error}")),
     }
 
     Ok(())
@@ -982,8 +1055,14 @@ pub async fn git_clone(app: tauri::AppHandle, url: String) -> Result<Option<Stri
 }
 
 #[tauri::command]
-pub async fn git_add_remote(dir: String, name: String, url: String) -> Result<(), String> {
-    run_git(&dir, &["remote", "add", &name, &url]).await?;
+pub async fn git_add_remote(
+    app: tauri::AppHandle,
+    dir: String,
+    name: String,
+    url: String,
+) -> Result<(), String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
+    run_git(&dir, &["remote", "add", "--", &name, &url]).await?;
     Ok(())
 }
 
@@ -1158,11 +1237,14 @@ pub async fn gh_auth_login() -> Result<String, String> {
 
 #[tauri::command]
 pub async fn gh_create_repo(
+    app: tauri::AppHandle,
     dir: String,
     name: String,
     private: bool,
     description: Option<String>,
 ) -> Result<GhRepoResult, String> {
+    let (_, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
+    run_git(&dir, &["rev-parse", "--show-toplevel"]).await?;
     let visibility = if private { "--private" } else { "--public" };
     let has_commits = run_git(&dir, &["rev-parse", "--verify", "HEAD"])
         .await
@@ -1171,7 +1253,6 @@ pub async fn gh_create_repo(
     let mut args = vec![
         "repo",
         "create",
-        &name,
         visibility,
         "--source=.",
         "--remote=origin",
@@ -1189,6 +1270,7 @@ pub async fn gh_create_repo(
         }
     }
 
+    args.extend(["--", &name]);
     let output = run_gh_in(&dir, &args).await?;
 
     // gh repo create prints the URL on stdout
@@ -1200,6 +1282,35 @@ pub async fn gh_create_repo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn checkout_git_does_not_discover_a_parent_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = dunce::canonicalize(temp.path()).unwrap();
+        let child = project.join("paper");
+        tokio::fs::create_dir(&child).await.unwrap();
+        run_git(project.to_str().unwrap(), &["init"]).await.unwrap();
+        assert!(
+            run_git(child.to_str().unwrap(), &["rev-parse", "--show-toplevel"])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_add_treats_a_flag_like_name_as_a_positional_value() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = dunce::canonicalize(temp.path()).unwrap();
+        let dir = project.to_str().unwrap();
+        run_git(dir, &["init"]).await.unwrap();
+        run_git(
+            dir,
+            &["remote", "add", "--", "-f", "https://example.invalid/repo"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(run_git(dir, &["remote"]).await.unwrap().trim(), "-f");
+    }
 
     #[tokio::test]
     async fn thread_worktree_merge_aborts_conflicts_and_keeps_the_project_head() {
@@ -1245,7 +1356,7 @@ mod tests {
         let head = run_git(&project_path, &["rev-parse", "HEAD"])
             .await
             .unwrap();
-        let result = git_merge_thread_worktree(
+        let result = merge_thread_worktree(
             project_path.to_string(),
             worktree_path.to_string(),
             "main".to_string(),

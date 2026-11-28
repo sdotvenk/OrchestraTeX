@@ -126,52 +126,6 @@ impl ThreadStore {
         Ok(summaries)
     }
 
-    /// Lists persisted projects as well as current in-memory updates.
-    pub async fn list_all_threads(&self) -> Result<Vec<ThreadSummary>, String> {
-        let cache = self.cache.lock().await;
-        let _guard = self.io_lock.lock().await;
-        let mut summaries: Vec<ThreadSummary> = cache
-            .values()
-            .flat_map(|threads| threads.iter().map(|thread| thread.summary.clone()))
-            .collect();
-        if tokio::fs::try_exists(&self.root_dir)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            let mut entries = tokio::fs::read_dir(&self.root_dir)
-                .await
-                .map_err(|e| e.to_string())?;
-            while let Some(entry) = entries.next_entry().await.map_err(|e| e.to_string())? {
-                let path = entry.path();
-                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                    continue;
-                }
-                let Some(key) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                    continue;
-                };
-                if cache.contains_key(key) {
-                    continue;
-                }
-                let raw = tokio::fs::read(&path)
-                    .await
-                    .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-                if raw.iter().all(u8::is_ascii_whitespace) {
-                    continue;
-                }
-                let mut threads: Vec<AgentThread> = serde_json::from_slice(&raw)
-                    .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))?;
-                reset_abandoned_turns(&mut threads);
-                summaries.extend(threads.into_iter().map(|thread| thread.summary));
-            }
-        }
-        summaries.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-        });
-        Ok(summaries)
-    }
-
     pub async fn get_thread(
         &self,
         project_path: &str,
@@ -397,6 +351,7 @@ impl ThreadStore {
     ) -> Result<AgentThread, String> {
         let now = now_millis();
         let thread = AgentThread {
+            full_access_approved: runtime_mode == RuntimeMode::FullAccess,
             summary: ThreadSummary {
                 id: uuid::Uuid::new_v4().to_string(),
                 mode: parent.map_or_else(|| "ide".into(), |parent| parent.mode.clone()),
@@ -577,6 +532,10 @@ impl ThreadStore {
 
 fn reset_abandoned_turns(threads: &mut [AgentThread]) {
     for thread in threads {
+        if thread.summary.runtime_mode == RuntimeMode::FullAccess && !thread.full_access_approved {
+            thread.summary.runtime_mode = RuntimeMode::ApprovalRequired;
+            thread.summary.provider_session_id = None;
+        }
         if matches!(thread.summary.status.as_str(), "running" | "waiting_input") {
             thread.summary.status = "error".into();
             thread.pending_interaction = None;
@@ -610,6 +569,32 @@ pub fn project_storage_key(project_path: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn loading_a_legacy_full_access_thread_requires_reapproval() {
+        let dir = TempDir::new().unwrap();
+        let store = ThreadStore::new(dir.path().to_path_buf());
+        let project = "/paper";
+        let thread = store
+            .create_thread(
+                project.into(),
+                AgentProviderId::Claude,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::FullAccess,
+                None,
+            )
+            .await
+            .unwrap();
+        let mut legacy = serde_json::to_value(thread).unwrap();
+        legacy.as_object_mut().unwrap().remove("fullAccessApproved");
+        let mut legacy: AgentThread = serde_json::from_value(legacy).unwrap();
+        legacy.summary.provider_session_id = Some("old-session".into());
+        reset_abandoned_turns(std::slice::from_mut(&mut legacy));
+        assert_eq!(legacy.summary.runtime_mode, RuntimeMode::ApprovalRequired);
+        assert_eq!(legacy.summary.provider_session_id, None);
+    }
 
     #[tokio::test]
     async fn an_abandoned_turn_does_not_keep_its_checkout_busy_after_restart() {

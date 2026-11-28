@@ -44,11 +44,6 @@ export interface UsageLogQueryResult {
 
 export type UsageDatePreset = "today" | "7d" | "30d";
 
-export interface UsageProjectOption {
-  path: string;
-  name: string;
-}
-
 export interface VoiceTokenStyle {
   ink: string;
   tint: string;

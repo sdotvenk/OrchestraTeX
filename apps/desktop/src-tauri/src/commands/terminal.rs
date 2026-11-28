@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "windows")]
 fn build_env_path(original: String) -> String {
@@ -50,6 +50,7 @@ fn build_env_path(original: String) -> String {
 }
 
 pub struct PtyInstance {
+    project: String,
     pub master: Box<dyn MasterPty + Send>,
     pub writer: Box<dyn Write + Send>,
     pub child: Box<dyn portable_pty::Child + Send + Sync>,
@@ -220,6 +221,7 @@ pub async fn spawn_pty(
     rows: u16,
     shell: Option<String>,
 ) -> Result<String, String> {
+    let cwd = super::fs::require_open_project(&app.state(), &cwd)?;
     let pty_system = native_pty_system();
 
     let pair = pty_system
@@ -273,6 +275,7 @@ pub async fn spawn_pty(
     });
 
     let instance = PtyInstance {
+        project: cwd,
         master: pair.master,
         writer,
         child,
@@ -288,10 +291,16 @@ pub async fn spawn_pty(
 }
 
 #[tauri::command]
-pub async fn write_pty(state: State<'_, PtyState>, id: String, data: String) -> Result<(), String> {
+pub async fn write_pty(
+    app: AppHandle,
+    state: State<'_, PtyState>,
+    id: String,
+    data: String,
+) -> Result<(), String> {
     let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
 
     if let Some(instance) = instances.get_mut(&id) {
+        super::fs::require_open_project(&app.state(), &instance.project)?;
         instance
             .writer
             .write_all(data.as_bytes())
@@ -305,6 +314,7 @@ pub async fn write_pty(state: State<'_, PtyState>, id: String, data: String) -> 
 
 #[tauri::command]
 pub async fn resize_pty(
+    app: AppHandle,
     state: State<'_, PtyState>,
     id: String,
     cols: u16,
@@ -313,6 +323,7 @@ pub async fn resize_pty(
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
 
     if let Some(instance) = instances.get(&id) {
+        super::fs::require_open_project(&app.state(), &instance.project)?;
         instance
             .master
             .resize(PtySize {

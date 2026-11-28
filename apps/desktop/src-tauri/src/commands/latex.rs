@@ -1237,9 +1237,19 @@ impl LaTeXCompilationState {
 
 #[tauri::command]
 pub async fn latex_clean_aux_files(
+    project: tauri::State<'_, std::sync::Mutex<super::fs::ProjectState>>,
     directory: String,
     main_file: Option<String>,
 ) -> Result<Vec<String>, String> {
+    clean_aux_files(&project, &directory, main_file).await
+}
+
+async fn clean_aux_files(
+    project: &std::sync::Mutex<super::fs::ProjectState>,
+    directory: &str,
+    main_file: Option<String>,
+) -> Result<Vec<String>, String> {
+    let directory = super::fs::require_open_project(project, directory)?;
     let aux_extensions = [
         ".aux",
         ".log",
@@ -1271,6 +1281,7 @@ pub async fn latex_clean_aux_files(
                 }
                 _ => Path::new(&directory).to_path_buf(),
             };
+            let work_dir = super::fs::canonical_project_path(&work_dir, &directory)?;
             let file_name = main_rel_path
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
@@ -1413,13 +1424,7 @@ pub fn parse_synctex_view_output(stdout: &str) -> Result<SynctexViewResult, Stri
 fn snapshot_project_path(
     project_state: &State<'_, std::sync::Mutex<crate::commands::fs::ProjectState>>,
 ) -> Result<String, String> {
-    let guard = project_state
-        .lock()
-        .map_err(|_| "Failed to lock project state".to_string())?;
-    guard
-        .project_path
-        .clone()
-        .ok_or_else(|| "No project open".to_string())
+    super::fs::open_project_path(project_state)
 }
 
 async fn sync_build_source(
@@ -1663,7 +1668,7 @@ pub async fn latex_get_distributions() -> Result<Vec<LaTeXDistribution>, String>
             name: "TinyTeX".to_string(),
             id: "tinytex".to_string(),
             description: "Recommended. Lightweight (~150MB), cross-platform, with on-demand package installation.".to_string(),
-            install_command: Some("tinytex-install".to_string()),
+            install_command: None,
             download_url: Some("https://yihui.org/tinytex/".to_string()),
         });
         distributions.push(LaTeXDistribution {
@@ -1671,7 +1676,7 @@ pub async fn latex_get_distributions() -> Result<Vec<LaTeXDistribution>, String>
             id: "tectonic".to_string(),
             description: "Modern standalone Rust TeX engine with automatic package fetching."
                 .to_string(),
-            install_command: Some("tectonic-install".to_string()),
+            install_command: Some("winget install tectonic-typesetting.tectonic".to_string()),
             download_url: Some("https://tectonic-typesetting.github.io/".to_string()),
         });
         distributions.push(LaTeXDistribution {
@@ -1697,7 +1702,7 @@ pub async fn latex_get_distributions() -> Result<Vec<LaTeXDistribution>, String>
             name: "TinyTeX".to_string(),
             id: "tinytex".to_string(),
             description: "Recommended. Lightweight (~150MB), cross-platform, with on-demand package installation.".to_string(),
-            install_command: Some("tinytex-install".to_string()),
+            install_command: None,
             download_url: Some("https://yihui.org/tinytex/".to_string()),
         });
         distributions.push(LaTeXDistribution {
@@ -1733,7 +1738,7 @@ pub async fn latex_get_distributions() -> Result<Vec<LaTeXDistribution>, String>
             name: "TinyTeX".to_string(),
             id: "tinytex".to_string(),
             description: "Recommended. Lightweight (~150MB), cross-platform, with on-demand package installation.".to_string(),
-            install_command: Some("tinytex-install".to_string()),
+            install_command: None,
             download_url: Some("https://yihui.org/tinytex/".to_string()),
         });
         distributions.push(LaTeXDistribution {
@@ -1741,7 +1746,7 @@ pub async fn latex_get_distributions() -> Result<Vec<LaTeXDistribution>, String>
             id: "tectonic".to_string(),
             description: "Modern standalone Rust TeX engine with automatic package fetching."
                 .to_string(),
-            install_command: Some("tectonic-install".to_string()),
+            install_command: None,
             download_url: Some("https://tectonic-typesetting.github.io/".to_string()),
         });
         distributions.push(LaTeXDistribution {
@@ -1792,11 +1797,20 @@ fn get_linux_install_command(package: &str) -> String {
 }
 
 /// Install LaTeX distribution
+fn requires_manual_install(distribution: &str, linux: bool) -> bool {
+    distribution == "tinytex" || (linux && distribution == "tectonic")
+}
+
 #[tauri::command]
 pub async fn latex_install(
     app: AppHandle,
     distribution_id: String,
 ) -> Result<InstallResult, String> {
+    if requires_manual_install(&distribution_id, cfg!(target_os = "linux")) {
+        return Err(format!(
+            "No verified automatic installer is available for {distribution_id} on this platform. Open the distribution's official instructions to install it manually."
+        ));
+    }
     let _ = app.emit_to(
         "main",
         "latex-install-progress",
@@ -1829,7 +1843,6 @@ pub async fn latex_install(
 #[cfg(target_os = "windows")]
 async fn install_windows(app: &AppHandle, distribution_id: &str) -> Result<InstallResult, String> {
     match distribution_id {
-        "tinytex" => install_tinytex_windows(app).await,
         "miktex" => {
             install_winget_windows(
                 app,
@@ -1840,17 +1853,13 @@ async fn install_windows(app: &AppHandle, distribution_id: &str) -> Result<Insta
             .await
         }
         "tectonic" => {
-            let _ = install_winget_windows(
+            install_winget_windows(
                 app,
                 "tectonic-typesetting.tectonic",
                 "Tectonic",
                 "https://tectonic-typesetting.github.io/",
             )
-            .await;
-            if find_compiler("tectonic").await.available {
-                return Ok(tectonic_install_success());
-            }
-            install_tectonic_release(app).await
+            .await
         }
         _ => Ok(InstallResult {
             success: false,
@@ -1859,122 +1868,6 @@ async fn install_windows(app: &AppHandle, distribution_id: &str) -> Result<Insta
                     .to_string(),
             needs_restart: false,
         }),
-    }
-}
-
-#[cfg(target_os = "windows")]
-async fn install_tinytex_windows(app: &AppHandle) -> Result<InstallResult, String> {
-    let _ = app.emit_to(
-        "main",
-        "latex-install-progress",
-        InstallProgress {
-            stage: "downloading".to_string(),
-            message: "Downloading TinyTeX installer...".to_string(),
-            progress: Some(0.1),
-        },
-    );
-
-    let temp_dir = std::env::temp_dir();
-    let script_path = temp_dir.join("install-tinytex.bat");
-
-    let mut child = command("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            &format!(
-                "Invoke-WebRequest -Uri 'https://yihui.org/tinytex/install-bin-windows.bat' -OutFile '{}'",
-                script_path.display()
-            ),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to download installer: {}", e))?;
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("Download failed: {}", e))?;
-
-    if !status.success() {
-        return Ok(InstallResult {
-            success: false,
-            message: "Failed to download TinyTeX installer. Please check your internet connection or download manually from https://yihui.org/tinytex/".to_string(),
-            needs_restart: false,
-        });
-    }
-
-    let _ = app.emit_to(
-        "main",
-        "latex-install-progress",
-        InstallProgress {
-            stage: "installing".to_string(),
-            message: "Installing TinyTeX... This may take a few minutes.".to_string(),
-            progress: Some(0.3),
-        },
-    );
-
-    let mut child = command("cmd")
-        .args(["/c", &script_path.to_string_lossy()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to run installer: {}", e))?;
-
-    if let Some(stdout) = child.stdout.take() {
-        let app_clone = app.clone();
-        tokio::spawn(async move {
-            let reader = BufReader::new(stdout);
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let _ = app_clone.emit_to(
-                    "main",
-                    "latex-install-progress",
-                    InstallProgress {
-                        stage: "installing".to_string(),
-                        message: line,
-                        progress: None,
-                    },
-                );
-            }
-        });
-    }
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("Installation failed: {}", e))?;
-
-    let _ = tokio::fs::remove_file(&script_path).await;
-
-    if status.success() {
-        let detected = is_compiler_detectable_after_install().await;
-        let _ = app.emit_to(
-            "main",
-            "latex-install-progress",
-            InstallProgress {
-                stage: "complete".to_string(),
-                message: "TinyTeX installed successfully!".to_string(),
-                progress: Some(1.0),
-            },
-        );
-
-        Ok(InstallResult {
-            success: true,
-            message: if detected {
-                "TinyTeX installed successfully and compiler detection is ready.".to_string()
-            } else {
-                "TinyTeX installed successfully. Please restart the application to detect the new installation."
-                    .to_string()
-            },
-            needs_restart: !detected,
-        })
-    } else {
-        Ok(InstallResult {
-            success: false,
-            message: "Installation failed. Please try downloading TinyTeX manually from https://yihui.org/tinytex/".to_string(),
-            needs_restart: false,
-        })
     }
 }
 
@@ -2113,7 +2006,6 @@ async fn install_winget_windows(
 #[cfg(target_os = "macos")]
 async fn install_macos(app: &AppHandle, distribution_id: &str) -> Result<InstallResult, String> {
     match distribution_id {
-        "tinytex" => install_tinytex_unix(app).await,
         "tectonic" => install_brew(app, "tectonic", false).await,
         "mactex" | "basictex" => install_brew(app, distribution_id, true).await,
         _ => Ok(InstallResult {
@@ -2121,103 +2013,6 @@ async fn install_macos(app: &AppHandle, distribution_id: &str) -> Result<Install
             message: "Unknown distribution".to_string(),
             needs_restart: false,
         }),
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-async fn install_tinytex_unix(app: &AppHandle) -> Result<InstallResult, String> {
-    let _ = app.emit_to(
-        "main",
-        "latex-install-progress",
-        InstallProgress {
-            stage: "downloading".to_string(),
-            message: "Downloading and installing TinyTeX...".to_string(),
-            progress: Some(0.1),
-        },
-    );
-
-    let mut child = command("sh")
-        .args([
-            "-c",
-            "curl -sL 'https://yihui.org/tinytex/install-bin-unix.sh' | sh",
-        ])
-        .env("PATH", build_tex_env_path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to start installer: {}", e))?;
-
-    if let Some(stdout) = child.stdout.take() {
-        let app_clone = app.clone();
-        tokio::spawn(async move {
-            let reader = BufReader::new(stdout);
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let _ = app_clone.emit_to(
-                    "main",
-                    "latex-install-progress",
-                    InstallProgress {
-                        stage: "installing".to_string(),
-                        message: line,
-                        progress: None,
-                    },
-                );
-            }
-        });
-    }
-
-    if let Some(stderr) = child.stderr.take() {
-        let app_clone = app.clone();
-        tokio::spawn(async move {
-            let reader = BufReader::new(stderr);
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let _ = app_clone.emit_to(
-                    "main",
-                    "latex-install-progress",
-                    InstallProgress {
-                        stage: "installing".to_string(),
-                        message: line,
-                        progress: None,
-                    },
-                );
-            }
-        });
-    }
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("Installation failed: {}", e))?;
-
-    if status.success() {
-        let detected = is_compiler_detectable_after_install().await;
-        let _ = app.emit_to(
-            "main",
-            "latex-install-progress",
-            InstallProgress {
-                stage: "complete".to_string(),
-                message: "TinyTeX installed successfully!".to_string(),
-                progress: Some(1.0),
-            },
-        );
-
-        Ok(InstallResult {
-            success: true,
-            message: if detected {
-                "TinyTeX installed successfully and compiler detection is ready.".to_string()
-            } else {
-                "TinyTeX installed successfully. Please restart the application to detect the new installation."
-                    .to_string()
-            },
-            needs_restart: !detected,
-        })
-    } else {
-        Ok(InstallResult {
-            success: false,
-            message: "Installation failed. Please try downloading TinyTeX manually from https://yihui.org/tinytex/".to_string(),
-            needs_restart: false,
-        })
     }
 }
 
@@ -2354,7 +2149,7 @@ async fn install_brew(
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn tectonic_install_success() -> InstallResult {
     InstallResult {
         success: true,
@@ -2363,119 +2158,8 @@ fn tectonic_install_success() -> InstallResult {
     }
 }
 
-// The official installers unpack a portable executable into their working directory.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-async fn install_tectonic_release(app: &AppHandle) -> Result<InstallResult, String> {
-    use tokio::fs;
-
-    #[cfg(target_os = "linux")]
-    let (home, bin_dir, binary, url, script, program, args) = (
-        "HOME",
-        ".local/bin",
-        "tectonic",
-        "https://drop-sh.fullyjustified.net",
-        "install.sh",
-        "/bin/sh",
-        &["install.sh"][..],
-    );
-    #[cfg(target_os = "windows")]
-    let (home, bin_dir, binary, url, script, program, args) = (
-        "LOCALAPPDATA",
-        "Programs/tectonic",
-        "tectonic.exe",
-        "https://drop-ps1.fullyjustified.net",
-        "install.ps1",
-        "powershell.exe",
-        &[
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            "install.ps1",
-        ][..],
-    );
-
-    if find_compiler("tectonic").await.available {
-        return Ok(tectonic_install_success());
-    }
-
-    let destination =
-        PathBuf::from(std::env::var_os(home).ok_or("User directory was not found")?).join(bin_dir);
-    fs::create_dir_all(&destination)
-        .await
-        .map_err(|e| e.to_string())?;
-    let scratch = destination.join(format!(".tectonic-install-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&scratch).await.map_err(|e| e.to_string())?;
-
-    let _ = app.emit_to(
-        "main",
-        "latex-install-progress",
-        InstallProgress {
-            stage: "installing".to_string(),
-            message: "Downloading and installing Tectonic…".to_string(),
-            progress: None,
-        },
-    );
-
-    let result = async {
-        let installer = reqwest::get(url)
-            .await
-            .map_err(|e| format!("Could not download the Tectonic installer: {e}"))?
-            .error_for_status()
-            .map_err(|e| e.to_string())?
-            .bytes()
-            .await
-            .map_err(|e| e.to_string())?;
-        fs::write(scratch.join(script), installer)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let env_path = build_tex_env_path();
-        let output = command(program)
-            .args(args)
-            .current_dir(&scratch)
-            .env("PATH", &env_path)
-            .output()
-            .await
-            .map_err(|e| format!("Could not run the Tectonic installer: {e}"))?;
-        let executable = scratch.join(binary);
-        if !output.status.success()
-            || probe_compiler_version(&executable, &env_path)
-                .await
-                .is_none()
-        {
-            let details = decode_process_bytes(&output.stderr);
-            return Err(format!(
-                "The Tectonic installer could not install a working executable. {details}"
-            ));
-        }
-
-        fs::rename(executable, destination.join(binary))
-            .await
-            .map_err(|e| {
-                format!(
-                    "Could not install Tectonic in {}: {e}",
-                    destination.display()
-                )
-            })?;
-        Ok(tectonic_install_success())
-    }
-    .await;
-
-    let _ = fs::remove_dir_all(scratch).await;
-    result
-}
-
 #[cfg(target_os = "linux")]
 async fn install_linux(app: &AppHandle, distribution_id: &str) -> Result<InstallResult, String> {
-    if distribution_id == "tectonic" {
-        return install_tectonic_release(app).await;
-    }
-    if distribution_id == "tinytex" {
-        return install_tinytex_unix(app).await;
-    }
-
     let install_cmd = get_linux_install_command(distribution_id);
 
     if install_cmd.starts_with('#') {
@@ -2540,19 +2224,22 @@ pub struct MainFileDetectionResult {
 /// Detect the main LaTeX file in a directory
 #[tauri::command]
 pub async fn latex_detect_main_file(
+    project: tauri::State<'_, std::sync::Mutex<super::fs::ProjectState>>,
     directory: String,
     configured_main_file: Option<String>,
 ) -> Result<MainFileDetectionResult, String> {
     use walkdir::WalkDir;
 
+    let directory = super::fs::require_open_project(&project, &directory)?;
     let dir_path = Path::new(&directory);
     if !dir_path.exists() {
         return Err("Directory does not exist".to_string());
     }
 
     if let Some(ref main_file) = configured_main_file {
-        let main_path = dir_path.join(main_file);
-        if main_path.exists() {
+        validate_relative_main_file(main_file)?;
+        let main_path = super::fs::canonical_project_path(&dir_path.join(main_file), &directory)?;
+        if main_path.is_file() {
             return Ok(MainFileDetectionResult {
                 main_file: Some(main_file.clone()),
                 tex_files: vec![main_file.clone()],
@@ -2570,7 +2257,7 @@ pub async fn latex_detect_main_file(
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
-        if path.is_file() {
+        if entry.file_type().is_file() {
             if let Some(ext) = path.extension() {
                 if ext == "tex" {
                     if let Some(name) = path.file_name() {
@@ -2701,6 +2388,14 @@ pub async fn latex_detect_main_file(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unverified_installers_require_manual_installation() {
+        assert!(super::requires_manual_install("tinytex", true));
+        assert!(super::requires_manual_install("tinytex", false));
+        assert!(super::requires_manual_install("tectonic", true));
+        assert!(!super::requires_manual_install("tectonic", false));
+    }
+
     use super::*;
 
     #[cfg(unix)]
@@ -2989,8 +2684,19 @@ SyncTeX result end
             .await
             .unwrap();
 
-        let removed = latex_clean_aux_files(
-            root.to_string_lossy().to_string(),
+        let selected = dunce::canonicalize(root).unwrap();
+        let mut project = super::super::fs::ProjectState::default();
+        project.project_path = Some(selected.to_str().unwrap().into());
+        let project = std::sync::Mutex::new(project);
+        let outside = tempfile::tempdir().unwrap();
+        assert!(
+            clean_aux_files(&project, outside.path().to_str().unwrap(), None)
+                .await
+                .is_err()
+        );
+        let removed = clean_aux_files(
+            &project,
+            selected.to_str().unwrap(),
             Some("paper.tex".to_string()),
         )
         .await
@@ -3003,7 +2709,7 @@ SyncTeX result end
         assert!(root.join("other.aux").exists());
 
         // Fallback when main_file is None cleans directory aux files
-        let removed_all = latex_clean_aux_files(root.to_string_lossy().to_string(), None)
+        let removed_all = clean_aux_files(&project, selected.to_str().unwrap(), None)
             .await
             .unwrap();
         assert_eq!(removed_all, vec!["other.aux".to_string()]);

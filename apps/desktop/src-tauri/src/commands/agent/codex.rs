@@ -28,9 +28,7 @@ enum PendingCodexKind {
 struct PendingCodexServerRequest {
     rpc_id: Value,
     kind: PendingCodexKind,
-    #[allow(dead_code)]
     local_thread_id: String,
-    #[allow(dead_code)]
     project_path: String,
 }
 
@@ -597,15 +595,18 @@ impl CodexClient {
 
     pub async fn respond_interaction(
         &self,
+        project_path: &str,
+        thread_id: &str,
         interaction_id: &str,
         response: &InteractionResponse,
     ) -> Result<(), String> {
-        let pending = self
-            .pending_server_requests
-            .lock()
-            .await
-            .remove(interaction_id)
-            .ok_or_else(|| format!("Pending Codex interaction '{}' not found", interaction_id))?;
+        let mut requests = self.pending_server_requests.lock().await;
+        let pending = requests
+            .get(interaction_id)
+            .filter(|pending| {
+                pending.local_thread_id == thread_id && pending.project_path == project_path
+            })
+            .ok_or("No matching pending Codex interaction")?;
 
         let result_payload = match (&pending.kind, response) {
             (
@@ -636,7 +637,9 @@ impl CodexClient {
             _ => return Err("Mismatched Codex interaction response".to_string()),
         };
 
-        self.send_rpc_result(pending.rpc_id, result_payload)
+        self.send_rpc_result(pending.rpc_id.clone(), result_payload)?;
+        requests.remove(interaction_id);
+        Ok(())
     }
 
     pub async fn kill(&self) {
