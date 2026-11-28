@@ -46,7 +46,8 @@ export function filterFigureFiles(
     const outputDir = /(?:^|\/)(?:build|out|_build)\//i.test(normalized);
     const isMain = Boolean(
       mainBase &&
-        (normalized === `${mainBase}.pdf` ||
+        (normalized === `${mainBase.split("/").pop()}.pdf` ||
+          normalized === `${mainBase}.pdf` ||
           normalized.endsWith(`/${mainBase.split("/").pop()}.pdf`)),
     );
     return !outputDir && !isMain;

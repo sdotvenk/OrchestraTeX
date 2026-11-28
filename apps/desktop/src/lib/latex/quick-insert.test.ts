@@ -83,3 +83,13 @@ it("finds the real document marker and filters compiled PDFs", () => {
     ),
   ).toEqual(["fig.pdf", "plot.pdf", "photo.png"]);
 });
+
+it("filters build outputs while retaining standalone PDFs with source files", () => {
+  expect(
+    filterFigureFiles(
+      ["main.pdf", "nested/main.pdf", "build/a.pdf", "x/out/b.pdf", "_build/c.pdf", "fig/plot.pdf"],
+      ["fig/plot.tex"],
+      "paper/main.tex",
+    ),
+  ).toEqual(["fig/plot.pdf"]);
+});

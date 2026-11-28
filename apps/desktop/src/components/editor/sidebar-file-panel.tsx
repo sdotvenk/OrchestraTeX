@@ -1,4 +1,6 @@
-"use client";
+import { shouldFocusSearch } from "../../lib/editor/search-focus";
+
+("use client");
 
 import type { FileNode } from "@orchestratex/shared";
 import {
@@ -165,7 +167,7 @@ export function FileSidebarPanel({
   }, [pattern, files, projectPath, readFile, searchQuery, regex, matchCase, wholeWord]);
 
   useEffect(() => {
-    if (searchFocusRequest > lastHandledFocusRequest.current) {
+    if (shouldFocusSearch(lastHandledFocusRequest.current, searchFocusRequest)) {
       lastHandledFocusRequest.current = searchFocusRequest;
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
