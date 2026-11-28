@@ -23,18 +23,19 @@ export function ChatTurnDiff({
   const [diff, setDiff] = useState<CheckpointDiffResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [reverted, setReverted] = useState<string | null>(null);
+  const threadId = thread.summary.id;
+  const messages = thread.messages;
   const turns = useMemo(
-    () => threadTurnCheckpoints(checkpoints, thread.summary.id, thread.messages),
-    [checkpoints, thread],
+    () => threadTurnCheckpoints(checkpoints, threadId, messages),
+    [checkpoints, threadId, messages],
   );
   const turn = turns.find((item) => item.message.id === selected) ?? turns.at(-1);
+  const beforeId = turn?.before.id;
+  const afterId = turn?.after.id;
   useEffect(() => {
     if (thread.summary.status === "running" || thread.summary.status === "waiting_input") return;
     let cancelled = false;
-    setCheckpoints([]);
-    setSelected(null);
-    setDiff(null);
-    setError(null);
     void invoke<CheckpointInfo[]>("checkpoint_list", { dir })
       .then((result) => {
         if (!cancelled) setCheckpoints(result);
@@ -49,11 +50,12 @@ export function ChatTurnDiff({
   useEffect(() => {
     let cancelled = false;
     setDiff(null);
-    if (turn)
+    setError(null);
+    if (beforeId && afterId)
       void invoke<CheckpointDiffResult>("checkpoint_diff", {
         dir,
-        fromId: turn.before.id,
-        toId: turn.after.id,
+        fromId: beforeId,
+        toId: afterId,
       })
         .then((result) => {
           if (!cancelled) setDiff(result);
@@ -64,7 +66,7 @@ export function ChatTurnDiff({
     return () => {
       cancelled = true;
     };
-  }, [dir, turn]);
+  }, [dir, beforeId, afterId]);
   const files = useMemo(() => parseUnifiedDiff(diff?.diffText ?? ""), [diff]);
   const revert = async () => {
     setConfirm(false);
@@ -86,6 +88,7 @@ export function ChatTurnDiff({
         id: turn.before.id,
         expectedWorkingTree: current.workingTree,
       });
+      setReverted(turn.message.id);
       onFilesChanged();
       setError("Turn reverted. A safety checkpoint was saved in History.");
     } catch (err) {
@@ -124,7 +127,7 @@ export function ChatTurnDiff({
             <button
               type="button"
               className="btn btn-sm btn-secondary"
-              disabled={!diff?.files.length}
+              disabled={!diff?.files.length || reverted === turn?.message.id}
               onClick={() => setConfirm(true)}
             >
               Revert turn
