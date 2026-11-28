@@ -4415,6 +4415,10 @@ export default function EditorPage() {
                             selectedFile={selectedFile}
                             highlightedFile={highlightedFile}
                             onFileSelect={handleFileSelect}
+                            readFile={daemon.readFile}
+                            onSearchResult={(path, line) => {
+                              void handleFileSelect(path).then(() => setPendingGoToLine(line));
+                            }}
                             onCreateFile={() => setCreateDialog({ type: "file" })}
                             onCreateDirectory={() => setCreateDialog({ type: "directory" })}
                             onRefreshFiles={daemon.refreshFiles}

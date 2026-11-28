@@ -10,9 +10,10 @@ import {
   XIcon,
 } from "@phosphor-icons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { type ComponentProps, useEffect, useRef, useState } from "react";
+import { type ComponentProps, useEffect, useMemo, useRef, useState } from "react";
 import { EditorErrorBoundary } from "@/components/editor/editor-error-boundary";
 import { type FileOperations, FileTree, type FileVoiceDot } from "@/components/editor/file-tree";
+import { createSearchPattern, findLineMatches } from "@/lib/editor/project-search";
 
 type FileSidebarPanelProps = Pick<
   ComponentProps<typeof FileTree>,
@@ -30,6 +31,8 @@ type FileSidebarPanelProps = Pick<
   selectedFile?: string;
   highlightedFile: string | null;
   onFileSelect: (path: string) => void;
+  readFile: (path: string) => Promise<string | null>;
+  onSearchResult: (path: string, line: number) => void;
   onCreateFile: () => void;
   onCreateDirectory: () => void;
   onRefreshFiles: () => void | Promise<void>;
@@ -43,6 +46,8 @@ export function FileSidebarPanel({
   selectedFile,
   highlightedFile,
   onFileSelect,
+  readFile,
+  onSearchResult,
   onCreateFile,
   onCreateDirectory,
   onRefreshFiles,
@@ -52,6 +57,82 @@ export function FileSidebarPanel({
 }: FileSidebarPanelProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [regex, setRegex] = useState(false);
+  const [matchCase, setMatchCase] = useState(false);
+  const [wholeWord, setWholeWord] = useState(false);
+  const [results, setResults] = useState<
+    { path: string; line: number; text: string; matches: { start: number; end: number }[] }[]
+  >([]);
+  const [searching, setSearching] = useState(false);
+  const { pattern, error } = useMemo(() => {
+    try {
+      return {
+        pattern: createSearchPattern(searchQuery, { regex, matchCase, wholeWord }),
+        error: "",
+      };
+    } catch (error) {
+      return {
+        pattern: null,
+        error: error instanceof Error ? error.message : "Invalid regular expression",
+      };
+    }
+  }, [searchQuery, regex, matchCase, wholeWord]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!pattern || !projectPath) {
+      setResults([]);
+      setSearching(false);
+      return;
+    }
+    setResults([]);
+    setSearching(true);
+    const timer = setTimeout(() => {
+      const paths: string[] = [];
+      const visit = (nodes: FileNode[]) => {
+        for (const node of nodes) {
+          if (node.type === "directory") visit(node.children ?? []);
+          else if (
+            !/\.(pdf|png|jpe?g|gif|webp|ico|svgz|zip|gz|tar|woff2?|ttf|otf|mp[34]|mov|exe|dll|so|dylib)$/i.test(
+              node.name,
+            )
+          )
+            paths.push(node.path);
+        }
+      };
+      visit(files);
+      void (async () => {
+        const found: typeof results = [];
+        // Bounded batches avoid opening an entire large project at once.
+        for (let i = 0; i < paths.length && !cancelled; i += 16) {
+          const batch = await Promise.all(
+            paths.slice(i, i + 16).map(async (path) => {
+              try {
+                return { path, text: await readFile(path) };
+              } catch {
+                return { path, text: null };
+              }
+            }),
+          );
+          for (const file of batch) {
+            file.text?.split(/\r?\n/).forEach((text, index) => {
+              const matches = findLineMatches(text, pattern);
+              if (matches.length && found.length < 1000)
+                found.push({ path: file.path, line: index + 1, text, matches });
+            });
+          }
+        }
+        if (!cancelled) {
+          setResults(found);
+          setSearching(false);
+        }
+      })();
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [pattern, files, projectPath, readFile]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -145,22 +226,90 @@ export function FileSidebarPanel({
         )}
       </div>
 
-      <EditorErrorBoundary>
-        <FileTree
-          key={projectPath}
-          {...fileActions}
-          files={files}
-          selectedFile={selectedFile}
-          highlightedFile={highlightedFile}
-          onFileSelect={onFileSelect}
-          className="flex-1 min-h-0 overflow-hidden"
-          fileOperations={fileOperations}
-          projectPath={projectPath}
-          onRefresh={onRefreshFiles}
-          fileVoiceDots={fileVoiceDots}
-          searchQuery={searchQuery}
-        />
-      </EditorErrorBoundary>
+      <div className="flex items-center gap-1 px-1 pb-1">
+        {(
+          [
+            ["Aa", "Match case", matchCase, setMatchCase],
+            ["ab", "Whole word", wholeWord, setWholeWord],
+            [".*", "Regular expression", regex, setRegex],
+          ] as const
+        ).map(([label, title, active, toggle]) => (
+          <button
+            key={title}
+            type="button"
+            title={title}
+            aria-label={title}
+            aria-pressed={active}
+            onClick={() => toggle(!active)}
+            className={`rounded px-1.5 py-0.5 text-xs ${active ? "bg-accent-soft text-foreground" : "text-muted hover:bg-subtle"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {error && (
+        <p role="alert" className="px-2 pb-1 text-xs text-muted">
+          {error}
+        </p>
+      )}
+      {searchQuery ? (
+        <div className="flex-1 min-h-0 overflow-auto text-xs" aria-live="polite">
+          {searching ? (
+            <p className="px-2 text-muted">Searching…</p>
+          ) : results.length === 0 && !error ? (
+            <p className="px-2 text-muted">No matches</p>
+          ) : null}
+          {results.map((result) => (
+            <button
+              key={`${result.path}:${result.line}`}
+              type="button"
+              onClick={() => onSearchResult(result.path, result.line)}
+              className="block w-full px-2 py-1 text-left hover:bg-subtle"
+            >
+              <span className="block truncate text-muted">
+                {result.path}:{result.line}
+              </span>
+              <span className="block truncate">
+                {
+                  result.matches.reduce<{ nodes: React.ReactNode[]; end: number }>(
+                    (acc, match) => ({
+                      nodes: [
+                        ...acc.nodes,
+                        result.text.slice(acc.end, match.start),
+                        <mark
+                          key={`${match.start}:${match.end}`}
+                          className="bg-accent-soft text-foreground"
+                        >
+                          {result.text.slice(match.start, match.end)}
+                        </mark>,
+                      ],
+                      end: match.end,
+                    }),
+                    { nodes: [], end: 0 },
+                  ).nodes
+                }
+                {result.text.slice(result.matches.at(-1)?.end ?? 0)}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <EditorErrorBoundary>
+          <FileTree
+            key={projectPath}
+            {...fileActions}
+            files={files}
+            selectedFile={selectedFile}
+            highlightedFile={highlightedFile}
+            onFileSelect={onFileSelect}
+            className="flex-1 min-h-0 overflow-hidden"
+            fileOperations={fileOperations}
+            projectPath={projectPath}
+            onRefresh={onRefreshFiles}
+            fileVoiceDots={fileVoiceDots}
+          />
+        </EditorErrorBoundary>
+      )}
     </>
   );
 }
