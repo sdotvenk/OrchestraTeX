@@ -55,6 +55,7 @@ interface AgentPanelProps {
   onSwitchToPdf?: () => void;
   onDockInWrite?: () => void;
   latestBuildLogExcerpt?: string | null;
+  spellCheck?: boolean;
   onClose?: () => void;
 }
 
@@ -81,6 +82,7 @@ export const AgentPanel = memo(function AgentPanel({
   onSwitchToPdf,
   onDockInWrite,
   latestBuildLogExcerpt = null,
+  spellCheck = true,
   onClose,
 }: AgentPanelProps) {
   const chatToggleRef = useRef<HTMLButtonElement>(null);
@@ -530,6 +532,7 @@ export const AgentPanel = memo(function AgentPanel({
           <AgentComposer
             compact={mode === "docked"}
             latestBuildLogExcerpt={latestBuildLogExcerpt}
+            spellCheck={spellCheck}
             projectPath={projectPath}
             files={files}
             providers={agent.providers}

@@ -59,6 +59,8 @@ function migrateSettings(parsed: Record<string, unknown>): EditorSettings {
     );
   }
 
+  settings.spellCheck = parsed.spellCheck !== false;
+
   settings.fontFamily = sanitizeString(settings.fontFamily);
   settings.fontSize = clampInteger(settings.fontSize, DEFAULT_EDITOR_SETTINGS.fontSize, 8, 32);
   const rawLineHeight =

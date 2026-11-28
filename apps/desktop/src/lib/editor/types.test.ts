@@ -16,6 +16,10 @@ describe("DEFAULT_EDITOR_SETTINGS", () => {
     expect(DEFAULT_EDITOR_SETTINGS.vimMode).toBe(false);
   });
 
+  it("has spellcheck on by default", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.spellCheck).toBe(true);
+  });
+
   it("has font size 12", () => {
     expect(DEFAULT_EDITOR_SETTINGS.fontSize).toBe(12);
   });

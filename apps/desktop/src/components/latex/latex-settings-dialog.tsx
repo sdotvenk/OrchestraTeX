@@ -711,6 +711,21 @@ export function LaTeXSettingsDialog({
 
               <SectionHeader>Editing</SectionHeader>
 
+              <div className="flex items-center justify-between gap-4 py-2">
+                <div>
+                  <span className={ROW_LABEL}>Spellcheck</span>
+                  <p className={ROW_HINT}>
+                    Underline misspelled LaTeX prose using macOS spellcheck (follows system
+                    language)
+                  </p>
+                </div>
+                <Switch
+                  checked={editorSettings.spellCheck}
+                  onCheckedChange={(v) => onUpdateEditorSettings({ spellCheck: v })}
+                  aria-label="Enable spellcheck"
+                />
+              </div>
+
               <SelectField
                 label="Tab size"
                 value={editorSettings.tabSize}

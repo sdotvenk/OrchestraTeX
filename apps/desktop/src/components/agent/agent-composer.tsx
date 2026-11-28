@@ -75,6 +75,7 @@ interface AgentComposerProps {
   usageTrigger?: React.ReactNode;
   compact?: boolean;
   latestBuildLogExcerpt?: string | null;
+  spellCheck?: boolean;
 }
 
 const RUNTIME_OPTIONS: readonly {
@@ -139,6 +140,7 @@ export function AgentComposer({
   usageTrigger,
   compact = false,
   latestBuildLogExcerpt = null,
+  spellCheck = true,
 }: AgentComposerProps) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
@@ -912,6 +914,7 @@ export function AgentComposer({
         <div className="pb-1.5">
           <textarea
             ref={textareaRef}
+            spellCheck={spellCheck}
             onFocus={onAgentInteraction}
             value={text}
             onChange={(e) => {

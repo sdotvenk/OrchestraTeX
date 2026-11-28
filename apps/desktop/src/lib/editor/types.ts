@@ -24,6 +24,7 @@ export interface EditorSettings {
   wordWrapColumn: number;
 
   // Editing
+  spellCheck: boolean;
   tabSize: number;
   insertSpaces: boolean;
   autoClosingBrackets: "always" | "languageDefined" | "beforeWhitespace" | "never";
@@ -77,6 +78,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   wordWrapColumn: 80,
 
   // Editing
+  spellCheck: true,
   tabSize: 2,
   insertSpaces: true,
   autoClosingBrackets: "languageDefined",

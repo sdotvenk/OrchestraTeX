@@ -4886,6 +4886,7 @@ export default function EditorPage() {
                           onSwitchToPdf={handleSwitchDockedToPdf}
                           onDockInWrite={handleDockAgentInWrite}
                           latestBuildLogExcerpt={latestBuildLogExcerpt}
+                          spellCheck={editorSettings.settings.spellCheck}
                           onClose={isAgentsView ? handleCloseAgentsView : handleCloseRightPanel}
                         />
                       </AgentErrorBoundary>

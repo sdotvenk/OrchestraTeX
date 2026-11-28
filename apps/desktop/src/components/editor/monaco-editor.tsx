@@ -12,6 +12,11 @@ import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import type { BibEntry, LabelEntry } from "@/lib/latex/bib-parser";
 import type { LatexDiagnostic } from "@/lib/latex/types";
 import { registerLaTeXLanguage } from "@/lib/monaco/latex";
+import {
+  attachMonacoSpellcheck,
+  clearModelSpellcheckMarkers,
+  isSpellcheckLanguage,
+} from "@/lib/monaco/latex-spellcheck";
 import { defineEditorThemes } from "@/lib/monaco/themes";
 
 type Props = {
@@ -548,6 +553,26 @@ export const MonacoEditor = memo(function MonacoEditor({
 
     monaco.editor.setModelMarkers(model, "latex", markers);
   }, [diagnostics, editorReady, filePath]);
+
+  const detectedLanguage = detectLanguage(language);
+  const spellCheckEnabled = editorSettings?.spellCheck ?? true;
+
+  useEffect(() => {
+    const monaco = monacoRef.current;
+    const ed = editorRef.current;
+    if (!monaco || !ed || !editorReady) return;
+    void filePath;
+
+    if (readOnly || !spellCheckEnabled || !isSpellcheckLanguage(detectedLanguage)) {
+      clearModelSpellcheckMarkers(monaco, ed.getModel());
+      return;
+    }
+
+    const disposable = attachMonacoSpellcheck(monaco, ed, detectedLanguage);
+    return () => {
+      disposable.dispose();
+    };
+  }, [detectedLanguage, editorReady, filePath, readOnly, spellCheckEnabled]);
 
   useEffect(() => {
     return () => {
