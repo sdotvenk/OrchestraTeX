@@ -8,6 +8,7 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentDraftInjection } from "@/components/agent/agent-composer";
+import { ChatThreadList } from "@/components/agent/chat-thread-list";
 import { ProviderIcon } from "@/components/agent/icons";
 import { OrchestrationSidebar } from "@/components/agent/orchestration-sidebar";
 import {
@@ -533,6 +534,7 @@ export default function EditorPage() {
   >("build");
 
   const [showLivePreview, setShowLivePreview] = useState(false);
+  const [showChatPdf, setShowChatPdf] = useState(true);
   const [visualMode, setVisualMode] = useState(false);
   const [pendingSnippet, setPendingSnippet] = useState<{
     id: number;
@@ -613,13 +615,14 @@ export default function EditorPage() {
   useEffect(() => {
     if (inspectingChatThread || agent.loadingThreads) return;
     const active = agent.activeThread;
-    if (active && (active.summary.mode ?? "ide") === workspaceMode) {
+    if (active && !active.summary.archived && (active.summary.mode ?? "ide") === workspaceMode) {
       selectedModeThreads.current[workspaceMode] = active.summary.id;
       return;
     }
     const target =
-      modeThreads.find((thread) => thread.id === selectedModeThreads.current[workspaceMode]) ??
-      modeThreads.find((thread) => !thread.archived);
+      modeThreads.find(
+        (thread) => !thread.archived && thread.id === selectedModeThreads.current[workspaceMode],
+      ) ?? modeThreads.find((thread) => !thread.archived);
     if (target) void agent.loadThread(target.id);
     else if (active) agent.clearActiveThread();
   }, [
@@ -5173,31 +5176,23 @@ export default function EditorPage() {
                 </AnimatePresence>
               )}
 
+              {isAgentsView && workspaceMode === "chat" && !showChatPdf && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm self-start"
+                  onClick={() => setShowChatPdf(true)}
+                >
+                  Show PDF
+                </button>
+              )}
               {isAgentsView && workspaceMode === "chat" && (
-                <aside className="ox-frame w-[230px] shrink-0 overflow-auto p-3">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-semibold">Chat threads</h2>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => void agent.createThread()}
-                    >
-                      New
-                    </button>
-                  </div>
-                  {modeThreads
-                    .filter((thread) => !thread.archived)
-                    .map((thread) => (
-                      <button
-                        type="button"
-                        key={thread.id}
-                        onClick={() => void agent.loadThread(thread.id)}
-                        className={`block w-full truncate rounded-lg px-2 py-2 text-left text-xs ${thread.id === agent.activeThread?.summary.id ? "bg-accent-soft" : "hover:bg-subtle"}`}
-                      >
-                        {thread.title}
-                      </button>
-                    ))}
-                </aside>
+                <ChatThreadList
+                  threads={modeThreads}
+                  activeId={agent.activeThread?.summary.id}
+                  onNew={() => void agent.createThread()}
+                  onSelect={(id) => void agent.loadThread(id)}
+                  onUpdate={(id, patch) => void agent.updateThread(id, patch)}
+                />
               )}
               {isAgentsView && workspaceMode === "ide" && (
                 <div className="w-[284px] max-xl:w-[248px] shrink-0 overflow-hidden">
@@ -5355,6 +5350,7 @@ export default function EditorPage() {
                     >
                       <AgentErrorBoundary onReset={handleResetAgentBoundary}>
                         <AgentPanel
+                          chatMode={workspaceMode === "chat"}
                           agent={filteredAgent}
                           readOnly={inspectingChatThread}
                           onCloseInspection={() => setInspectingChatThread(false)}
@@ -5395,7 +5391,7 @@ export default function EditorPage() {
                   </div>
 
                   {((isWriteView && showLivePreviewEffective) ||
-                    (isAgentsView && workspaceMode === "chat")) &&
+                    (isAgentsView && workspaceMode === "chat" && showChatPdf)) &&
                     daemon.projectPath && (
                       <>
                         <div className="relative group w-1 flex-shrink-0 -mx-1">
@@ -5447,8 +5443,19 @@ export default function EditorPage() {
                                   ? threePanePdfWidth
                                   : livePreviewWidth,
                           }}
-                          className="flex-shrink-0 min-w-0 max-w-[55%] h-full rounded-[10px] border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)]"
+                          className="relative flex-shrink-0 min-w-0 max-w-[55%] h-full rounded-[10px] border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)]"
                         >
+                          {isAgentsView &&
+                            workspaceMode === "chat" &&
+                            liveEnabled &&
+                            latexCompiler.compileStatus === "compiling" && (
+                              <span
+                                role="status"
+                                className="absolute z-10 rounded bg-panel px-2 py-1 text-xs text-muted"
+                              >
+                                Updating…
+                              </span>
+                            )}
                           <div
                             style={
                               resizing === "preview"
@@ -5511,7 +5518,11 @@ export default function EditorPage() {
                               onJumpToDiagnostic={handleJumpToDiagnostic}
                               onFixDiagnosticsWithAi={handleFixDiagnosticsWithAi}
                               onOpenBuildActivity={openBuildActivity}
-                              onClose={handleCloseLivePreview}
+                              onClose={
+                                isAgentsView && workspaceMode === "chat"
+                                  ? () => setShowChatPdf(false)
+                                  : handleCloseLivePreview
+                              }
                             />
                           </div>
                         </div>

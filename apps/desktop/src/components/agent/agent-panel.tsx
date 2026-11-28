@@ -12,6 +12,7 @@ import {
 } from "@phosphor-icons/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
+import { buildThreadSeed } from "@/lib/agent/thread-seed";
 import type {
   AgentProviderId,
   AgentSettings,
@@ -55,6 +56,7 @@ interface AgentPanelProps {
   onCloseInspection?: () => void;
   mode?: "docked" | "workspace";
   threePane?: boolean;
+  chatMode?: boolean;
   onSwitchToPdf?: () => void;
   onDockInWrite?: () => void;
   latestBuildLogExcerpt?: string | null;
@@ -84,6 +86,7 @@ export const AgentPanel = memo(function AgentPanel({
   onCloseInspection,
   mode = "docked",
   threePane = false,
+  chatMode = false,
   onSwitchToPdf,
   onDockInWrite,
   latestBuildLogExcerpt = null,
@@ -92,6 +95,7 @@ export const AgentPanel = memo(function AgentPanel({
 }: AgentPanelProps) {
   const chatToggleRef = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<"chat" | "threads" | "providers">("chat");
+  const [threadSeed, setThreadSeed] = useState<AgentDraftInjection | null>(null);
 
   const projectFiles = useMemo(() => flattenFileNodes(files, projectPath), [files, projectPath]);
 
@@ -557,9 +561,20 @@ export const AgentPanel = memo(function AgentPanel({
               onFileClick={onFileClick}
               onQuickPrompt={handleQuickPrompt}
               onRespondInteraction={handleRespondInteraction}
+              onStartFromMessage={
+                chatMode && activeThread
+                  ? (id) => {
+                      const seed = buildThreadSeed(activeThread.messages, id);
+                      void agent.createThread().then((thread) => {
+                        if (thread && seed) setThreadSeed({ id: Date.now(), text: seed });
+                      });
+                    }
+                  : undefined
+              }
             />
 
             <AgentComposer
+              key={chatMode ? (activeThread?.summary.id ?? "new") : "ide"}
               compact={mode === "docked"}
               latestBuildLogExcerpt={latestBuildLogExcerpt}
               spellCheck={spellCheck}
@@ -575,8 +590,8 @@ export const AgentPanel = memo(function AgentPanel({
               defaultEffortByProvider={agentSettings.defaultEffortByProvider}
               defaultInteractionMode={agentSettings.defaultInteractionMode}
               defaultRuntimeMode={agentSettings.defaultRuntimeMode}
-              draftInjection={draftInjection}
-              onDraftConsumed={onDraftConsumed}
+              draftInjection={threadSeed ?? draftInjection}
+              onDraftConsumed={threadSeed ? () => setThreadSeed(null) : onDraftConsumed}
               onAgentInteraction={() => void agent.ensureProviders()}
               onSendMessage={handleSend}
               onQueueMessage={agent.queueMessage}

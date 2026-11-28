@@ -26,6 +26,7 @@ interface MessageTimelineProps {
   onFileClick?: (path: string) => void;
   onQuickPrompt: (prompt: string) => void;
   onRespondInteraction: (interactionId: string, response: InteractionResponse) => Promise<void>;
+  onStartFromMessage?: (messageId: string) => void;
 }
 
 /**
@@ -338,6 +339,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onFileClick,
   onQuickPrompt,
   onRespondInteraction,
+  onStartFromMessage,
 }: MessageTimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
@@ -484,21 +486,40 @@ export const MessageTimeline = memo(function MessageTimeline({
                         </div>
                       ))}
                     </div>
+                    {onStartFromMessage && (
+                      <button
+                        type="button"
+                        className="text-xs text-muted hover:text-foreground"
+                        onClick={() => onStartFromMessage(msg.id)}
+                      >
+                        Start a new thread from here
+                      </button>
+                    )}
                   </div>
                 );
               }
 
               const isLastMsg = idx === messages.length - 1;
               return (
-                <AssistantMessageItem
-                  key={msg.id}
-                  message={msg}
-                  isLast={isLastMsg}
-                  isStreaming={isLastMsg && Boolean(isRunning)}
-                  projectPath={projectPath}
-                  projectFiles={projectFiles}
-                  onFileClick={onFileClick}
-                />
+                <div key={msg.id}>
+                  <AssistantMessageItem
+                    message={msg}
+                    isLast={isLastMsg}
+                    isStreaming={isLastMsg && Boolean(isRunning)}
+                    projectPath={projectPath}
+                    projectFiles={projectFiles}
+                    onFileClick={onFileClick}
+                  />
+                  {onStartFromMessage && (
+                    <button
+                      type="button"
+                      className="text-xs text-muted hover:text-foreground"
+                      onClick={() => onStartFromMessage(msg.id)}
+                    >
+                      Start a new thread from here
+                    </button>
+                  )}
+                </div>
               );
             })
           )}

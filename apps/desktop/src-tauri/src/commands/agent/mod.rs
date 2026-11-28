@@ -707,7 +707,7 @@ pub async fn agent_fork_thread(
             } else {
                 source.summary.workspace_branch.clone()
             },
-            parent_thread_id: None,
+            parent_thread_id: Some(thread_id),
             schedule: None,
         },
         messages: source.messages.clone(),
