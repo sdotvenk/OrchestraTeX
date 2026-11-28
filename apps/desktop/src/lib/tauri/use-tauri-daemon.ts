@@ -255,7 +255,7 @@ export function useTauriDaemon(options?: TauriDaemonOptions) {
 
   const openingProjectRef = useRef(false);
   const setProject = useCallback(
-    async (requestedPath?: string) => {
+    async (requestedPath?: string, recentPaths?: string[]) => {
       if (openingProjectRef.current) throw new Error("A project is already opening");
       openingProjectRef.current = true;
       setOperationState((s) => ({
@@ -265,10 +265,11 @@ export function useTauriDaemon(options?: TauriDaemonOptions) {
       }));
 
       try {
-        const project = await invoke<{ path: string; files: unknown[] } | null>(
+        const project = await invoke<{ path: string; files: unknown[]; aliases: string[] } | null>(
           "set_project_path",
           {
             path: requestedPath,
+            recentPaths,
           },
         );
         if (!project) return null;
@@ -285,7 +286,7 @@ export function useTauriDaemon(options?: TauriDaemonOptions) {
         }));
 
         void refreshGitStatusInternal(path);
-        return path;
+        return { path, aliases: project.aliases };
       } catch (error) {
         setError(String(error), "open project");
         throw error;

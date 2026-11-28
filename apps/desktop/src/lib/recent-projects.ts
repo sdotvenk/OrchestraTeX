@@ -35,8 +35,8 @@ export function useRecentProjects() {
   }, []);
 
   const addProject = useCallback(
-    (path: string) => {
-      const existing = projects.filter((p) => p.path !== path);
+    (path: string, aliases: string[] = []) => {
+      const existing = projects.filter((p) => p.path !== path && !aliases.includes(p.path));
       const newProject: RecentProject = {
         path,
         name: pathSync.basename(path),

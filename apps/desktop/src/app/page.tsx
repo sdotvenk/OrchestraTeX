@@ -2498,9 +2498,12 @@ export default function EditorPage() {
       ) {
         throw new Error("Wait for the editor to finish saving");
       }
-      const path = await daemon.setProject();
-      if (!path) return;
-      await recentProjects.addProject(path);
+      const opened = await daemon.setProject(
+        undefined,
+        recentProjects.projects.map((project) => project.path),
+      );
+      if (!opened) return;
+      recentProjects.addProject(opened.path, opened.aliases);
       setShowHomeWorkspace(false);
       setShowSidebar(true);
       setShowRightPanel(true);
@@ -2547,9 +2550,15 @@ export default function EditorPage() {
         return false;
       }
       try {
-        const opened = path === daemon.projectPath ? path : await daemon.setProject(path);
+        const opened =
+          path === daemon.projectPath
+            ? { path, aliases: [] }
+            : await daemon.setProject(
+                path,
+                recentProjects.projects.map((project) => project.path),
+              );
         if (!opened) return false;
-        await recentProjects.addProject(opened);
+        recentProjects.addProject(opened.path, opened.aliases);
         setShowHomeWorkspace(false);
         setShowSidebar(true);
         setShowRightPanel(true);
@@ -5413,7 +5422,14 @@ export default function EditorPage() {
           placeholder="Repository URL"
           onConfirm={(url) => void handleCloneProject(url)}
           onCancel={() => setShowCloneDialog(false)}
-          validator={(url) => (url.trim() ? null : "Enter a repository URL")}
+          validator={(input) => {
+            const url = input.trim();
+            if (!url) return "Enter a repository URL";
+            if (/^file:/i.test(url)) {
+              return "Local file URLs are unavailable for cloning. Enter a remote Git URL.";
+            }
+            return null;
+          }}
         />
       )}
 

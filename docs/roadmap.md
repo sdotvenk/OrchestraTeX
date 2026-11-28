@@ -147,6 +147,11 @@ contained UI work. Small items may be done inline without a delegate.
         `validate_path_within_project`. Add the check.
   - [x] Document the allowed network list in `docs/dev.md`: agent CLIs to their own providers,
         Tectonic package fetch, GitHub update check, and user-initiated git/GitHub actions.
+  - [x] Wave 0 review follow-up for project operations and WebView actions. Use canonical paths for
+        rename reference updates and recent project deduplication, preserve the watcher when
+        reopening the active folder, and confine file copies to the project even if a symlink is
+        swapped in after validation. Reject local file URLs in the clone dialog, require approval
+        for all image redirects, and restore the FTP and loopback port navigation tests.
 
   - [ ] Verify TinyTeX and Tectonic installer downloads against trusted checksums or signatures
         before execution. The current Unix installers pipe remote scripts directly to `sh`.
@@ -178,6 +183,8 @@ contained UI work. Small items may be done inline without a delegate.
        covered by 2 and 3.
   - One shared `target/` (no per-worktree copies), per the existing no-worktree policy.
   - Document in `docs/dev.md`.
+  - [x] Wave 0 review follow-up. Skip release trimming for alternate build options, fall back to a
+        full target clean when the stale sweep finds a symlink, and enforce the disk budget on Windows.
 
 ### W0.5: security track (runs alongside wave 1, not a blocker)
 

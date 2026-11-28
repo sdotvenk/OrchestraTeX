@@ -1,9 +1,12 @@
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
+use cap_std::fs::{Dir, OpenOptions};
 use notify::{
     event::{ModifyKind, RenameMode},
     Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -53,7 +56,7 @@ pub(crate) fn validate_path_within_project(path: &str, project_path: &str) -> Re
     canonical_project_path(Path::new(path), project_path).map(|_| ())
 }
 
-fn canonical_project_path(path: &Path, project_path: &str) -> Result<PathBuf, String> {
+pub(crate) fn canonical_project_path(path: &Path, project_path: &str) -> Result<PathBuf, String> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err("Invalid absolute project path".into());
     }
@@ -132,6 +135,7 @@ async fn write_utf8_file(path: &str, content: &str) -> Result<(), String> {
 pub struct OpenProject {
     path: String,
     files: Vec<FileNode>,
+    aliases: Vec<String>,
 }
 
 const MAX_RECENT_PROJECTS: usize = 10;
@@ -229,6 +233,7 @@ pub async fn set_project_path(
     state: tauri::State<'_, Mutex<ProjectState>>,
     watcher: tauri::State<'_, Mutex<WatcherState>>,
     path: Option<String>,
+    recent_paths: Option<Vec<String>>,
 ) -> Result<Option<OpenProject>, String> {
     let (_, approved) = approved_projects(&app).await?;
     let recent = path
@@ -259,13 +264,26 @@ pub async fn set_project_path(
         .allow_directory(&root, true)
         .map_err(|e| e.to_string())?;
     remember_project(&app, &root).await?;
+    let aliases = recent_paths
+        .unwrap_or_default()
+        .into_iter()
+        .take(MAX_RECENT_PROJECTS)
+        .filter(|path| {
+            path != &root_text
+                && Path::new(path).is_absolute()
+                && dunce::canonicalize(path).is_ok_and(|canonical| canonical == root)
+        })
+        .collect();
     let mut state = state.lock().map_err(|e| e.to_string())?;
-    stop_watch(watcher)?;
+    if state.project_path.as_deref() != Some(root_text.as_str()) {
+        stop_watch(watcher)?;
+    }
     state.project_path = Some(root_text.clone());
     state.asset_scope = Some(scope);
     Ok(Some(OpenProject {
         path: root_text,
         files,
+        aliases,
     }))
 }
 
@@ -360,6 +378,97 @@ async fn copy_file(source: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn open_copy_directory(mut dir: Dir, relative: &Path, create: bool) -> io::Result<Dir> {
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Invalid directory path",
+            ));
+        };
+        dir = match dir.open_dir_nofollow(name) {
+            Err(error) if create && error.kind() == ErrorKind::NotFound => {
+                match dir.create_dir(name) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+                dir.open_dir_nofollow(name)?
+            }
+            result => result?,
+        };
+    }
+    Ok(dir)
+}
+
+fn copy_project_file(project: &Path, source: &Path, dest: &Path) -> io::Result<()> {
+    if source == dest {
+        return Ok(());
+    }
+
+    // Pin the canonical project folder without following links from the volume root.
+    let volume = project
+        .ancestors()
+        .take_while(|path| path.has_root())
+        .last()
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "Invalid project path"))?;
+    let root = open_copy_directory(
+        Dir::open_ambient_dir(volume, cap_std::ambient_authority())?,
+        project.strip_prefix(volume).map_err(io::Error::other)?,
+        false,
+    )?;
+    let source = source.strip_prefix(project).map_err(io::Error::other)?;
+    let dest = dest.strip_prefix(project).map_err(io::Error::other)?;
+    let source_dir = open_copy_directory(
+        root.try_clone()?,
+        source
+            .parent()
+            .ok_or_else(|| io::Error::other("Invalid source path"))?,
+        false,
+    )?;
+    let mut input = source_dir.open_with(
+        source
+            .file_name()
+            .ok_or_else(|| io::Error::other("Invalid source filename"))?,
+        OpenOptions::new()
+            .read(true)
+            .follow(FollowSymlinks::No)
+            .nonblock(true),
+    )?;
+    let source_metadata = input.metadata()?;
+    if !source_metadata.is_file() {
+        return Err(io::Error::other("Source must be a regular file"));
+    }
+
+    let dest_dir = open_copy_directory(
+        root,
+        dest.parent()
+            .ok_or_else(|| io::Error::other("Invalid destination path"))?,
+        true,
+    )?;
+    // Check the file type and identity before truncating the opened destination.
+    let mut output = dest_dir.open_with(
+        dest.file_name()
+            .ok_or_else(|| io::Error::other("Invalid destination filename"))?,
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .follow(FollowSymlinks::No)
+            .nonblock(true),
+    )?;
+    let dest_metadata = output.metadata()?;
+    if !dest_metadata.is_file() {
+        return Err(io::Error::other("Destination must be a regular file"));
+    }
+    if (dest_metadata.dev(), dest_metadata.ino()) == (source_metadata.dev(), source_metadata.ino())
+    {
+        return Ok(());
+    }
+    output.set_len(0)?;
+    io::copy(&mut input, &mut output)?;
+    output.set_permissions(source_metadata.permissions())
+}
+
 #[tauri::command]
 pub async fn copy_file_to_path(
     state: tauri::State<'_, Mutex<ProjectState>>,
@@ -370,7 +479,10 @@ pub async fn copy_file_to_path(
     let project = open_project_path(&state)?;
     let source = canonical_project_path(Path::new(&source_path), &project)?;
     let dest = canonical_project_path(Path::new(&dest_path), &project)?;
-    copy_file(&source, &dest).await
+    tokio::task::spawn_blocking(move || copy_project_file(Path::new(&project), &source, &dest))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 async fn save_dialog(
@@ -779,8 +891,8 @@ async fn rollback_rename_transaction(
     }
 
     if fs::try_exists(new_path).await.unwrap_or(false) {
-        let old_target = fs::canonicalize(old_path).await;
-        let new_target = fs::canonicalize(new_path).await;
+        let old_target = dunce::canonicalize(old_path);
+        let new_target = dunce::canonicalize(new_path);
         if old_target.is_ok() && old_target.ok() != new_target.ok() {
             rollback_errors.push(format!("Original path was recreated: {old_path}"));
             return rollback_errors;
@@ -808,7 +920,7 @@ async fn rename_path_inner(
     let new_path = project_entry(&new_path, project_path)?
         .to_string_lossy()
         .into_owned();
-    validate_path_within_project(&old_path, project_path)?;
+    let canonical_old = canonical_project_path(Path::new(&old_path), project_path)?;
     validate_path_within_project(&new_path, project_path)?;
     let updates = reference_updates.unwrap_or_default();
 
@@ -817,14 +929,9 @@ async fn rename_path_inner(
         .await
         .map_err(|e| format!("Invalid source path {old_path}: {e}"))?
         .is_dir();
-    let canonical_old = fs::canonicalize(old_path_obj)
-        .await
-        .map_err(|e| format!("Invalid source path {}: {}", old_path, e))?;
-
     let new_path_obj = Path::new(&new_path);
     if fs::symlink_metadata(new_path_obj).await.is_ok() {
-        let is_same_file =
-            fs::canonicalize(new_path_obj).await.ok().as_ref() == Some(&canonical_old);
+        let is_same_file = dunce::canonicalize(new_path_obj).ok().as_ref() == Some(&canonical_old);
         if !is_same_file {
             return Err(format!("Path already exists: {}", new_path));
         }
@@ -1508,6 +1615,56 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[test]
+    fn project_copy_creates_directories_and_overwrites_files() {
+        let temp = TempDir::new().unwrap();
+        let project = dunce::canonicalize(temp.path()).unwrap();
+        let source = project.join("source.tex");
+        let dest = project.join("chapters/draft/copy.tex");
+        fs::write(&source, "first version").unwrap();
+
+        copy_project_file(&project, &source, &dest).unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "first version");
+
+        fs::write(&source, "new").unwrap();
+        copy_project_file(&project, &source, &dest).unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_copy_rejects_links_swapped_in_after_validation() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let project = root.join("project");
+        let outside = root.join("outside");
+        let source = project.join("source.tex");
+        let dest_dir = project.join("chapters");
+        let dest = dest_dir.join("copy.tex");
+        fs::create_dir_all(&dest_dir).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(&source, "project").unwrap();
+        let outside_file = outside.join("copy.tex");
+        fs::write(&outside_file, "outside").unwrap();
+
+        let validated_source = canonical_project_path(&source, project.to_str().unwrap()).unwrap();
+        let validated_dest = canonical_project_path(&dest, project.to_str().unwrap()).unwrap();
+
+        fs::remove_file(&source).unwrap();
+        symlink(&outside_file, &source).unwrap();
+        assert!(copy_project_file(&project, &validated_source, &validated_dest).is_err());
+        assert!(!dest.exists());
+
+        fs::remove_file(&source).unwrap();
+        fs::write(&source, "project").unwrap();
+        fs::remove_dir(&dest_dir).unwrap();
+        symlink(&outside, &dest_dir).unwrap();
+        assert!(copy_project_file(&project, &validated_source, &validated_dest).is_err());
+        assert_eq!(fs::read_to_string(outside_file).unwrap(), "outside");
+    }
+
     #[tokio::test]
     async fn test_rename_path_directory_relocates_nested_reference_updates() {
         let temp_dir = TempDir::new().unwrap();
@@ -1520,6 +1677,8 @@ mod tests {
         let main_file = project.join("main.tex");
         fs::write(&nested_file, "\\input{sections/sub}\n").unwrap();
         fs::write(&main_file, "\\input{sections/intro}\n").unwrap();
+        // Windows std canonicalization uses a verbatim prefix, unlike the project paths.
+        let nested_update_path = fs::canonicalize(&nested_file).unwrap();
 
         rename_path_inner(
             &project.to_string_lossy(),
@@ -1532,7 +1691,7 @@ mod tests {
                     after: "\\input{chapters/intro}\n".to_string(),
                 },
                 RenameReferenceUpdate {
-                    path: nested_file.to_string_lossy().to_string(),
+                    path: nested_update_path.to_string_lossy().to_string(),
                     before: "\\input{sections/sub}\n".to_string(),
                     after: "\\input{chapters/sub}\n".to_string(),
                 },

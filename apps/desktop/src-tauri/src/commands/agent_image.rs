@@ -214,13 +214,11 @@ pub async fn load_agent_image(
                 return Ok(tauri::ipc::Response::new(response));
             }
             ImageResponse::Redirect(next) if attempt < MAX_REDIRECTS => {
-                if next.host() != url.host() {
-                    let _prompt = approvals
-                        .prompt
-                        .try_lock()
-                        .map_err(|_| "An image confirmation is already open")?;
-                    confirm(&app, &next, "Allow image redirect").await?;
-                }
+                let _prompt = approvals
+                    .prompt
+                    .try_lock()
+                    .map_err(|_| "An image confirmation is already open")?;
+                confirm(&app, &next, "Allow image redirect").await?;
                 url = next;
             }
             ImageResponse::Redirect(_) => break,

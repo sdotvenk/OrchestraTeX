@@ -18,6 +18,10 @@ fn is_app_url(url: &url::Url, dev: bool) -> bool {
     }
 }
 
+fn is_web_url(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -161,7 +165,7 @@ pub fn run() {
                 if is_app_url(url, cfg!(debug_assertions)) {
                     return true;
                 }
-                if matches!(url.scheme(), "http" | "https") {
+                if is_web_url(url) {
                     let url_str = url.to_string();
                     let handle = opener_handle.clone();
                     std::thread::spawn(move || {
@@ -215,5 +219,11 @@ mod tests {
             assert!(!is_app_url(&parse_url(url), false), "{url}");
         }
         assert!(!is_app_url(&parse_url("http://localhost:4000"), true));
+        let alternate_loopback_port = parse_url("http://127.0.0.1:4000");
+        assert!(!is_app_url(&alternate_loopback_port, true));
+        assert!(is_web_url(&alternate_loopback_port));
+        let ftp = parse_url("ftp://example.com");
+        assert!(!is_app_url(&ftp, true));
+        assert!(!is_web_url(&ftp));
     }
 }

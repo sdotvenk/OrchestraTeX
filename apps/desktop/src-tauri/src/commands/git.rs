@@ -884,8 +884,15 @@ pub async fn git_init(dir: String) -> Result<(), String> {
 pub async fn git_clone(app: tauri::AppHandle, url: String) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
+    let url = url.trim();
     if url.is_empty() || url.starts_with('-') {
         return Err("Invalid Git URL".into());
+    }
+    if url
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+    {
+        return Err("Local file URLs are unavailable for cloning. Enter a remote Git URL.".into());
     }
     let dialog_app = app.clone();
     let Some(directory) = tokio::task::spawn_blocking(move || {
@@ -914,7 +921,7 @@ pub async fn git_clone(app: tauri::AppHandle, url: String) -> Result<Option<Stri
 
     let output = command("git")
         .env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git")
-        .args(["clone", "--", &url])
+        .args(["clone", "--", url])
         .arg(&directory)
         .output()
         .await

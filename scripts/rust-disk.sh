@@ -93,9 +93,10 @@ clean_stale() {
   # cargo-sweep walks every profile and target directory, including build/native.
   # Inspect the full tree without following links before handing it to the sweeper.
   link=$(find "$target_dir" -type l -print -quit) || fail 'Could not inspect the Rust target.'
-  [[ -z $link ]] || fail "Refusing to sweep a target with a symlink: $link"
-
-  if command -v cargo-sweep >/dev/null; then
+  if [[ -n $link ]]; then
+    printf 'Rust target contains a symlink. Running cargo clean.\n'
+    clean_rust
+  elif command -v cargo-sweep >/dev/null; then
     clean_cargo sweep --time 7
   else
     printf 'Selective Rust cleanup unavailable. Running cargo clean.\n'
@@ -124,7 +125,11 @@ is_host_release() {
   [[ -z ${CARGO_BUILD_TARGET:-} && ${CARGO_BUILD_BUILD_DIR:-$target_dir} == "$target_dir" ]] || return 1
   for arg in "$@"; do
     case "$arg" in
-      -d|-t*|--debug|--target|--target=*|--no-bundle|--config|--config=*|--|--profile|--profile=*)
+      # Short options can be clustered or have their values attached.
+      -[!-]*|--debug|--no-bundle|--|\
+      --target|--target=*|--config|--config=*|--runner|--runner=*|\
+      --bundles|--bundles=*|--features|--features=*|--profile|--profile=*|\
+      --target-dir|--target-dir=*|--build-dir|--build-dir=*)
         return 1 ;;
     esac
   done
