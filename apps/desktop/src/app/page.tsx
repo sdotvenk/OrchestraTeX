@@ -1756,43 +1756,79 @@ export default function EditorPage() {
 
   const markerArtifact = latexCompiler.displayedArtifact;
   const markersCurrent = !!markerArtifact && latexCompiler.canCommentOnArtifact(markerArtifact);
+  // Only data that affects marker placement: status changes and replies must not re-run SyncTeX.
+  const markerSourceKey = useMemo(
+    () =>
+      JSON.stringify(
+        comments
+          .filter((comment) => comment.status !== "resolved")
+          .map((comment) => [
+            comment.id,
+            comment.file,
+            comment.anchorText,
+            comment.contextBefore,
+            comment.contextAfter,
+            comment.range,
+          ]),
+      ),
+    [comments],
+  );
+  const commentsRef = useRef(comments);
+  commentsRef.current = comments;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: markerSourceKey intentionally gates re-runs; comments are read via ref.
   useEffect(() => {
-    let cancelled = false;
-    setCommentMarkers(null);
     if (!markerArtifact || !markersCurrent || !daemon.projectPath) return;
     const projectPath = daemon.projectPath;
-    void Promise.all(
-      comments
-        .filter((comment) => comment.status !== "resolved")
-        .map(async (comment) => {
+    let cancelled = false;
+    // Debounce so bursts of registry updates and builds trigger one batched SyncTeX pass.
+    const timer = window.setTimeout(() => {
+      const pending = commentsRef.current.filter((comment) => comment.status !== "resolved");
+      const texts = new Map<string, Promise<string | null>>();
+      const readOnce = (file: string) => {
+        let text = texts.get(file);
+        if (!text) {
+          text = daemon.readFile(file).catch(() => null);
+          texts.set(file, text);
+        }
+        return text;
+      };
+      const markers: CommentMarker[] = [];
+      const queue = [...pending];
+      const worker = async () => {
+        for (let comment = queue.shift(); comment; comment = queue.shift()) {
+          if (cancelled) return;
           try {
-            const text = await daemon.readFile(comment.file);
+            const text = await readOnce(comment.file);
             const range = text === null ? null : reanchor(comment, text);
-            if (!range) return null;
+            if (!range) continue;
             const result = await latexCompiler.forwardSync({
               pdfPath: markerArtifact.path,
               texPath: pathSync.join(projectPath, comment.file),
               line: range.startLine,
               column: range.startCol,
             });
-            return markerFromSync(comment, markerArtifact.path, result);
+            const marker = markerFromSync(comment, markerArtifact.path, result);
+            if (marker) markers.push(marker);
           } catch {
-            return null;
+            // Comments outside the build or without a SyncTeX match simply get no marker.
           }
-        }),
-    ).then((markers) => {
-      if (!cancelled && latexCompiler.canCommentOnArtifact(markerArtifact))
-        setCommentMarkers({
-          artifactPath: markerArtifact.path,
-          revision: markerArtifact.revision,
-          markers: markers.filter((marker): marker is CommentMarker => marker !== null),
-        });
-    });
+        }
+      };
+      void Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker)).then(() => {
+        if (!cancelled && latexCompiler.canCommentOnArtifact(markerArtifact))
+          setCommentMarkers({
+            artifactPath: markerArtifact.path,
+            revision: markerArtifact.revision,
+            markers,
+          });
+      });
+    }, 300);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [
-    comments,
+    markerSourceKey,
     daemon.projectPath,
     daemon.readFile,
     latexCompiler.forwardSync,
@@ -1800,6 +1836,19 @@ export default function EditorPage() {
     markerArtifact,
     markersCurrent,
   ]);
+  const visibleCommentMarkers = useMemo(() => {
+    if (
+      !markerArtifact ||
+      !markersCurrent ||
+      commentMarkers?.artifactPath !== markerArtifact.path ||
+      commentMarkers.revision !== markerArtifact.revision
+    )
+      return [];
+    const active = new Set(
+      comments.filter((comment) => comment.status !== "resolved").map((comment) => comment.id),
+    );
+    return commentMarkers.markers.filter((marker) => active.has(marker.id));
+  }, [comments, commentMarkers, markerArtifact, markersCurrent]);
 
   const handleForwardSync = useCallback(
     async (line?: number, column?: number) => {
@@ -5633,13 +5682,7 @@ export default function EditorPage() {
                               compilersStatus={latexCompiler.compilersStatus}
                               shellEscape={latexSettings.settings.shellEscape}
                               highlightTarget={pdfHighlightTarget}
-                              commentMarkers={
-                                markersCurrent &&
-                                commentMarkers?.artifactPath === markerArtifact?.path &&
-                                commentMarkers.revision === markerArtifact.revision
-                                  ? commentMarkers.markers
-                                  : []
-                              }
+                              commentMarkers={visibleCommentMarkers}
                               onCommentMarkerClick={(id) => {
                                 setFocusedComment((previous) => ({
                                   id,
