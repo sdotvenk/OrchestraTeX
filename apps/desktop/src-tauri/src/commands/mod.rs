@@ -7,6 +7,7 @@ pub mod fs;
 pub mod git;
 pub mod latex;
 pub mod project_assets;
+mod proposal_scratch;
 pub mod spellcheck;
 pub mod terminal;
 pub mod update;

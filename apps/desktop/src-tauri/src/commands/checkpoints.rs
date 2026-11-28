@@ -157,7 +157,7 @@ async fn run_git_stdin(cwd: &str, args: &[&str], stdin_data: &str) -> Result<Str
     }
 }
 
-async fn ensure_git_repo(dir: &str) -> Result<PathBuf, String> {
+pub(crate) async fn ensure_git_repo(dir: &str) -> Result<PathBuf, String> {
     if dir.trim().is_empty() || !Path::new(dir).is_dir() {
         return Err("Project directory does not exist".to_string());
     }
@@ -366,7 +366,7 @@ pub async fn checkpoint_list(dir: String) -> Result<Vec<CheckpointInfo>, String>
     Ok(items)
 }
 
-async fn resolve_checkpoint_commit(dir: &str, id: &str) -> Result<String, String> {
+pub(crate) async fn resolve_checkpoint_commit(dir: &str, id: &str) -> Result<String, String> {
     validate_ref_component(id, "checkpoint id")?;
     let ref_name = format!("{CHECKPOINT_REF_PREFIX}{id}");
     let oid = run_git_env(dir, &["rev-parse", "--verify", &ref_name], &[])
