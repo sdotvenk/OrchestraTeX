@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 use tauri::{Manager, State};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -16,7 +17,16 @@ pub(crate) struct ProposalScratch {
 
 impl Drop for ProposalScratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        let directory = self.directory.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(directory);
+            });
+        } else {
+            std::thread::spawn(move || {
+                let _ = std::fs::remove_dir_all(directory);
+            });
+        }
     }
 }
 
@@ -74,6 +84,16 @@ pub(crate) async fn materialize(
         .map_err(|e| e.to_string())?;
     let scratch = ProposalScratch { directory };
     let entries = git(&root, &["ls-tree", "-rz", "--full-tree", &commit]).await?;
+    let mut batch = super::util::command("git")
+        .args(["cat-file", "--batch"])
+        .current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut input = batch.stdin.take().ok_or("Missing git stdin")?;
+    let mut output = BufReader::new(batch.stdout.take().ok_or("Missing git stdout")?);
     let mut count = 0;
     let mut total = 0_u64;
     for entry in entries
@@ -95,19 +115,40 @@ pub(crate) async fn materialize(
         if count > MAX_FILES {
             return Err("Proposal has too many files".into());
         }
-        let size = git(&root, &["cat-file", "-s", oid]).await?;
-        let size: u64 = std::str::from_utf8(&size)
-            .map_err(|e| e.to_string())?
-            .trim()
+        input
+            .write_all(format!("{oid}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut header = String::new();
+        output
+            .read_line(&mut header)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut object = header.split_whitespace();
+        if object.next() != Some(oid) || object.next() != Some("blob") {
+            return Err("Invalid checkpoint object".into());
+        }
+        let size: u64 = object
+            .next()
+            .ok_or("Missing object size")?
             .parse::<u64>()
             .map_err(|e| e.to_string())?;
         total = total.checked_add(size).ok_or("Proposal is too large")?;
         if total > MAX_BYTES {
             return Err("Proposal is too large to preview".into());
         }
-        let content = git(&root, &["cat-file", "blob", oid]).await?;
-        if content.len() as u64 != size {
-            return Err("Checkpoint object size changed".into());
+        let mut content = vec![0; size as usize];
+        output
+            .read_exact(&mut content)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut newline = [0];
+        output
+            .read_exact(&mut newline)
+            .await
+            .map_err(|e| e.to_string())?;
+        if newline != [b'\n'] {
+            return Err("Invalid checkpoint object framing".into());
         }
         let target = scratch.path().join(relative);
         if let Some(parent) = target.parent() {
@@ -121,6 +162,10 @@ pub(crate) async fn materialize(
         file.write_all(&content).await.map_err(|e| e.to_string())?;
         file.flush().await.map_err(|e| e.to_string())?;
     }
+    drop(input);
+    if !batch.wait().await.map_err(|e| e.to_string())?.success() {
+        return Err("Failed to read checkpoint objects".into());
+    }
     Ok(scratch)
 }
 
@@ -131,14 +176,14 @@ pub struct ProposalPreviews(Mutex<HashMap<String, PreviewEntry>>);
 
 struct PreviewEntry {
     token: uuid::Uuid,
-    task: Option<tokio::task::AbortHandle>,
+    task: Option<tokio::sync::watch::Sender<bool>>,
     _scratch: Option<ProposalScratch>,
 }
 
 impl Drop for PreviewEntry {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
-            task.abort();
+            let _ = task.send(true);
         }
     }
 }
@@ -199,6 +244,7 @@ pub async fn proposal_preview_build(
     {
         return Err("Project changed while starting preview".into());
     }
+    let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
         let root = tokio::fs::canonicalize(&project)
             .await
@@ -231,7 +277,10 @@ pub async fn proposal_preview_build(
         tokio::fs::create_dir_all(&cache)
             .await
             .map_err(|e| e.to_string())?;
-        let scratch = materialize(&dir, &checkpoint_id, &cache).await?;
+        let scratch = tokio::select! {
+            result = materialize(&dir, &checkpoint_id, &cache) => result?,
+            _ = cancelled.changed() => return Err("Proposal preview cancelled".into()),
+        };
         let root = tokio::fs::canonicalize(scratch.path())
             .await
             .map_err(|e| e.to_string())?;
@@ -247,7 +296,7 @@ pub async fn proposal_preview_build(
         tokio::fs::create_dir(&output)
             .await
             .map_err(|e| e.to_string())?;
-        super::latex::build_proposal(&main, &output).await?;
+        super::latex::build_proposal(&main, &output, &mut cancelled).await?;
         let filename = main.file_name().ok_or("Invalid main file")?;
         let pdf = output.join(filename).with_extension("pdf");
         let data = tokio::fs::read(pdf).await.map_err(|e| e.to_string())?;
@@ -257,7 +306,7 @@ pub async fn proposal_preview_build(
         thread_id.clone(),
         PreviewEntry {
             token,
-            task: Some(task.abort_handle()),
+            task: Some(cancel),
             _scratch: None,
         },
     );
@@ -295,6 +344,16 @@ pub async fn proposal_preview_build(
 mod tests {
     use super::*;
 
+    async fn wait_removed(path: &Path) {
+        for _ in 0..100 {
+            if !path.exists() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("scratch directory was not removed");
+    }
+
     #[test]
     fn rejects_unsafe_paths() {
         for path in ["", "../outside", "/absolute", ".git/config", "a/../../b"] {
@@ -306,8 +365,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn scratch_is_removed_on_drop() {
+    #[tokio::test]
+    async fn scratch_is_removed_on_drop() {
         let cache = tempfile::tempdir().unwrap();
         let directory = cache.path().join("proposal-test");
         std::fs::create_dir(&directory).unwrap();
@@ -315,7 +374,7 @@ mod tests {
         let path = scratch.path().to_owned();
         std::fs::write(path.join("main.tex"), "test").unwrap();
         drop(scratch);
-        assert!(!path.exists());
+        wait_removed(&path).await;
     }
     #[tokio::test]
     async fn replacing_and_clearing_entries_removes_scratch_trees() {
@@ -340,10 +399,10 @@ mod tests {
             .lock()
             .await
             .insert("thread".into(), entry(second.clone()));
-        assert!(!first.exists());
+        wait_removed(&first).await;
         assert!(second.exists());
         previews.clear().await;
-        assert!(!second.exists());
+        wait_removed(&second).await;
     }
 
     #[tokio::test]
@@ -355,10 +414,11 @@ mod tests {
             directory: directory.clone(),
         };
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(async move {
             let _scratch = scratch;
             let _ = ready_tx.send(());
-            std::future::pending::<()>().await;
+            let _ = cancelled.changed().await;
         });
         ready_rx.await.unwrap();
         let previews = ProposalPreviews::default();
@@ -366,13 +426,13 @@ mod tests {
             "thread".into(),
             PreviewEntry {
                 token: uuid::Uuid::new_v4(),
-                task: Some(task.abort_handle()),
+                task: Some(cancel),
                 _scratch: None,
             },
         );
         previews.clear().await;
-        assert!(task.await.unwrap_err().is_cancelled());
-        assert!(!directory.exists());
+        task.await.unwrap();
+        wait_removed(&directory).await;
     }
 
     #[tokio::test]
@@ -423,6 +483,6 @@ mod tests {
                 .is_err()
         );
         drop(scratch);
-        assert!(!path.exists());
+        wait_removed(&path).await;
     }
 }

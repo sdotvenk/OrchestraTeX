@@ -22,6 +22,8 @@ const WARM_TIMEOUT_MS: u64 = 350;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_IMAGE: usize = 16 * 1024 * 1024;
+const MAX_BUFFERS: usize = 256;
+const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,6 +167,29 @@ pub async fn latex_texpresso_update(
     Ok(())
 }
 
+fn validate_buffers(buffers: &BTreeMap<PathBuf, String>) -> Result<(), String> {
+    if buffers.len() > MAX_BUFFERS
+        || buffers
+            .values()
+            .try_fold(0usize, |sum, text| sum.checked_add(text.len()))
+            .is_none_or(|size| size > MAX_BUFFER_BYTES)
+    {
+        return Err("Preview buffers exceed the size limit".into());
+    }
+    for path in buffers.keys() {
+        if path
+            .components()
+            .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+            || !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tex"))
+        {
+            return Err("Preview buffers must be TeX source files outside Git metadata".into());
+        }
+    }
+    Ok(())
+}
+
 struct Document {
     root: PathBuf,
     main: PathBuf,
@@ -175,6 +200,7 @@ impl Document {
     async fn resolve(app: &AppHandle, request: &RenderRequest) -> Result<Self, String> {
         let state = app.state::<Mutex<fs::ProjectState>>();
         let current = super::super::snapshot_project_path(&state)?;
+        validate_buffers(&request.buffers)?;
         let request = request.clone();
         tokio::task::spawn_blocking(move || {
             let root = dunce::canonicalize(current).map_err(|e| e.to_string())?;
@@ -192,6 +218,14 @@ impl Document {
             let mut buffers = BTreeMap::new();
             for (path, content) in request.buffers {
                 let path = util::canonical_project_file(&root, &path)?;
+                if path
+                    .strip_prefix(&root)
+                    .map_err(|_| "Preview source outside project")?
+                    .components()
+                    .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+                {
+                    return Err("Preview source cannot be Git metadata".into());
+                }
                 if path.to_str().is_none() {
                     return Err("Preview source path must be valid Unicode".into());
                 }
@@ -267,9 +301,8 @@ impl Session {
         }
         let path = status.path.ok_or("TeXpresso path missing")?;
         let mut command = util::command(&path);
-        // Use installed TeX Live packages. The helper's Tectonic provider can
-        // fetch missing bundle files even when the runtime is already installed.
-        command.args(["-headless", "-json", "-texlive"]);
+        // Use the same Tectonic bundle provider as the H3 spike.
+        command.args(["-headless", "-json", "-tectonic"]);
         if status.parent_watch {
             command.arg("-watch-parent");
         }
@@ -306,10 +339,10 @@ impl Session {
     }
 
     async fn recv(&mut self) -> Result<Message, String> {
-        tokio::select! {
-            result = self.child.wait() => Err(format!("TeXpresso exited: {result:?}")),
-            message = self.messages.recv() => message.ok_or_else(|| "TeXpresso closed stdout".into()),
-        }
+        self.messages
+            .recv()
+            .await
+            .ok_or_else(|| "TeXpresso closed stdout".into())
     }
 
     async fn wait_for_failure(&mut self) -> String {
@@ -517,15 +550,27 @@ async fn supervise(app: AppHandle, mut updates: watch::Receiver<(u64, Update)>) 
                 None
             }
             Update::Invalidate => None,
-            Update::Render(request) => match worker.render(&app, generation, &request).await {
-                Ok(page) => {
-                    if matches!(updates.has_changed(), Ok(false)) {
-                        let _ = app.emit_to("main", "latex-texpresso-page", page);
-                        emit_status(&app, generation, recovery.recovered(), None);
+            Update::Render(request) => match tokio::select! {
+                result = worker.render(&app, generation, &request) => Some(result),
+                _ = updates.changed() => None,
+            } {
+                None => {
+                    worker.stop_session().await;
+                    if updates.has_changed().is_err() {
+                        break;
                     }
-                    None
+                    continue;
                 }
-                Err(error) => Some(error),
+                Some(result) => match result {
+                    Ok(page) => {
+                        if matches!(updates.has_changed(), Ok(false)) {
+                            let _ = app.emit_to("main", "latex-texpresso-page", page);
+                            emit_status(&app, generation, recovery.recovered(), None);
+                        }
+                        None
+                    }
+                    Err(error) => Some(error),
+                },
             },
         };
 
@@ -590,7 +635,6 @@ struct PageEvent {
 #[derive(Default)]
 struct PreviewWorker {
     session: Option<Session>,
-    last_frame: Option<PathBuf>,
 }
 
 impl PreviewWorker {
@@ -602,9 +646,6 @@ impl PreviewWorker {
 
     async fn stop(&mut self) {
         self.stop_session().await;
-        if let Some(path) = self.last_frame.take() {
-            let _ = tokio::fs::remove_file(path).await;
-        }
     }
 
     async fn render(
@@ -634,27 +675,6 @@ impl PreviewWorker {
             return Err("Preview project changed".into());
         }
 
-        let cache = app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| e.to_string())?
-            .join("texpresso");
-        tokio::fs::create_dir_all(&cache)
-            .await
-            .map_err(|e| e.to_string())?;
-        let extension = if image.mime == "image/png" {
-            "png"
-        } else {
-            "svg"
-        };
-        let path = cache.join(format!("{}.{}", uuid::Uuid::new_v4(), extension));
-        if let Err(error) = tokio::fs::write(&path, &bytes).await {
-            let _ = tokio::fs::remove_file(path).await;
-            return Err(error.to_string());
-        }
-        if let Some(previous) = self.last_frame.replace(path) {
-            let _ = tokio::fs::remove_file(previous).await;
-        }
         let data_url = format!(
             "data:{};base64,{}",
             image.mime,
@@ -671,6 +691,24 @@ impl PreviewWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffer_limits_and_paths_are_enforced() {
+        let mut buffers = BTreeMap::new();
+        buffers.insert(PathBuf::from(".git/config.tex"), String::new());
+        assert!(validate_buffers(&buffers).is_err());
+        buffers.clear();
+        buffers.insert(PathBuf::from("main.pdf"), String::new());
+        assert!(validate_buffers(&buffers).is_err());
+        buffers.clear();
+        buffers.insert(PathBuf::from("main.tex"), "x".repeat(MAX_BUFFER_BYTES + 1));
+        assert!(validate_buffers(&buffers).is_err());
+        buffers.clear();
+        for i in 0..=MAX_BUFFERS {
+            buffers.insert(PathBuf::from(format!("{i}.tex")), String::new());
+        }
+        assert!(validate_buffers(&buffers).is_err());
+    }
 
     #[test]
     fn worker_death_keeps_preview_stale_until_replacement_is_alive() {
@@ -741,6 +779,27 @@ mod tests {
         let (image, bytes) = result.unwrap();
         assert_eq!(image.sequence, 2);
         assert_eq!(bytes, b"fresh");
+    }
+
+    #[tokio::test]
+    async fn update_interrupts_a_hung_render_and_stops_the_session() {
+        let document = test_document();
+        let mut command = util::command("/usr/bin/tail");
+        command.args(["-f", "/dev/null"]);
+        let mut session = Session::spawn(command, &document).unwrap();
+        let (sender, mut updates) = watch::channel(false);
+        sender.send(true).unwrap();
+        let request = test_request();
+        let interrupted = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::select! {
+                _ = session.render(&request, &document, 1) => false,
+                _ = updates.changed() => true,
+            }
+        })
+        .await
+        .unwrap();
+        assert!(interrupted);
+        session.stop().await;
     }
 
     #[tokio::test]

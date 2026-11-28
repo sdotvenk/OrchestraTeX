@@ -37,6 +37,31 @@ struct PendingCodexServerRequest {
 type PendingRpcMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 type ActiveAssistantMsgs = Arc<Mutex<HashMap<String, (String, String, String)>>>;
 
+fn bind_review_turn<T>(
+    pending: &mut HashMap<String, (uuid::Uuid, T)>,
+    active: &mut HashMap<String, T>,
+    thread_id: &str,
+    turn_id: &str,
+    token: uuid::Uuid,
+) {
+    if pending.get(thread_id).is_some_and(|(id, _)| *id == token) {
+        if let Some((_, turn)) = pending.remove(thread_id) {
+            active.insert(turn_id.to_owned(), turn);
+        }
+    }
+}
+
+fn take_review_turn<T>(
+    pending: &mut HashMap<String, (uuid::Uuid, T)>,
+    active: &mut HashMap<String, T>,
+    thread_id: &str,
+    turn_id: &str,
+) -> Option<T> {
+    active
+        .remove(turn_id)
+        .or_else(|| pending.remove(thread_id).map(|(_, turn)| turn))
+}
+
 #[derive(Clone)]
 pub struct CodexClient {
     stdin_tx: mpsc::UnboundedSender<String>,
@@ -46,7 +71,7 @@ pub struct CodexClient {
     codex_to_local: Arc<Mutex<HashMap<String, (String, String)>>>,
     active_turns: Arc<Mutex<HashMap<String, String>>>,
     active_assistant_msgs: ActiveAssistantMsgs,
-    pending_review_turns: Arc<Mutex<HashMap<String, super::ReviewTurn>>>,
+    pending_review_turns: Arc<Mutex<HashMap<String, (uuid::Uuid, super::ReviewTurn)>>>,
     active_review_turns: Arc<Mutex<HashMap<String, super::ReviewTurn>>>,
     pending_server_requests: Arc<Mutex<HashMap<String, PendingCodexServerRequest>>>,
     rate_limit_cache: Arc<Mutex<HashMap<AgentProviderId, RateLimitsSnapshot>>>,
@@ -206,7 +231,11 @@ impl CodexClient {
             }
             let pending = std::mem::take(&mut *client_for_reader.pending_review_turns.lock().await);
             let active = std::mem::take(&mut *client_for_reader.active_review_turns.lock().await);
-            for turn in pending.into_values().chain(active.into_values()) {
+            for turn in pending
+                .into_values()
+                .map(|(_, turn)| turn)
+                .chain(active.into_values())
+            {
                 turn.finish(&app_out, false, None).await;
             }
         });
@@ -445,18 +474,21 @@ impl CodexClient {
             );
         }
 
-        let tracked = review_turn.is_some();
-        if let Some(turn) = review_turn {
+        let review_token = review_turn.as_ref().map(|_| uuid::Uuid::new_v4());
+        if let (Some(turn), Some(token)) = (review_turn, review_token) {
             self.pending_review_turns
                 .lock()
                 .await
-                .insert(codex_tid.clone(), turn);
+                .insert(codex_tid.clone(), (token, turn));
         }
         let res = match self.rpc_call("turn/start", Value::Object(params)).await {
             Ok(res) => res,
             Err(error) => {
-                if tracked {
-                    self.pending_review_turns.lock().await.remove(&codex_tid);
+                if let Some(token) = review_token {
+                    let mut pending = self.pending_review_turns.lock().await;
+                    if pending.get(&codex_tid).is_some_and(|(id, _)| *id == token) {
+                        pending.remove(&codex_tid);
+                    }
                 }
                 return Err(error);
             }
@@ -466,6 +498,13 @@ impl CodexClient {
             .and_then(|t| t.get("id"))
             .and_then(|v| v.as_str())
         {
+            {
+                let mut pending = self.pending_review_turns.lock().await;
+                let mut active = self.active_review_turns.lock().await;
+                if let Some(token) = review_token {
+                    bind_review_turn(&mut pending, &mut active, &codex_tid, turn_id, token);
+                }
+            }
             self.active_turns
                 .lock()
                 .await
@@ -1004,13 +1043,6 @@ async fn handle_codex_notification(
                 client.codex_to_local.lock().await.get(codex_tid).cloned()
             {
                 if !turn_id.is_empty() {
-                    if let Some(turn) = client.pending_review_turns.lock().await.remove(codex_tid) {
-                        client
-                            .active_review_turns
-                            .lock()
-                            .await
-                            .insert(turn_id.to_string(), turn);
-                    }
                     client
                         .active_turns
                         .lock()
@@ -1078,7 +1110,11 @@ async fn handle_codex_notification(
                     .ok()
                     .flatten();
 
-                let review_turn = client.active_review_turns.lock().await.remove(turn_id);
+                let review_turn = {
+                    let mut pending = client.pending_review_turns.lock().await;
+                    let mut active = client.active_review_turns.lock().await;
+                    take_review_turn(&mut pending, &mut active, codex_tid, turn_id)
+                };
                 if let Some(turn) = review_turn {
                     turn.finish_from_thread(
                         app,
@@ -2052,6 +2088,32 @@ pub async fn run_codex_one_shot(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn review_turn_completes_with_or_without_start_response_first() {
+        use super::{bind_review_turn, take_review_turn};
+        use std::collections::HashMap;
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        let mut pending = HashMap::from([("thread".to_string(), (first, 1))]);
+        let mut active = HashMap::new();
+        bind_review_turn(&mut pending, &mut active, "thread", "turn", first);
+        assert_eq!(
+            take_review_turn(&mut pending, &mut active, "thread", "turn"),
+            Some(1)
+        );
+        pending.insert("thread".into(), (first, 2));
+        assert_eq!(
+            take_review_turn(&mut pending, &mut active, "thread", "early"),
+            Some(2)
+        );
+        pending.insert("thread".into(), (second, 3));
+        bind_review_turn(&mut pending, &mut active, "thread", "early", first);
+        assert!(active.is_empty());
+        assert_eq!(
+            take_review_turn(&mut pending, &mut active, "thread", "next"),
+            Some(3)
+        );
+    }
     use super::*;
 
     #[test]

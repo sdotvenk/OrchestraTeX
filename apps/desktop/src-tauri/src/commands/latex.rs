@@ -772,7 +772,11 @@ async fn stop_process(process: &mut CompilationProcess) -> bool {
 }
 
 /// Run the same Tectonic build arguments as the live compiler in an isolated tree.
-pub(crate) async fn build_proposal(main: &Path, output: &Path) -> Result<(), String> {
+pub(crate) async fn build_proposal(
+    main: &Path,
+    output: &Path,
+    cancelled: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<(), String> {
     let env_path = build_tex_env_path();
     let compiler = find_compiler_on_path("tectonic", &env_path)
         .await
@@ -787,18 +791,43 @@ pub(crate) async fn build_proposal(main: &Path, output: &Path) -> Result<(), Str
     // The draft path needs the auxiliary files produced by a full build.
     for mode in [BuildMode::Full, BuildMode::Draft] {
         let args = live::build_args("tectonic", "pdflatex", &profile, name, output, mode, &[]);
-        let result = command(&compiler)
-            .current_dir(work_dir)
+        if *cancelled.borrow() {
+            return Err("Proposal preview cancelled".into());
+        }
+        let mut cmd = command(&compiler);
+        cmd.current_dir(work_dir)
             .args(args)
             .env("PATH", &env_path)
             .kill_on_drop(true)
-            .output()
-            .await
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd
+            .spawn()
             .map_err(|e| format!("Failed to start Tectonic: {e}"))?;
-        if !result.status.success() {
+        let mut stderr = child.stderr.take().ok_or("Missing compiler stderr")?;
+        let reader = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes).await;
+            bytes
+        });
+        let status = tokio::select! {
+            result = child.wait() => result.map_err(|e| e.to_string())?,
+            _ = cancelled.changed() => {
+                let mut process = CompilationProcess::default();
+                process.child = Some(child);
+                stop_process(&mut process).await;
+                reader.abort();
+                return Err("Proposal preview cancelled".into());
+            }
+        };
+        let stderr = reader.await.map_err(|e| e.to_string())?;
+        if !status.success() {
             return Err(format!(
                 "Proposal build failed: {}",
-                String::from_utf8_lossy(&result.stderr).trim()
+                String::from_utf8_lossy(&stderr).trim()
             ));
         }
     }
