@@ -34,6 +34,29 @@ describe("comment registry format", () => {
     expect(raw.endsWith("\n")).toBe(true);
     expect(() => parseComments('{"version":2,"comments":[]}')).toThrow();
   });
+  it("preserves unknown fields on comments, ranges, and replies", () => {
+    const withExtra = {
+      ...comment,
+      extraComment: "keep-me",
+      range: { ...range, extraRange: 42 },
+      replies: [
+        {
+          id: "r1",
+          body: "reply",
+          author: "agent",
+          createdAt: "2026-01-02",
+          extraReply: true,
+        },
+      ],
+    } as unknown as ReviewComment;
+    const roundTripped = parseComments(serializeComments([withExtra]))[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(roundTripped.extraComment).toBe("keep-me");
+    expect((roundTripped.range as Record<string, unknown>).extraRange).toBe(42);
+    expect((roundTripped.replies as Record<string, unknown>[])[0]?.extraReply).toBe(true);
+  });
   it("keeps exact anchors and relocates moved selections using context", () => {
     expect(reanchor(comment, text)).toEqual(range);
     expect(reanchor(comment, `new\n${text}`)).toEqual({ ...range, startLine: 3, endLine: 3 });
@@ -73,4 +96,57 @@ it("re-reads disk for each queued mutation and refuses corrupt data", async () =
   disk = "broken";
   await expect(registry.delete(comment.id)).rejects.toThrow();
   expect(disk).toBe("broken");
+});
+
+it("reloads external edits, skips own writes, handles deletion, and fails closed on corrupt reloads", async () => {
+  const { CommentRegistry } = await import("./index");
+  let disk: string | null = serializeComments([comment]);
+  const registry = new CommentRegistry({
+    read: async (path) => {
+      if (!path.endsWith("comments.json")) return "readme";
+      if (disk === null) throw new Error(`FILE_NOT_FOUND:${path}`);
+      return disk;
+    },
+    write: async (path, value) => {
+      if (path.endsWith("comments.json")) disk = value;
+      return true;
+    },
+    createDirectory: async () => {},
+  });
+  let notifications = 0;
+  registry.subscribe(() => {
+    notifications++;
+  });
+
+  await registry.load();
+  expect(notifications).toBe(1);
+
+  // Reload with unchanged disk contents (such as the app's own write event) does not emit.
+  await registry.resolve(comment.id, true);
+  expect(notifications).toBe(2);
+  await registry.reload();
+  expect(notifications).toBe(2);
+
+  // External modification is picked up on reload.
+  disk = serializeComments([{ ...comment, body: "updated externally" }]);
+  await registry.reload();
+  expect(notifications).toBe(3);
+  expect(registry.list()[0]?.body).toBe("updated externally");
+
+  // Corrupt file fails closed on reload and blocks mutations until fixed.
+  disk = "{not valid json";
+  await expect(registry.reload()).rejects.toThrow();
+  expect(disk).toBe("{not valid json");
+  await expect(registry.delete(comment.id)).rejects.toThrow();
+  expect(disk).toBe("{not valid json");
+
+  // Valid file restored on disk recovers on reload.
+  disk = serializeComments([{ ...comment, body: "recovered" }]);
+  await registry.reload();
+  expect(registry.list()[0]?.body).toBe("recovered");
+
+  // Deleting comments.json clears comments.
+  disk = null;
+  await registry.reload();
+  expect(registry.list()).toEqual([]);
 });

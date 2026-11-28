@@ -71,12 +71,14 @@ import { useOrchestration } from "@/lib/agent/use-orchestration";
 import { useScore } from "@/lib/agent/use-score";
 import {
   buildCommentPrompt,
+  COMMENTS_FILE_PATH,
   type CommentRange,
   CommentRegistry,
   createAnchor,
   loadCommentSources,
   type ReviewComment,
   reanchor,
+  reconcileDispatchComments,
 } from "@/lib/comments";
 import { type CommentMarker, markerFromSync } from "@/lib/comments/markers";
 import { useEditorSettings } from "@/lib/editor";
@@ -392,6 +394,10 @@ export default function EditorPage() {
         : null,
     [daemon.projectPath, daemon.readFile, daemon.writeFile],
   );
+  const commentRegistryRef = useRef<CommentRegistry | null>(null);
+  commentRegistryRef.current = commentRegistry;
+  const commentReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const processedCommentFileChangeRef = useRef(daemon.lastFileChange);
   useEffect(() => {
     setComments([]);
     setCommentDraft(null);
@@ -406,8 +412,39 @@ export default function EditorPage() {
     return () => {
       active = false;
       unsubscribe();
+      if (commentReloadTimerRef.current) {
+        clearTimeout(commentReloadTimerRef.current);
+        commentReloadTimerRef.current = null;
+      }
     };
   }, [commentRegistry, toast]);
+  useEffect(() => {
+    if (!daemon.lastFileChange || processedCommentFileChangeRef.current === daemon.lastFileChange) {
+      return;
+    }
+    processedCommentFileChangeRef.current = daemon.lastFileChange;
+    if (!commentRegistry || daemon.lastFileChange.kind === "access") return;
+    const relative =
+      (daemon.projectPath
+        ? projectRelativePath(daemon.projectPath, daemon.lastFileChange.path)
+        : null) ?? daemon.lastFileChange.path.replace(/\\/g, "/");
+    if (
+      relative !== COMMENTS_FILE_PATH &&
+      !(relative === ".orchestratex" && daemon.lastFileChange.kind === "remove")
+    ) {
+      return;
+    }
+    if (commentReloadTimerRef.current) clearTimeout(commentReloadTimerRef.current);
+    const registry = commentRegistry;
+    commentReloadTimerRef.current = setTimeout(() => {
+      commentReloadTimerRef.current = null;
+      void registry.reload().catch((error: unknown) => {
+        if (commentRegistryRef.current === registry) {
+          toast(`Could not load comments: ${String(error)}`, "error");
+        }
+      });
+    }, 150);
+  }, [daemon.lastFileChange, daemon.projectPath, commentRegistry, toast]);
   const reportCommentError = useCallback(
     (error: unknown) => toast(`Could not save comment: ${String(error)}`, "error"),
     [toast],
@@ -4079,7 +4116,13 @@ export default function EditorPage() {
     }
     commentDispatchingRef.current = true;
     try {
-      const { sources, missing } = await loadCommentSources(items, daemon.readFile);
+      await commentRegistry.reload();
+      const activeItems = reconcileDispatchComments(items, commentRegistry.list());
+      if (!activeItems.length) {
+        if (items.length) toast("Selected comments are no longer available.", "info");
+        return;
+      }
+      const { sources, missing } = await loadCommentSources(activeItems, daemon.readFile);
       if (missing.length)
         toast(`Warning: skipped comments for missing files: ${missing.join(", ")}`, "info");
       if (!sources.length) return;

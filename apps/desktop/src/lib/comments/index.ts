@@ -108,7 +108,18 @@ export function serializeComments(comments: ReviewComment[]): string {
       a.range.startCol - b.range.startCol ||
       a.id.localeCompare(b.id),
   );
-  return `${JSON.stringify({ version: 1, comments: sorted.map((c) => ({ ...c, id: c.id, file: c.file, range: { ...c.range, startLine: c.range.startLine, startCol: c.range.startCol, endLine: c.range.endLine, endCol: c.range.endCol }, anchorText: c.anchorText, contextBefore: c.contextBefore, contextAfter: c.contextAfter, body: c.body, author: c.author, createdAt: c.createdAt, updatedAt: c.updatedAt, status: c.status, ...(c.threadId ? { threadId: c.threadId } : {}), ...(c.sentAt ? { sentAt: c.sentAt } : {}), replies: c.replies.map((r) => ({ ...r, id: r.id, body: r.body, author: r.author, createdAt: r.createdAt })) })) }, null, 2)}\n`;
+  return `${JSON.stringify(
+    {
+      version: 1,
+      comments: sorted.map((c) => ({
+        ...c,
+        range: { ...c.range },
+        replies: c.replies.map((r) => ({ ...r })),
+      })),
+    },
+    null,
+    2,
+  )}\n`;
 }
 
 export function parseComments(raw: string): ReviewComment[] {
@@ -157,6 +168,8 @@ export function parseComments(raw: string): ReviewComment[] {
   return parsed.comments as ReviewComment[];
 }
 
+export const COMMENTS_FILE_PATH = ".orchestratex/comments.json";
+
 export type CommentStorage = {
   read: (path: string) => Promise<string | null>;
   write: (path: string, value: string) => Promise<boolean>;
@@ -169,6 +182,7 @@ export class CommentRegistry {
   private listeners = new Set<() => void>();
   private queue: Promise<void> = Promise.resolve();
   private ready: Promise<void> | null = null;
+  private lastSyncedRaw: string | null | undefined = undefined;
   constructor(private storage: CommentStorage) {}
   list(): ReviewComment[] {
     return [...this.comments];
@@ -180,18 +194,36 @@ export class CommentRegistry {
     };
   }
   load(): Promise<void> {
-    this.ready = this.loadFromDisk();
-    return this.ready;
+    const operation = this.queue.then(() => this.loadFromDisk());
+    this.ready = operation;
+    this.queue = operation.catch(() => {});
+    return operation;
+  }
+  reload(): Promise<void> {
+    return this.load();
+  }
+  private async readDiskState(): Promise<{ comments: ReviewComment[]; raw: string | null }> {
+    try {
+      const raw = await this.storage.read(COMMENTS_FILE_PATH);
+      return { comments: raw === null ? [] : parseComments(raw), raw };
+    } catch (error) {
+      if (!(error instanceof Error && error.message.startsWith("FILE_NOT_FOUND:"))) throw error;
+      return { comments: [], raw: null };
+    }
   }
   private async loadFromDisk(): Promise<void> {
     try {
-      const raw = await this.storage.read(".orchestratex/comments.json");
-      this.comments = raw === null ? [] : parseComments(raw);
+      const { comments, raw } = await this.readDiskState();
+      if (this.lastSyncedRaw !== undefined && raw === this.lastSyncedRaw) {
+        return;
+      }
+      this.comments = comments;
+      this.lastSyncedRaw = raw;
+      this.emit();
     } catch (error) {
-      if (!(error instanceof Error && error.message.startsWith("FILE_NOT_FOUND:"))) throw error;
-      this.comments = [];
+      this.lastSyncedRaw = undefined;
+      throw error;
     }
-    this.emit();
   }
   private emit() {
     for (const listener of this.listeners) listener();
@@ -200,14 +232,7 @@ export class CommentRegistry {
     const operation = this.queue.then(async () => {
       if (!this.ready) throw new Error("Comments have not been loaded");
       await this.ready;
-      let disk: ReviewComment[];
-      try {
-        const raw = await this.storage.read(".orchestratex/comments.json");
-        disk = raw === null ? [] : parseComments(raw);
-      } catch (error) {
-        if (!(error instanceof Error && error.message.startsWith("FILE_NOT_FOUND:"))) throw error;
-        disk = [];
-      }
+      const { comments: disk } = await this.readDiskState();
       const next = update(disk);
       await this.storage.createDirectory(".orchestratex");
       try {
@@ -222,8 +247,10 @@ export class CommentRegistry {
         )
           throw new Error("Could not write project data README");
       }
-      if (!(await this.storage.write(".orchestratex/comments.json", serializeComments(next))))
+      const serialized = serializeComments(next);
+      if (!(await this.storage.write(COMMENTS_FILE_PATH, serialized)))
         throw new Error("Could not save comments");
+      this.lastSyncedRaw = serialized;
       this.comments = next;
       this.emit();
     });
@@ -314,6 +341,17 @@ export function buildCommentPrompt(items: { comment: ReviewComment; text: string
       return `${index + 1}. ${comment.file}:${range.startLine}\n${comment.body}\nSource context:\n${excerpt}`;
     })
     .join("\n\n")}`;
+}
+
+export function reconcileDispatchComments(
+  requested: ReviewComment[],
+  latest: ReviewComment[],
+): ReviewComment[] {
+  const byId = new Map(latest.map((comment) => [comment.id, comment]));
+  return requested.flatMap((item) => {
+    const current = byId.get(item.id);
+    return current && current.status !== "resolved" ? [current] : [];
+  });
 }
 
 export async function loadCommentSources(

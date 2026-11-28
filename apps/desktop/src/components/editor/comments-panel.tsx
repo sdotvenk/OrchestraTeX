@@ -1,7 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { formatRelativeTime } from "@/components/agent/utils";
 import { type CommentRegistry, type ReviewComment, reanchor } from "@/lib/comments";
+
+export function formatSentTime(sentAt: string): { label: string; title: string } {
+  const timestamp = Date.parse(sentAt);
+  if (Number.isNaN(timestamp)) return { label: sentAt, title: sentAt };
+  return {
+    label: formatRelativeTime(timestamp),
+    title: new Date(timestamp).toLocaleString(),
+  };
+}
 
 type Props = {
   registry: CommentRegistry;
@@ -70,121 +80,131 @@ export function CommentsPanel({
       comment.file === activeFile ? activeText : (texts[comment.file] ?? ""),
     ),
   }));
-  const renderRow = ({ comment, range }: (typeof rows)[number]) => (
-    <article
-      id={`comment-${comment.id}`}
-      tabIndex={-1}
-      key={comment.id}
-      className="border-t border-border py-3 space-y-2"
-    >
-      <button
-        type="button"
-        className="text-left text-xs text-accent hover:underline"
-        onClick={() => onJump(comment.file, range?.startLine ?? comment.range.startLine)}
+  const renderRow = ({ comment, range }: (typeof rows)[number]) => {
+    const sent = comment.sentAt ? formatSentTime(comment.sentAt) : null;
+    return (
+      <article
+        id={`comment-${comment.id}`}
+        tabIndex={-1}
+        key={comment.id}
+        className="border-t border-border py-3 space-y-2"
       >
-        {comment.file}:{range?.startLine ?? comment.range.startLine}
-      </button>
-      <p className="text-sm whitespace-pre-wrap">{comment.body}</p>
-      <p className="text-xs text-muted">
-        {comment.author} · {comment.status}
-        {comment.sentAt ? ` · sent ${comment.sentAt}` : ""}
-      </p>
-      {comment.replies.map((reply) => (
-        <p key={reply.id} className="text-xs whitespace-pre-wrap pl-3 border-l border-border">
-          {reply.author}: {reply.body}
+        <button
+          type="button"
+          className="text-left text-xs text-accent hover:underline"
+          onClick={() => onJump(comment.file, range?.startLine ?? comment.range.startLine)}
+        >
+          {comment.file}:{range?.startLine ?? comment.range.startLine}
+        </button>
+        <p className="text-sm whitespace-pre-wrap">{comment.body}</p>
+        <p className="text-xs text-muted">
+          {comment.author} · {comment.status}
+          {sent && (
+            <>
+              {" · sent "}
+              <time dateTime={comment.sentAt} title={sent.title}>
+                {sent.label}
+              </time>
+            </>
+          )}
         </p>
-      ))}
-      <div className="flex gap-2 text-xs">
-        {onAddress && comment.status !== "resolved" && (
-          <>
-            <button
-              type="button"
-              className="hover:underline"
-              disabled={dispatchDisabled}
-              onClick={() => onAddress([comment])}
-            >
-              Address now
-            </button>
-            {comment.status !== "queued" && (
+        {comment.replies.map((reply) => (
+          <p key={reply.id} className="text-xs whitespace-pre-wrap pl-3 border-l border-border">
+            {reply.author}: {reply.body}
+          </p>
+        ))}
+        <div className="flex gap-2 text-xs">
+          {onAddress && comment.status !== "resolved" && (
+            <>
               <button
                 type="button"
                 className="hover:underline"
-                onClick={() => void registry.setStatus([comment.id], "queued").catch(onError)}
+                disabled={dispatchDisabled}
+                onClick={() => onAddress([comment])}
               >
-                Queue
+                Address now
               </button>
-            )}
-          </>
-        )}
-        {comment.status === "sent" && (
+              {comment.status !== "queued" && (
+                <button
+                  type="button"
+                  className="hover:underline"
+                  onClick={() => void registry.setStatus([comment.id], "queued").catch(onError)}
+                >
+                  Queue
+                </button>
+              )}
+            </>
+          )}
+          {comment.status === "sent" && (
+            <button
+              type="button"
+              className="hover:underline"
+              onClick={() => void registry.resolve(comment.id, false).catch(onError)}
+            >
+              Reopen
+            </button>
+          )}
           <button
             type="button"
             className="hover:underline"
-            onClick={() => void registry.resolve(comment.id, false).catch(onError)}
+            onClick={() =>
+              void registry.resolve(comment.id, comment.status !== "resolved").catch(onError)
+            }
           >
-            Reopen
+            {comment.status === "resolved" ? "Reopen" : "Resolve"}
           </button>
+          <button
+            type="button"
+            className="hover:underline"
+            onClick={() => {
+              setReplyId(comment.id);
+              setReplyBody("");
+            }}
+          >
+            Reply
+          </button>
+          <button
+            type="button"
+            className="hover:underline"
+            onClick={() => {
+              if (deleteId === comment.id) {
+                void registry.delete(comment.id).catch(onError);
+                setDeleteId(null);
+              } else setDeleteId(comment.id);
+            }}
+          >
+            {deleteId === comment.id ? "Confirm delete" : "Delete"}
+          </button>
+        </div>
+        {replyId === comment.id && (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!replyBody.trim()) return;
+              void registry
+                .reply(comment.id, replyBody.trim())
+                .then(() => setReplyId(null))
+                .catch(onError);
+            }}
+            className="space-y-1"
+          >
+            <textarea
+              aria-label="Reply"
+              className="w-full rounded border border-border bg-background p-1 text-xs"
+              value={replyBody}
+              onChange={(event) => setReplyBody(event.target.value)}
+            />
+            <div className="flex gap-2 text-xs">
+              <button type="submit">Send reply</button>
+              <button type="button" onClick={() => setReplyId(null)}>
+                Cancel
+              </button>
+            </div>
+          </form>
         )}
-        <button
-          type="button"
-          className="hover:underline"
-          onClick={() =>
-            void registry.resolve(comment.id, comment.status !== "resolved").catch(onError)
-          }
-        >
-          {comment.status === "resolved" ? "Reopen" : "Resolve"}
-        </button>
-        <button
-          type="button"
-          className="hover:underline"
-          onClick={() => {
-            setReplyId(comment.id);
-            setReplyBody("");
-          }}
-        >
-          Reply
-        </button>
-        <button
-          type="button"
-          className="hover:underline"
-          onClick={() => {
-            if (deleteId === comment.id) {
-              void registry.delete(comment.id).catch(onError);
-              setDeleteId(null);
-            } else setDeleteId(comment.id);
-          }}
-        >
-          {deleteId === comment.id ? "Confirm delete" : "Delete"}
-        </button>
-      </div>
-      {replyId === comment.id && (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!replyBody.trim()) return;
-            void registry
-              .reply(comment.id, replyBody.trim())
-              .then(() => setReplyId(null))
-              .catch(onError);
-          }}
-          className="space-y-1"
-        >
-          <textarea
-            aria-label="Reply"
-            className="w-full rounded border border-border bg-background p-1 text-xs"
-            value={replyBody}
-            onChange={(event) => setReplyBody(event.target.value)}
-          />
-          <div className="flex gap-2 text-xs">
-            <button type="submit">Send reply</button>
-            <button type="button" onClick={() => setReplyId(null)}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      )}
-    </article>
-  );
+      </article>
+    );
+  };
   return (
     <aside
       className="absolute z-30 right-0 top-8 bottom-0 w-72 border-l border-border bg-panel p-3 overflow-auto shadow-lg"

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildCommentPrompt, createAnchor, type ReviewComment, transitionComments } from "./index";
+import {
+  buildCommentPrompt,
+  createAnchor,
+  type ReviewComment,
+  reconcileDispatchComments,
+  transitionComments,
+} from "./index";
 
 const text = "one\ntwo\nthree\nfour\nfive\nsix";
 const range = { startLine: 3, startCol: 1, endLine: 3, endCol: 6 };
@@ -50,4 +56,18 @@ it("skips missing files while preserving readable batch items", async () => {
       throw new Error("permission denied");
     }),
   ).rejects.toThrow("permission denied");
+});
+
+it("reconciles dispatch targets against latest registry state and omits deleted or resolved comments", () => {
+  const deleted = { ...comment, id: "deleted" };
+  const resolved = { ...comment, id: "resolved" };
+  const edited = { ...comment, id: "edited", body: "stale body" };
+  const result = reconcileDispatchComments(
+    [deleted, resolved, edited],
+    [
+      { ...resolved, status: "resolved" },
+      { ...edited, body: "fresh body" },
+    ],
+  );
+  expect(result.map((c) => [c.id, c.body])).toEqual([["edited", "fresh body"]]);
 });
