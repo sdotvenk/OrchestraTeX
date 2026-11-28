@@ -3859,6 +3859,7 @@ export default function EditorPage() {
               snippetCounterRef.current += 1;
               setPendingSnippet({
                 id: snippetCounterRef.current,
+                filePath: selectedFile,
                 before: "",
                 after: "",
                 addGraphicx: true,
