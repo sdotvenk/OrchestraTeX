@@ -223,7 +223,7 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 | # | Task | Model |
 |---|---|---|
 | M | Top-level IDE/Chat toggle, first-launch choice, per-project state, separate thread lists with cross-mode inspection | sol |
-| H0 | 1–2 day spike: measure draft/full and section rebuilds on two real papers; assess TeXpresso (licence, maintenance, size, external-helper use); check system-LuaLaTeX path. Pass: preview updates well under 1 s, installer roughly unchanged | sol |
+| H0 | **Complete.** Seeded drafts met the compile-time budget on the synthetic article and exceeded it on PhoENICS. Proceed with H1 without new installer dependencies, defer H2 and skip H3 for this wave. Edit-to-visible timing remains an H1 acceptance check. [Spike results](live-preview-spike.md) | sol |
 | H1 | Draft/full pass live preview | sol |
 | H2 | Section rebuilds | sol |
 | H3 | Engine snapshot, only if H0 supports it | sol |
