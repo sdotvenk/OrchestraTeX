@@ -19,6 +19,7 @@ import type {
 import { BUILTIN_SLASH_COMMANDS } from "@/lib/agent/use-agent";
 import { useSystemDictation } from "@/lib/dictation/use-system-dictation";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
+import { attachmentLimitError } from "./attachment-limits";
 import { ProviderIcon } from "./icons";
 import { fileToAttachmentInput, flattenFileNodes } from "./utils";
 
@@ -148,6 +149,8 @@ export function AgentComposer({
   const [contextChip, setContextChip] = useState<{ label: string; snippet: string } | null>(null);
   const [lightboxImage, setLightboxImage] = useState<LocalAttachment | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const pendingAttachmentCount = useRef(0);
   const [activePopoverIdx, setActivePopoverIdx] = useState(0);
   const [dismissedPopoverKey, setDismissedPopoverKey] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -317,18 +320,34 @@ export function AgentComposer({
     [adjustTextareaHeight, text],
   );
 
-  const handleAddFiles = useCallback(async (fileList: FileList | File[]) => {
-    const imgs = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
-    if (imgs.length === 0) return;
-    const converted = await Promise.all(imgs.map((f) => fileToAttachmentInput(f)));
-    setAttachments((prev) => [
-      ...prev,
-      ...converted.map((input, idx) => ({
-        id: `att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
-        input,
-      })),
-    ]);
-  }, []);
+  const handleAddFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const imgs = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
+      if (imgs.length === 0) return;
+      const error = attachmentLimitError(attachments.length + pendingAttachmentCount.current, imgs);
+      if (error) {
+        setAttachmentError(error);
+        return;
+      }
+      pendingAttachmentCount.current += imgs.length;
+      setAttachmentError(null);
+      try {
+        const converted = await Promise.all(imgs.map((f) => fileToAttachmentInput(f)));
+        setAttachments((prev) => [
+          ...prev,
+          ...converted.map((input, idx) => ({
+            id: `att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+            input,
+          })),
+        ]);
+      } catch (error) {
+        setAttachmentError(`Could not attach file: ${String(error)}`);
+      } finally {
+        pendingAttachmentCount.current -= imgs.length;
+      }
+    },
+    [attachments.length],
+  );
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -916,6 +935,12 @@ export function AgentComposer({
               </div>
             ))}
           </div>
+        )}
+
+        {attachmentError && (
+          <p role="alert" className="pb-1 text-[12px] text-foreground">
+            {attachmentError}
+          </p>
         )}
 
         {/* Textarea */}
