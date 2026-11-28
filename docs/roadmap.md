@@ -192,8 +192,10 @@ Threat model (agreed 2026-11-27): realistic, not "the WebView can do nothing". T
 content an agent reads (`.tex`, `.bib`, web pages) that steers the agent or gets script running in the
 WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 
-1. **First (bugs under any model):** ACP `terminal/create` must require user approval;
-   `validate_acp_write_path` must canonicalize and reject dangling symlinks and `../` escapes.
+1. [x] **First (bugs under any model).** ACP `terminal/create` requires native, one-time approval
+   and confines the working directory to the thread's project. `validate_acp_write_path` resolves
+   the deepest existing ancestor, rejects dangling symlinks and parent components, and writes to
+   the validated path.
 2. **Keep script out of the WebView:** CSP without `'unsafe-inline'`/`'unsafe-eval'` for scripts;
    HTML artifacts render in an isolated frame/origin with no IPC; reconsider `withGlobalTauri`.
 3. **Dangerous settings live in Rust, not IPC arguments:** compiler path, shell-escape, extra compiler
