@@ -59,6 +59,10 @@ A project- and thread-based workspace in the style of T3 / the Claude desktop ap
 - **Comments on the live PDF** (SyncTeX maps a PDF click to source). Each comment can be sent with
   **Address now**, or **Queue**d; **Run batch** sends all queued comments as one pass (like the
   plan-mode review loop in the Claude Code VS Code extension).
+  **Automatic resolution (required for this version):** agents resolve the comments they address.
+  Each dispatched comment carries its id; the agent marks it resolved (with a short note of what
+  changed) through a structured, provider-agnostic channel, and the app also resolves comments
+  whose dispatching turn completes successfully. The user can reopen any resolved comment.
 - **Artifacts and proposal previews:**
   - *Proposals:* the agent compiles its suggested change in a scratch copy and shows a candidate
     PDF without touching the real document. Accept, revise or drop.
@@ -239,6 +243,7 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 | G2 | Diff and subagent tabs; per-turn checkpoints; "start a new thread from here" | sol |
 | G3 | Opt-in project memory with propose/accept flow | terra |
 | I | Live-PDF comments with Address now / Queue / Run batch | sol |
+| I4 | Automatic comment resolution: agents resolve addressed comments by id (with a note); turn completion tied to the dispatched comments; user can reopen | sol |
 | J | Proposal previews (scratch compile) and sandboxed HTML artifacts | sol |
 | F | Agent-made graphics (TikZ, pgfplots, or SVG/PDF from sandbox tools) into `figures/` with `\includegraphics`; can preview via J | terra |
 
