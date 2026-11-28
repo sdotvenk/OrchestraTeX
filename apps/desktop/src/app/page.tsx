@@ -74,9 +74,11 @@ import {
   type CommentRange,
   CommentRegistry,
   createAnchor,
+  loadCommentSources,
   type ReviewComment,
   reanchor,
 } from "@/lib/comments";
+import { type CommentMarker, markerFromSync } from "@/lib/comments/markers";
 import { useEditorSettings } from "@/lib/editor";
 import { mayHaveNewContents } from "@/lib/editor/file-change";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
@@ -357,6 +359,14 @@ export default function EditorPage() {
 
   const [comments, setComments] = useState<ReviewComment[]>([]);
   const [showComments, setShowComments] = useState(false);
+  const [commentMarkers, setCommentMarkers] = useState<{
+    artifactPath: string;
+    revision: number;
+    markers: CommentMarker[];
+  } | null>(null);
+  const [focusedComment, setFocusedComment] = useState<{ id: string; request: number } | null>(
+    null,
+  );
   const [commentDraft, setCommentDraft] = useState<{
     file: string;
     text: string;
@@ -1743,6 +1753,53 @@ export default function EditorPage() {
     },
     [runInverseSynctex],
   );
+
+  const markerArtifact = latexCompiler.displayedArtifact;
+  const markersCurrent = !!markerArtifact && latexCompiler.canCommentOnArtifact(markerArtifact);
+  useEffect(() => {
+    let cancelled = false;
+    setCommentMarkers(null);
+    if (!markerArtifact || !markersCurrent || !daemon.projectPath) return;
+    const projectPath = daemon.projectPath;
+    void Promise.all(
+      comments
+        .filter((comment) => comment.status !== "resolved")
+        .map(async (comment) => {
+          try {
+            const text = await daemon.readFile(comment.file);
+            const range = text === null ? null : reanchor(comment, text);
+            if (!range) return null;
+            const result = await latexCompiler.forwardSync({
+              pdfPath: markerArtifact.path,
+              texPath: pathSync.join(projectPath, comment.file),
+              line: range.startLine,
+              column: range.startCol,
+            });
+            return markerFromSync(comment, markerArtifact.path, result);
+          } catch {
+            return null;
+          }
+        }),
+    ).then((markers) => {
+      if (!cancelled && latexCompiler.canCommentOnArtifact(markerArtifact))
+        setCommentMarkers({
+          artifactPath: markerArtifact.path,
+          revision: markerArtifact.revision,
+          markers: markers.filter((marker): marker is CommentMarker => marker !== null),
+        });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    comments,
+    daemon.projectPath,
+    daemon.readFile,
+    latexCompiler.forwardSync,
+    latexCompiler.canCommentOnArtifact,
+    markerArtifact,
+    markersCurrent,
+  ]);
 
   const handleForwardSync = useCallback(
     async (line?: number, column?: number) => {
@@ -3973,25 +4030,17 @@ export default function EditorPage() {
     }
     commentDispatchingRef.current = true;
     try {
-      // Read from disk: the agent sees disk, and the editor buffer may be dirty or lag a file switch.
-      const files = [...new Set(items.map((comment) => comment.file))];
-      const texts = new Map(
-        await Promise.all(
-          files.map(async (file) => {
-            const text = await daemon.readFile(file);
-            if (text === null) throw new Error(`Could not read ${file}`);
-            return [file, text] as const;
-          }),
-        ),
-      );
-      const sources = items.map((comment) => ({ comment, text: texts.get(comment.file) ?? "" }));
+      const { sources, missing } = await loadCommentSources(items, daemon.readFile);
+      if (missing.length)
+        toast(`Warning: skipped comments for missing files: ${missing.join(", ")}`, "info");
+      if (!sources.length) return;
       await agent.sendMessage(buildCommentPrompt(sources), [], {
         targetThreadId: thread.summary.id,
         requireIdle: true,
       });
       // TODO: Resolve automatically when a successful completion can be tied to this exact turn.
       await commentRegistry.setStatus(
-        items.map((comment) => comment.id),
+        sources.map(({ comment }) => comment.id),
         "sent",
         thread.summary.id,
       );
@@ -4064,6 +4113,7 @@ export default function EditorPage() {
         <CommentsPanel
           registry={commentRegistry}
           comments={comments}
+          focusedComment={focusedComment}
           activeFile={currentCommentFile}
           activeText={fileContent}
           readFile={daemon.readFile}
@@ -5583,6 +5633,20 @@ export default function EditorPage() {
                               compilersStatus={latexCompiler.compilersStatus}
                               shellEscape={latexSettings.settings.shellEscape}
                               highlightTarget={pdfHighlightTarget}
+                              commentMarkers={
+                                markersCurrent &&
+                                commentMarkers?.artifactPath === markerArtifact?.path &&
+                                commentMarkers.revision === markerArtifact.revision
+                                  ? commentMarkers.markers
+                                  : []
+                              }
+                              onCommentMarkerClick={(id) => {
+                                setFocusedComment((previous) => ({
+                                  id,
+                                  request: (previous?.request ?? 0) + 1,
+                                }));
+                                setShowComments(true);
+                              }}
                               onCompile={handleCompileShortcut}
                               onStopCompile={handleStopCompile}
                               onToggleAutoCompile={handleToggleAutoCompile}

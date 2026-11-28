@@ -27,6 +27,7 @@ export interface ReviewComment {
   updatedAt: string;
   status: CommentStatus;
   threadId?: string;
+  sentAt?: string;
   replies: CommentReply[];
 }
 
@@ -107,7 +108,7 @@ export function serializeComments(comments: ReviewComment[]): string {
       a.range.startCol - b.range.startCol ||
       a.id.localeCompare(b.id),
   );
-  return `${JSON.stringify({ version: 1, comments: sorted.map((c) => ({ id: c.id, file: c.file, range: { startLine: c.range.startLine, startCol: c.range.startCol, endLine: c.range.endLine, endCol: c.range.endCol }, anchorText: c.anchorText, contextBefore: c.contextBefore, contextAfter: c.contextAfter, body: c.body, author: c.author, createdAt: c.createdAt, updatedAt: c.updatedAt, status: c.status, ...(c.threadId ? { threadId: c.threadId } : {}), replies: c.replies.map((r) => ({ id: r.id, body: r.body, author: r.author, createdAt: r.createdAt })) })) }, null, 2)}\n`;
+  return `${JSON.stringify({ version: 1, comments: sorted.map((c) => ({ ...c, id: c.id, file: c.file, range: { ...c.range, startLine: c.range.startLine, startCol: c.range.startCol, endLine: c.range.endLine, endCol: c.range.endCol }, anchorText: c.anchorText, contextBefore: c.contextBefore, contextAfter: c.contextAfter, body: c.body, author: c.author, createdAt: c.createdAt, updatedAt: c.updatedAt, status: c.status, ...(c.threadId ? { threadId: c.threadId } : {}), ...(c.sentAt ? { sentAt: c.sentAt } : {}), replies: c.replies.map((r) => ({ ...r, id: r.id, body: r.body, author: r.author, createdAt: r.createdAt })) })) }, null, 2)}\n`;
 }
 
 export function parseComments(raw: string): ReviewComment[] {
@@ -145,6 +146,7 @@ export function parseComments(raw: string): ReviewComment[] {
       ) &&
       ["open", "queued", "sent", "resolved"].includes(String(value.status)) &&
       (value.threadId === undefined || isString(value.threadId)) &&
+      (value.sentAt === undefined || isString(value.sentAt)) &&
       value.replies.every(
         (reply: unknown) =>
           isRecord(reply) && [reply.id, reply.body, reply.author, reply.createdAt].every(isString),
@@ -198,7 +200,15 @@ export class CommentRegistry {
     const operation = this.queue.then(async () => {
       if (!this.ready) throw new Error("Comments have not been loaded");
       await this.ready;
-      const next = update(this.comments);
+      let disk: ReviewComment[];
+      try {
+        const raw = await this.storage.read(".orchestratex/comments.json");
+        disk = raw === null ? [] : parseComments(raw);
+      } catch (error) {
+        if (!(error instanceof Error && error.message.startsWith("FILE_NOT_FOUND:"))) throw error;
+        disk = [];
+      }
+      const next = update(disk);
       await this.storage.createDirectory(".orchestratex");
       try {
         await this.storage.read(".orchestratex/README.md");
@@ -279,7 +289,13 @@ export function transitionComments(
   const now = new Date().toISOString();
   return comments.map((comment) =>
     selected.has(comment.id)
-      ? { ...comment, status, updatedAt: now, ...(threadId ? { threadId } : {}) }
+      ? {
+          ...comment,
+          status,
+          updatedAt: now,
+          ...(status === "sent" ? { sentAt: now } : {}),
+          ...(threadId ? { threadId } : {}),
+        }
       : comment,
   );
 }
@@ -298,4 +314,30 @@ export function buildCommentPrompt(items: { comment: ReviewComment; text: string
       return `${index + 1}. ${comment.file}:${range.startLine}\n${comment.body}\nSource context:\n${excerpt}`;
     })
     .join("\n\n")}`;
+}
+
+export async function loadCommentSources(
+  comments: ReviewComment[],
+  readFile: (file: string) => Promise<string | null>,
+): Promise<{ sources: { comment: ReviewComment; text: string }[]; missing: string[] }> {
+  const files = [...new Set(comments.map((comment) => comment.file))];
+  const entries = await Promise.all(
+    files.map(async (file) => {
+      try {
+        return [file, await readFile(file)] as const;
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith("FILE_NOT_FOUND:"))
+          return [file, null] as const;
+        throw error;
+      }
+    }),
+  );
+  const texts = new Map(entries);
+  return {
+    sources: comments.flatMap((comment) => {
+      const text = texts.get(comment.file);
+      return text == null ? [] : [{ comment, text }];
+    }),
+    missing: entries.filter(([, text]) => text === null).map(([file]) => file),
+  };
 }

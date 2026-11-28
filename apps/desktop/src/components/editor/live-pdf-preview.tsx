@@ -19,6 +19,7 @@ import {
 } from "@phosphor-icons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useId, useRef, useState } from "react";
+import type { CommentMarker } from "@/lib/comments/markers";
 import type {
   CompilationResult,
   CompilationStatus,
@@ -52,6 +53,8 @@ interface LivePdfPreviewProps {
   compilersStatus?: LaTeXCompilersStatus | null;
   shellEscape?: boolean;
   highlightTarget?: PdfHighlightTarget | null;
+  commentMarkers?: CommentMarker[];
+  onCommentMarkerClick?: (id: string) => void;
   onCompile: () => void;
   onStopCompile: () => void;
   onToggleAutoCompile: () => void;
@@ -97,6 +100,8 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   compilersStatus = null,
   shellEscape = false,
   highlightTarget,
+  commentMarkers,
+  onCommentMarkerClick,
   onCompile,
   onStopCompile,
   onToggleAutoCompile,
@@ -728,6 +733,8 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                 if (args[4]) setCommentMode(false);
               }}
               highlightTarget={highlightTarget}
+              commentMarkers={commentMarkers}
+              onCommentMarkerClick={onCommentMarkerClick}
               hideToolbar
               onStateChange={setPdfState}
               controlRef={pdfControlRef}

@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
+import { type CommentMarker, markerPosition } from "@/lib/comments/markers";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -48,6 +49,8 @@ type Props = {
   ) => void;
   onSynctexClick?: (page: number, x: number, y: number, addComment?: boolean) => void;
   highlightTarget?: PdfHighlightTarget | null;
+  commentMarkers?: CommentMarker[];
+  onCommentMarkerClick?: (id: string) => void;
   commentMode?: boolean;
   compactToolbar?: boolean;
   hideToolbar?: boolean;
@@ -97,6 +100,8 @@ interface PdfLayerProps {
   viewportHeight: number;
   activeLayerRef: React.RefObject<HTMLDivElement | null>;
   highlight: PdfHighlightTarget | null;
+  commentMarkers: CommentMarker[];
+  onCommentMarkerClick?: (id: string) => void;
   onReady: (slot: DocumentSlot, info: DocumentInfo, page: number) => void;
   onError: (slot: DocumentSlot, error: Error) => void;
   onClick: (slot: DocumentSlot, page: number, x: number, y: number, addComment: boolean) => void;
@@ -112,14 +117,18 @@ function PdfLayer({
   viewportHeight,
   activeLayerRef,
   highlight,
+  commentMarkers,
+  onCommentMarkerClick,
   onReady,
   onError,
   onClick,
 }: PdfLayerProps) {
   const [info, setInfo] = useState<DocumentInfo | null>(null);
   const pageProxies = useRef(new Map<number, PDFPageProxy>());
+  const [, setPageProxyVersion] = useState(0);
   const rendered = useRef(new Map<number, number>());
   const mounted = useRef(false);
+  const commentClickAt = useRef(0);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -245,9 +254,17 @@ function PdfLayer({
                 key={pageNumber}
                 role="document"
                 data-preview-page={pageNumber}
-                onDoubleClick={(event) => syncClick(event, pageNumber)}
+                onDoubleClick={(event) => {
+                  if (Date.now() - commentClickAt.current < 1000) {
+                    event.preventDefault();
+                    return;
+                  }
+                  syncClick(event, pageNumber);
+                }}
                 onMouseUp={(event) => {
+                  if (event.detail > 1 && Date.now() - commentClickAt.current < 1000) return;
                   if (commentMode || event.metaKey || event.ctrlKey || event.altKey) {
+                    if (commentMode || event.altKey) commentClickAt.current = Date.now();
                     event.preventDefault();
                     syncClick(event, pageNumber);
                   }
@@ -260,7 +277,10 @@ function PdfLayer({
                     pageNumber={pageNumber}
                     scale={scale}
                     onLoadSuccess={(page) => {
-                      pageProxies.current.set(pageNumber, page);
+                      if (!pageProxies.current.has(pageNumber)) {
+                        pageProxies.current.set(pageNumber, page);
+                        setPageProxyVersion((version) => version + 1);
+                      }
                     }}
                     onRenderSuccess={() => {
                       rendered.current.set(pageNumber, scale);
@@ -270,6 +290,41 @@ function PdfLayer({
                     onRenderError={(error) => onError(slot, error)}
                   />
                 )}
+                {active &&
+                  proxy &&
+                  commentMarkers
+                    .filter(
+                      (marker) => marker.page === pageNumber && marker.pdfPath === slot.artifactId,
+                    )
+                    .map((marker) => {
+                      const position = markerPosition(
+                        marker,
+                        proxy.getViewport({ scale: 1, rotation: 0 }),
+                        proxy.getViewport({ scale }),
+                      );
+                      return (
+                        position && (
+                          <button
+                            key={marker.id}
+                            type="button"
+                            aria-label="Open comment"
+                            title="Open comment"
+                            className="absolute z-20 size-4 rounded-full bg-primary text-primary-foreground border border-panel"
+                            style={{
+                              left: position.left,
+                              top: position.top,
+                              transform: "translate(-50%, -50%)",
+                            }}
+                            onMouseUp={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onCommentMarkerClick?.(marker.id);
+                            }}
+                          />
+                        )
+                      );
+                    })}
                 {highlightBox && (
                   <div
                     className="pointer-events-none absolute border-2 border-foreground bg-accent-dark/30 animate-pulse z-10"
@@ -297,6 +352,8 @@ export const PdfViewer = memo(function PdfViewer({
   onArtifactSynctexClick,
   onSynctexClick,
   highlightTarget,
+  commentMarkers = [],
+  onCommentMarkerClick,
   commentMode = false,
   compactToolbar = false,
   hideToolbar = false,
@@ -738,6 +795,8 @@ export const PdfViewer = memo(function PdfViewer({
               viewportHeight={stagedViewport.height}
               activeLayerRef={visibleLayerRef}
               highlight={activeHighlight}
+              commentMarkers={commentMarkers}
+              onCommentMarkerClick={onCommentMarkerClick}
               onReady={activate}
               onError={handleLoadError}
               onClick={triggerInverseSync}

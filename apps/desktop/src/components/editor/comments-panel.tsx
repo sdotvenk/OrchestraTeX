@@ -12,6 +12,7 @@ type Props = {
   onJump: (file: string, line: number) => void;
   onAddress?: (comments: ReviewComment[]) => void;
   dispatchDisabled?: boolean;
+  focusedComment?: { id: string; request: number } | null;
   onClose: () => void;
   onError: (error: unknown) => void;
 };
@@ -19,6 +20,7 @@ type Props = {
 export function CommentsPanel({
   registry,
   comments,
+  focusedComment,
   activeFile,
   activeText,
   readFile,
@@ -52,6 +54,12 @@ export function CommentsPanel({
       cancelled = true;
     };
   }, [comments, activeFile, readFile]);
+  useEffect(() => {
+    if (!focusedComment) return;
+    setStatus("all");
+    setScope("all");
+    requestAnimationFrame(() => document.getElementById(`comment-${focusedComment.id}`)?.focus());
+  }, [focusedComment]);
   const filtered = comments.filter(
     (c) => (status === "all" || c.status === status) && (scope === "all" || c.file === activeFile),
   );
@@ -63,7 +71,12 @@ export function CommentsPanel({
     ),
   }));
   const renderRow = ({ comment, range }: (typeof rows)[number]) => (
-    <article key={comment.id} className="border-t border-border py-3 space-y-2">
+    <article
+      id={`comment-${comment.id}`}
+      tabIndex={-1}
+      key={comment.id}
+      className="border-t border-border py-3 space-y-2"
+    >
       <button
         type="button"
         className="text-left text-xs text-accent hover:underline"
@@ -74,6 +87,7 @@ export function CommentsPanel({
       <p className="text-sm whitespace-pre-wrap">{comment.body}</p>
       <p className="text-xs text-muted">
         {comment.author} · {comment.status}
+        {comment.sentAt ? ` · sent ${comment.sentAt}` : ""}
       </p>
       {comment.replies.map((reply) => (
         <p key={reply.id} className="text-xs whitespace-pre-wrap pl-3 border-l border-border">
@@ -101,6 +115,15 @@ export function CommentsPanel({
               </button>
             )}
           </>
+        )}
+        {comment.status === "sent" && (
+          <button
+            type="button"
+            className="hover:underline"
+            onClick={() => void registry.resolve(comment.id, false).catch(onError)}
+          >
+            Reopen
+          </button>
         )}
         <button
           type="button"

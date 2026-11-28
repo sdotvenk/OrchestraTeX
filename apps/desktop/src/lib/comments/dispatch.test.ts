@@ -33,3 +33,21 @@ describe("comment dispatch", () => {
     expect(result[1]?.status).toBe("open");
   });
 });
+
+it("skips missing files while preserving readable batch items", async () => {
+  const { loadCommentSources } = await import("./index");
+  const result = await loadCommentSources(
+    [comment, { ...comment, id: "missing", file: "missing.tex" }],
+    async (file) => {
+      if (file === "missing.tex") throw new Error("FILE_NOT_FOUND:missing.tex");
+      return "source";
+    },
+  );
+  expect(result.sources.map(({ comment: item }) => item.id)).toEqual([comment.id]);
+  expect(result.missing).toEqual(["missing.tex"]);
+  await expect(
+    loadCommentSources([comment], async () => {
+      throw new Error("permission denied");
+    }),
+  ).rejects.toThrow("permission denied");
+});

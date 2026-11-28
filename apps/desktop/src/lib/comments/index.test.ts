@@ -43,3 +43,34 @@ describe("comment registry format", () => {
     expect(reanchor(comment, "selection removed")).toBeNull();
   });
 });
+
+it("re-reads disk for each queued mutation and refuses corrupt data", async () => {
+  const { CommentRegistry } = await import("./index");
+  let disk = serializeComments([comment]);
+  const registry = new CommentRegistry({
+    read: async (path) => (path.endsWith("comments.json") ? disk : "readme"),
+    write: async (path, value) => {
+      if (path.endsWith("comments.json")) disk = value;
+      return true;
+    },
+    createDirectory: async () => {},
+  });
+  await registry.load();
+  disk = serializeComments([
+    { ...comment, body: "external edit" },
+    { ...comment, id: "external" },
+  ]);
+  await registry.setStatus([comment.id], "sent", "thread");
+  await registry.resolve(comment.id, false);
+  const saved = parseComments(disk);
+  expect(saved).toHaveLength(2);
+  expect(saved.find((c) => c.id === comment.id)).toMatchObject({
+    body: "external edit",
+    status: "open",
+    threadId: "thread",
+    sentAt: expect.any(String),
+  });
+  disk = "broken";
+  await expect(registry.delete(comment.id)).rejects.toThrow();
+  expect(disk).toBe("broken");
+});
