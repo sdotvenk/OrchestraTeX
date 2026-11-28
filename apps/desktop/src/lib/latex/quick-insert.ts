@@ -24,6 +24,46 @@ export function tableSnippet(rows: number, columns: number, booktabs: boolean) {
   return { before, after };
 }
 
-export function figureSnippet(path: string) {
-  return `\\begin{figure}[t]\n  \\centering\n  \\includegraphics[width=\\linewidth]{${path}}\n  \\caption{}\n  \\label{fig:}\n\\end{figure}`;
+function splitNormalizedSegments(filePath: string): string[] {
+  const segments: string[] = [];
+  for (const part of filePath.replace(/\\/g, "/").split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (segments.length > 0 && segments[segments.length - 1] !== "..") {
+        segments.pop();
+      } else {
+        segments.push("..");
+      }
+    } else {
+      segments.push(part);
+    }
+  }
+  return segments;
+}
+
+export function relativePathFromMain(imagePath: string, mainFilePath?: string | null): string {
+  const imageSegments = splitNormalizedSegments(imagePath);
+  if (!mainFilePath?.trim()) {
+    return imageSegments.join("/");
+  }
+  const mainSegments = splitNormalizedSegments(mainFilePath);
+  if (mainSegments.length <= 1) {
+    return imageSegments.join("/");
+  }
+  const mainDir = mainSegments.slice(0, -1);
+  let common = 0;
+  while (
+    common < mainDir.length &&
+    common < imageSegments.length - 1 &&
+    mainDir[common] === imageSegments[common]
+  ) {
+    common += 1;
+  }
+  const up = Array<string>(mainDir.length - common).fill("..");
+  return [...up, ...imageSegments.slice(common)].join("/");
+}
+
+export function figureSnippet(path: string, mainFilePath?: string | null) {
+  const relativePath = relativePathFromMain(path, mainFilePath);
+  return `\\begin{figure}[t]\n  \\centering\n  \\includegraphics[width=\\linewidth]{${relativePath}}\n  \\caption{}\n  \\label{fig:}\n\\end{figure}`;
 }

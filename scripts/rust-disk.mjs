@@ -80,10 +80,39 @@ function directorySize(path) {
   return bytes;
 }
 
+// Shared targets also contain artifacts belonging to other projects.
+export function orchestraArtifactSize(target) {
+  const visit = (path, owned = false) => {
+    let bytes = 0;
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      const child = join(path, entry.name);
+      const belongs = owned || /^(?:lib)?orchestratex(?:[-_.]|$)/i.test(entry.name);
+      if (entry.isDirectory()) bytes += visit(child, belongs);
+      else if (belongs && entry.isFile()) bytes += lstatSync(child).size;
+    }
+    return bytes;
+  };
+  return visit(target);
+}
+
+export function windowsCleanArgs(target, options = {}) {
+  return isSafeWindowsFullCleanTarget(target, options)
+    ? ["clean"]
+    : ["clean", "-p", "orchestratex"];
+}
+
 function windowsDiskUsage() {
   const location = windowsTargetLocation();
   const { bavail, bsize } = statfsSync(location);
-  return { target: location === targetDir ? directorySize(targetDir) : 0, free: bavail * bsize };
+  return {
+    target:
+      location === targetDir
+        ? isSafeWindowsFullCleanTarget(targetDir)
+          ? directorySize(targetDir)
+          : orchestraArtifactSize(targetDir)
+        : 0,
+    free: bavail * bsize,
+  };
 }
 
 function windowsClean() {
@@ -92,7 +121,7 @@ function windowsClean() {
   if (!fullClean) {
     console.log(`Cleaning OrchestraTeX artifacts in CARGO_TARGET_DIR (${targetDir}).`);
   }
-  const args = fullClean ? ["clean"] : ["clean", "-p", "orchestratex"];
+  const args = windowsCleanArgs(targetDir);
   run("cargo", args, tauriDir, {
     ...windowsBuildEnv(),
     CARGO_BUILD_BUILD_DIR: targetDir,

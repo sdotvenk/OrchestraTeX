@@ -62,12 +62,14 @@ type Props = {
   onUndoEdit?: (edit: AttributedEdit) => void;
   pendingSnippet?: {
     id: number;
+    filePath: string;
     before: string;
     after: string;
     placeholder?: string;
     replaceSelection?: boolean;
     addGraphicx?: boolean;
   } | null;
+  onSnippetConsumed?: (id: number) => void;
 };
 
 type VimModeController = {
@@ -170,6 +172,7 @@ export const MonacoEditor = memo(function MonacoEditor({
   onKeepEdit,
   onUndoEdit,
   pendingSnippet,
+  onSnippetConsumed,
 }: Props) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const focusEditor = useCallback(() => editorRef.current?.focus(), []);
@@ -211,6 +214,7 @@ export const MonacoEditor = memo(function MonacoEditor({
   }));
 
   const pendingGoToLineRef = useRef<number>(0);
+  const consumedSnippetRef = useRef<number | null>(null);
 
   const handleEditorDidMount: OnMount = useCallback((editor, monaco) => {
     editorRef.current = editor;
@@ -635,12 +639,20 @@ export const MonacoEditor = memo(function MonacoEditor({
   }, []);
 
   useEffect(() => {
-    if (!pendingSnippet) return;
+    if (
+      !pendingSnippet ||
+      !editorReady ||
+      pendingSnippet.filePath !== filePath ||
+      consumedSnippetRef.current === pendingSnippet.id
+    )
+      return;
     const ed = editorRef.current;
     if (!ed) return;
     const model = ed.getModel();
     const selection = ed.getSelection();
     if (!model || !selection) return;
+    consumedSnippetRef.current = pendingSnippet.id;
+    onSnippetConsumed?.(pendingSnippet.id);
     if (pendingSnippet.addGraphicx) {
       const marker = /\\begin\s*\{document\}/.exec(model.getValue());
       if (!marker) return;
@@ -684,7 +696,7 @@ export const MonacoEditor = memo(function MonacoEditor({
       ed.setPosition(model.getPositionAt(startOffset));
     }
     ed.focus();
-  }, [pendingSnippet]);
+  }, [pendingSnippet, editorReady, filePath, onSnippetConsumed]);
 
   const pendingEdits = attributedEdits?.filter((edit) => edit.status === "pending");
 

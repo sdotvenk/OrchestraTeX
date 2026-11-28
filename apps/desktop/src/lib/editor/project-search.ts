@@ -15,8 +15,10 @@ export function createSearchPattern(query: string, options: SearchOptions): RegE
 
 export function findLineMatches(line: string, pattern: RegExp): { start: number; end: number }[] {
   pattern.lastIndex = 0;
-  return Array.from(line.matchAll(pattern), (match) => ({
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
+  const matches: { start: number; end: number }[] = [];
+  for (const match of line.matchAll(pattern)) {
+    matches.push({ start: match.index, end: match.index + match[0].length });
+    if (matches.length >= 100) break;
+  }
+  return matches;
 }

@@ -9,6 +9,7 @@ type Props = {
   bibFiles: string[];
   labels: LabelEntry[];
   images: string[];
+  mainFile?: string | null;
   preamble: string;
   onInsert: (
     before: string,
@@ -24,6 +25,7 @@ export function QuickInsert({
   bibFiles,
   labels,
   images,
+  mainFile,
   preamble,
   onInsert,
   onAddGraphicx,
@@ -216,7 +218,7 @@ export function QuickInsert({
                   type="button"
                   className={`${button} font-mono`}
                   key={path}
-                  onClick={() => insert(figureSnippet(path))}
+                  onClick={() => insert(figureSnippet(path, mainFile))}
                 >
                   {path}
                 </button>

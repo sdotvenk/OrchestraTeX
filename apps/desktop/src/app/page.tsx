@@ -466,6 +466,7 @@ export default function EditorPage() {
   const [visualMode, setVisualMode] = useState(false);
   const [pendingSnippet, setPendingSnippet] = useState<{
     id: number;
+    filePath: string;
     before: string;
     after: string;
     placeholder?: string;
@@ -475,17 +476,19 @@ export default function EditorPage() {
   const snippetCounterRef = useRef(0);
   const triggerLatexSnippet = useCallback(
     (before: string, after: string, placeholder?: string, replaceSelection?: boolean) => {
+      if (!selectedFile) return;
       if (visualMode) setVisualMode(false);
       snippetCounterRef.current += 1;
       setPendingSnippet({
         id: snippetCounterRef.current,
+        filePath: selectedFile,
         before,
         after,
         placeholder,
         replaceSelection,
       });
     },
-    [visualMode],
+    [visualMode, selectedFile],
   );
   const [livePreviewWidth, setLivePreviewWidth] = useState(() => {
     if (typeof window !== "undefined") {
@@ -907,6 +910,16 @@ export default function EditorPage() {
   const threePaneChromeBudget = (showSidebar ? sidebarWidth + 14 : 0) + 48;
   const canFitThreePanes =
     windowWidth >= threePaneChromeBudget + 360 + threePaneAgentWidth + threePanePdfWidth;
+  const maxPreviewWidth = Math.max(
+    0,
+    Math.min(
+      Math.floor(windowWidth * 0.55),
+      showRightPanel
+        ? Math.min(420, windowWidth - threePaneChromeBudget - 360 - threePaneAgentWidth)
+        : Infinity,
+    ),
+  );
+  const minPreviewWidth = Math.min(280, maxPreviewWidth);
   const showLivePreviewEffective = showLivePreview && (!showRightPanel || canFitThreePanes);
   const maxDockedWidth = Math.max(380, windowWidth - (showSidebar ? sidebarWidth : 0) - 420);
   const effectiveResizeRightWidth = showLivePreviewEffective
@@ -1052,6 +1065,25 @@ export default function EditorPage() {
     setShowSidebar(next);
     saveSidebar(next, sidebarWidth);
   }, [saveSidebar, showSidebar, sidebarWidth]);
+
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+  useEffect(() => {
+    const openSearch = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "f" &&
+        daemon.projectPath
+      ) {
+        event.preventDefault();
+        setWorkspaceView("write");
+        setShowSidebar(true);
+        setSearchFocusRequest((value) => value + 1);
+      }
+    };
+    window.addEventListener("keydown", openSearch);
+    return () => window.removeEventListener("keydown", openSearch);
+  }, [daemon.projectPath]);
 
   useEffect(() => {
     localStorage.setItem("rightPanelWidth", String(rightPanelWidth));
@@ -1234,8 +1266,8 @@ export default function EditorPage() {
       );
     } else {
       livePreviewWidthRef.current = Math.min(
-        Math.min(Math.floor(window.innerWidth * 0.55), showRightPanel ? 420 : Infinity),
-        Math.max(280, drag.startWidth - delta),
+        maxPreviewWidth,
+        Math.max(minPreviewWidth, drag.startWidth - delta),
       );
       document.documentElement.style.setProperty(
         "--preview-panel-width",
@@ -1246,7 +1278,7 @@ export default function EditorPage() {
         String(livePreviewWidthRef.current / drag.startWidth),
       );
     }
-  }, [showRightPanel, showLivePreviewEffective, maxDockedWidth]);
+  }, [showLivePreviewEffective, maxDockedWidth, maxPreviewWidth, minPreviewWidth]);
 
   const startResize = useCallback(
     (panel: "sidebar" | "right" | "preview", event: React.PointerEvent<HTMLDivElement>) => {
@@ -3792,6 +3824,13 @@ export default function EditorPage() {
               daemon.projectPath ?? "",
               /\.(?:png|jpe?g|pdf|eps)$/i,
             )}
+            mainFile={
+              latexSettings.settings.mainFile
+                ? ((daemon.projectPath
+                    ? projectRelativePath(daemon.projectPath, latexSettings.settings.mainFile)
+                    : null) ?? latexSettings.settings.mainFile)
+                : null
+            }
             preamble={mainPreamble}
             onInsert={triggerLatexSnippet}
             onAddGraphicx={() => {
@@ -3968,6 +4007,9 @@ export default function EditorPage() {
                   editorTheme={editorSettings.editorTheme}
                   goToLine={pendingGoToLine}
                   pendingSnippet={pendingSnippet}
+                  onSnippetConsumed={(id) =>
+                    setPendingSnippet((current) => (current?.id === id ? null : current))
+                  }
                   className="h-full"
                 />
               )}
@@ -4562,6 +4604,7 @@ export default function EditorPage() {
                         {/* 1. FILES */}
                         <div className="flex-1 min-h-[120px] flex flex-col overflow-hidden">
                           <FileSidebarPanel
+                            searchFocusRequest={searchFocusRequest}
                             projectPath={daemon.projectPath}
                             files={daemon.files}
                             selectedFile={selectedFile}
@@ -5066,13 +5109,37 @@ export default function EditorPage() {
                     daemon.projectPath && (
                       <>
                         <div className="relative group w-1 flex-shrink-0 -mx-1">
+                          {/* biome-ignore lint/a11y/useSemanticElements: A focusable interactive splitter requires the separator role. */}
                           <div
+                            role="separator"
+                            aria-label="Resize PDF preview"
+                            aria-orientation="vertical"
+                            aria-valuemin={minPreviewWidth}
+                            aria-valuemax={maxPreviewWidth}
+                            aria-valuenow={Math.min(
+                              maxPreviewWidth,
+                              Math.max(minPreviewWidth, livePreviewWidth),
+                            )}
+                            tabIndex={0}
+                            onKeyDown={(event) => {
+                              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                              event.preventDefault();
+                              setLivePreviewWidth((width) =>
+                                Math.min(
+                                  maxPreviewWidth,
+                                  Math.max(
+                                    minPreviewWidth,
+                                    width + (event.key === "ArrowLeft" ? 10 : -10),
+                                  ),
+                                ),
+                              );
+                            }}
                             onPointerDown={(event) => startResize("preview", event)}
                             onPointerMove={handleResizeDrag}
                             onPointerUp={endResize}
                             onPointerCancel={endResize}
                             onLostPointerCapture={endResize}
-                            className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none"
+                            className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
                           />
                           <div
                             className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
@@ -5099,7 +5166,7 @@ export default function EditorPage() {
                                     width: "var(--preview-original-width)",
                                     height: "100%",
                                     transformOrigin: "top left",
-                                    transform: "scaleX(var(--preview-drag-scale))",
+                                    transform: "scale(var(--preview-drag-scale))",
                                     pointerEvents: "none",
                                   }
                                 : {

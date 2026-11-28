@@ -49,7 +49,7 @@ function rangesOverlap(a: IRange, b: IRange): boolean {
 }
 
 // Module-level store shared across Monaco instances so split panes stay in sync.
-// Keyed by model URI -> (marker.message -> StoredMisspelling) so quick fixes survive line/col shifts after edits.
+// Keyed by model URI and marker message; invalidated as soon as the model changes.
 const modelMisspellings = new Map<string, Map<string, StoredMisspelling>>();
 const modelDocumentIds = new Map<string, string>();
 const activeControllers = new Set<{
@@ -114,8 +114,7 @@ function notifyWordAccepted(word: string, documentId?: string) {
 }
 
 export function buildSpellcheckCodeActions(
-  modelUri: editor.ITextModel["uri"],
-  versionId: number,
+  model: Pick<editor.ITextModel, "uri" | "getVersionId" | "getValueInRange">,
   matchingMarkers: readonly editor.IMarkerData[],
   stored: ReadonlyMap<string, StoredMisspelling>,
   documentId: string | null,
@@ -133,6 +132,8 @@ export function buildSpellcheckCodeActions(
       endColumn: marker.endColumn,
     };
 
+    if (model.getValueInRange(markerRange) !== entry.word) continue;
+
     entry.suggestions.forEach((suggestion, index) => {
       actions.push({
         title: `Replace with "${suggestion}"`,
@@ -142,9 +143,9 @@ export function buildSpellcheckCodeActions(
         edit: {
           edits: [
             {
-              resource: modelUri,
+              resource: model.uri,
               textEdit: { range: markerRange, text: suggestion },
-              versionId,
+              versionId: model.getVersionId(),
             },
           ],
         },
@@ -228,13 +229,7 @@ function ensureSpellcheckProviders(monaco: Monaco) {
             .filter((m: editor.IMarker) => rangesOverlap(m, range));
 
     const documentId = modelDocumentIds.get(uriKey) ?? uriKey;
-    const actions = buildSpellcheckCodeActions(
-      model.uri,
-      model.getVersionId(),
-      matchingMarkers,
-      stored,
-      documentId,
-    );
+    const actions = buildSpellcheckCodeActions(model, matchingMarkers, stored, documentId);
 
     return { actions, dispose: () => {} };
   };
@@ -273,6 +268,8 @@ export function attachMonacoSpellcheck(
   let lastCheckedVersion = -1;
   let lastCheckedStartLine = -1;
   let lastCheckedEndLine = -1;
+  let cachedSourceVersion = -1;
+  let cachedSource = "";
 
   const resolveDocumentId = (model: editor.ITextModel) => documentId || model.uri.toString();
   const initialModel = ed.getModel();
@@ -319,13 +316,17 @@ export function attachMonacoSpellcheck(
       return;
     }
 
-    const startOffset = model.getOffsetAt({ lineNumber: band.bufferedStart, column: 1 });
+    const startOffset = model.getOffsetAt({ lineNumber: band.visibleStart, column: 1 });
     const endOffset = model.getOffsetAt({
       lineNumber: band.bufferedEnd,
       column: model.getLineMaxColumn(band.bufferedEnd),
     });
 
-    const source = model.getValue();
+    if (cachedSourceVersion !== version) {
+      cachedSource = model.getValue();
+      cachedSourceVersion = version;
+    }
+    const source = cachedSource;
     const payload: SpellcheckPayload =
       language === "latex"
         ? extractLatexProse(source, { startOffset, endOffset, maxChars: MAX_CHECK_CHARS })
@@ -336,8 +337,8 @@ export function attachMonacoSpellcheck(
 
     if (!payload.text.trim()) {
       lastCheckedVersion = version;
-      lastCheckedStartLine = band.bufferedStart;
-      lastCheckedEndLine = band.bufferedEnd;
+      lastCheckedStartLine = band.visibleStart;
+      lastCheckedEndLine = band.visibleStart;
       clearModelSpellcheckMarkers(monaco, model);
       return;
     }
@@ -352,8 +353,12 @@ export function attachMonacoSpellcheck(
     }
 
     lastCheckedVersion = version;
-    lastCheckedStartLine = band.bufferedStart;
-    lastCheckedEndLine = band.bufferedEnd;
+    lastCheckedStartLine = band.visibleStart;
+    // Only claim coverage through the last emitted span. A payload may stop
+    // short of the character limit when the next word does not fit.
+    lastCheckedEndLine = model.getPositionAt(
+      payload.segments.at(-1)?.origEnd ?? startOffset,
+    ).lineNumber;
 
     const uriKey = model.uri.toString();
     const entries = new Map<string, StoredMisspelling>();
@@ -378,7 +383,7 @@ export function attachMonacoSpellcheck(
         endLineNumber: endPos.lineNumber,
         endColumn: endPos.column,
         message,
-        severity: monaco.MarkerSeverity.Info,
+        severity: monaco.MarkerSeverity.Warning,
         source: "Spellcheck",
       };
 
@@ -436,6 +441,8 @@ export function attachMonacoSpellcheck(
 
   const contentSub = ed.onDidChangeModelContent(() => {
     lastCheckedVersion = -1;
+    requestSeq++;
+    clearModelSpellcheckMarkers(monaco, ed.getModel());
     scheduleCheck(EDIT_DEBOUNCE_MS, true);
   });
 

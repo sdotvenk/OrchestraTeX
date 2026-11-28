@@ -13,7 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { type ComponentProps, useEffect, useMemo, useRef, useState } from "react";
 import { EditorErrorBoundary } from "@/components/editor/editor-error-boundary";
 import { type FileOperations, FileTree, type FileVoiceDot } from "@/components/editor/file-tree";
-import { createSearchPattern, findLineMatches } from "@/lib/editor/project-search";
+import { createSearchPattern } from "@/lib/editor/project-search";
 
 type FileSidebarPanelProps = Pick<
   ComponentProps<typeof FileTree>,
@@ -26,6 +26,7 @@ type FileSidebarPanelProps = Pick<
   | "errorCountByPath"
   | "activeProviderId"
 > & {
+  searchFocusRequest: number;
   projectPath: string | null;
   files: FileNode[];
   selectedFile?: string;
@@ -41,6 +42,7 @@ type FileSidebarPanelProps = Pick<
 };
 
 export function FileSidebarPanel({
+  searchFocusRequest,
   projectPath,
   files,
   selectedFile,
@@ -80,6 +82,7 @@ export function FileSidebarPanel({
 
   useEffect(() => {
     let cancelled = false;
+    let worker: Worker | null = null;
     if (!pattern || !projectPath) {
       setResults([]);
       setSearching(false);
@@ -103,25 +106,31 @@ export function FileSidebarPanel({
       visit(files);
       void (async () => {
         const found: typeof results = [];
-        // Bounded batches avoid opening an entire large project at once.
-        for (let i = 0; i < paths.length && !cancelled; i += 16) {
-          const batch = await Promise.all(
-            paths.slice(i, i + 16).map(async (path) => {
-              try {
-                return { path, text: await readFile(path) };
-              } catch {
-                return { path, text: null };
-              }
-            }),
-          );
-          for (const file of batch) {
-            file.text?.split(/\r?\n/).forEach((text, index) => {
-              const matches = findLineMatches(text, pattern);
-              if (matches.length && found.length < 1000)
-                found.push({ path: file.path, line: index + 1, text, matches });
-            });
+        worker = new Worker(new URL("../../lib/editor/project-search.worker.ts", import.meta.url));
+        for (const path of paths) {
+          if (cancelled || found.length >= 1000) break;
+          let text: string | null;
+          try {
+            text = await readFile(path);
+          } catch {
+            text = null;
           }
+          if (cancelled) break;
+          if (text === null) continue;
+          const matches = await new Promise<typeof results>((resolve) => {
+            if (!worker) return resolve([]);
+            worker.onmessage = (event: MessageEvent<typeof results>) => resolve(event.data);
+            worker.postMessage({
+              path,
+              text,
+              query: searchQuery,
+              options: { regex, matchCase, wholeWord },
+              limit: 1000 - found.length,
+            });
+          });
+          found.push(...matches);
         }
+        worker?.terminate();
         if (!cancelled) {
           setResults(found);
           setSearching(false);
@@ -131,20 +140,16 @@ export function FileSidebarPanel({
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      worker?.terminate();
     };
-  }, [pattern, files, projectPath, readFile]);
+  }, [pattern, files, projectPath, readFile, searchQuery, regex, matchCase, wholeWord]);
 
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+    if (searchFocusRequest > 0) {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    }
+  }, [searchFocusRequest]);
 
   if (!projectPath) {
     return (
@@ -270,24 +275,18 @@ export function FileSidebarPanel({
                 {result.path}:{result.line}
               </span>
               <span className="block truncate">
-                {
-                  result.matches.reduce<{ nodes: React.ReactNode[]; end: number }>(
-                    (acc, match) => ({
-                      nodes: [
-                        ...acc.nodes,
-                        result.text.slice(acc.end, match.start),
-                        <mark
-                          key={`${match.start}:${match.end}`}
-                          className="bg-accent-soft text-foreground"
-                        >
-                          {result.text.slice(match.start, match.end)}
-                        </mark>,
-                      ],
-                      end: match.end,
-                    }),
-                    { nodes: [], end: 0 },
-                  ).nodes
-                }
+                {result.matches.flatMap((match, index) => [
+                  result.text.slice(
+                    index === 0 ? 0 : (result.matches[index - 1]?.end ?? 0),
+                    match.start,
+                  ),
+                  <mark
+                    key={`${match.start}:${match.end}`}
+                    className="bg-accent-soft text-foreground"
+                  >
+                    {result.text.slice(match.start, match.end)}
+                  </mark>,
+                ])}
                 {result.text.slice(result.matches.at(-1)?.end ?? 0)}
               </span>
             </button>

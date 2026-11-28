@@ -212,7 +212,7 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 
 | # | Task | Chat mode reuse | Model |
 |---|---|---|---|
-| A | Regex search; scrollable command autocomplete from Overleaf's published frequency data | – | terra |
+| A | Regex search; scrollable command autocomplete with a hand-curated, approximate frequency ranking | – | terra |
 | B | Spellcheck via macOS `NSSpellChecker` in Rust, skipping commands/maths/comments, shown as editor warnings | Composer | sol |
 | C | Collapsible file sidebar; smooth PDF resize (CSS-only during drag, re-render on release) | Side PDF panel | terra |
 | D | Quick insert: table grid, citations from `.bib`, figure and equation snippets | – | terra |
