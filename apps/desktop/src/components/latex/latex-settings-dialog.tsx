@@ -10,6 +10,7 @@ import {
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Tabs from "@radix-ui/react-tabs";
 import { getVersion } from "@tauri-apps/api/app";
+import { platform } from "@tauri-apps/plugin-os";
 import { useCallback, useEffect, useId, useState } from "react";
 import { ProviderIcon } from "@/components/agent/icons";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -305,7 +306,20 @@ export function LaTeXSettingsDialog({
   initialTab = "build",
 }: LaTeXSettingsDialogProps) {
   const [activeTab, setActiveTab] = useState<string>(initialTab);
+  const [isMacOS, setIsMacOS] = useState(false);
   const canResetActiveTab = activeTab === "build" || activeTab === "editor";
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && "__TAURI_OS_PLUGIN_INTERNALS__" in window) {
+      try {
+        setIsMacOS(platform() === "macos");
+        return;
+      } catch {
+        // Fall through on non-Tauri runtimes
+      }
+    }
+    setIsMacOS(false);
+  }, []);
 
   useEffect(() => {
     if (!open || activeTab !== "agents" || !onEnsureAgentProviders) return;
@@ -711,20 +725,22 @@ export function LaTeXSettingsDialog({
 
               <SectionHeader>Editing</SectionHeader>
 
-              <div className="flex items-center justify-between gap-4 py-2">
-                <div>
-                  <span className={ROW_LABEL}>Spellcheck</span>
-                  <p className={ROW_HINT}>
-                    Underline misspelled LaTeX prose using macOS spellcheck (follows system
-                    language)
-                  </p>
+              {isMacOS && (
+                <div className="flex items-center justify-between gap-4 py-2">
+                  <div>
+                    <span className={ROW_LABEL}>Spellcheck</span>
+                    <p className={ROW_HINT}>
+                      Underline misspelled LaTeX prose using macOS spellcheck (follows system
+                      language)
+                    </p>
+                  </div>
+                  <Switch
+                    checked={editorSettings.spellCheck}
+                    onCheckedChange={(v) => onUpdateEditorSettings({ spellCheck: v })}
+                    aria-label="Enable spellcheck"
+                  />
                 </div>
-                <Switch
-                  checked={editorSettings.spellCheck}
-                  onCheckedChange={(v) => onUpdateEditorSettings({ spellCheck: v })}
-                  aria-label="Enable spellcheck"
-                />
-              </div>
+              )}
 
               <SelectField
                 label="Tab size"

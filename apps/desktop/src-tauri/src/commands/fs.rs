@@ -58,6 +58,13 @@ pub(crate) fn validate_path_within_project(path: &str, project_path: &str) -> Re
 }
 
 pub(crate) fn canonical_project_path(path: &Path, project_path: &str) -> Result<PathBuf, String> {
+    canonical_project_path_with_root(path, project_path).map(|(_, canonical)| canonical)
+}
+
+pub(crate) fn canonical_project_path_with_root(
+    path: &Path,
+    project_path: &str,
+) -> Result<(PathBuf, PathBuf), String> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err("Invalid absolute project path".into());
     }
@@ -86,7 +93,7 @@ pub(crate) fn canonical_project_path(path: &Path, project_path: &str) -> Result<
     }
     let mut canonical = canonical;
     canonical.extend(missing.into_iter().rev());
-    Ok(canonical)
+    Ok((root, canonical))
 }
 
 const IGNORED_DIRS: &[&str] = &[
@@ -449,9 +456,14 @@ fn copy_project_file(project: &Path, source: &Path, dest: &Path) -> io::Result<(
         return Ok(());
     }
 
-    let root = open_absolute_directory(project)?;
-    let source = source.strip_prefix(project).map_err(io::Error::other)?;
-    let dest = dest.strip_prefix(project).map_err(io::Error::other)?;
+    let canonical_root = dunce::canonicalize(project)?;
+    let root = open_absolute_directory(&canonical_root)?;
+    let source = source
+        .strip_prefix(&canonical_root)
+        .map_err(io::Error::other)?;
+    let dest = dest
+        .strip_prefix(&canonical_root)
+        .map_err(io::Error::other)?;
     copy_file_relative((&root, source), (&root, dest), true)
 }
 
@@ -468,8 +480,11 @@ fn write_file_relative(
 }
 
 pub(crate) fn write_project_file(project: &Path, path: &Path, content: &[u8]) -> io::Result<()> {
-    let root = open_absolute_directory(project)?;
-    let relative = path.strip_prefix(project).map_err(io::Error::other)?;
+    let canonical_root = dunce::canonicalize(project)?;
+    let root = open_absolute_directory(&canonical_root)?;
+    let relative = path
+        .strip_prefix(&canonical_root)
+        .map_err(io::Error::other)?;
     write_file_relative(&root, relative, content, true)
 }
 
@@ -481,9 +496,9 @@ pub async fn copy_file_to_path(
 ) -> Result<(), String> {
     let _write_guard = PROJECT_WRITES.lock().await;
     let project = open_project_path(&state)?;
-    let source = canonical_project_path(Path::new(&source_path), &project)?;
+    let (canonical_root, source) = canonical_project_path_with_root(Path::new(&source_path), &project)?;
     let dest = canonical_project_path(Path::new(&dest_path), &project)?;
-    tokio::task::spawn_blocking(move || copy_project_file(Path::new(&project), &source, &dest))
+    tokio::task::spawn_blocking(move || copy_project_file(&canonical_root, &source, &dest))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
@@ -553,14 +568,15 @@ pub async fn export_project_pdf(
     if open_project_path(&state)? != project {
         return Err("The active project changed".into());
     }
-    let source = canonical_project_path(source, &project)?;
+    let (canonical_root, source) = canonical_project_path_with_root(source, &project)?;
     if source == dest {
         return Ok(true);
     }
     tokio::task::spawn_blocking(move || {
-        let project = Path::new(&project);
-        let root = open_absolute_directory(project)?;
-        let source = source.strip_prefix(project).map_err(io::Error::other)?;
+        let root = open_absolute_directory(&canonical_root)?;
+        let source = source
+            .strip_prefix(&canonical_root)
+            .map_err(io::Error::other)?;
         let (volume, dest) = open_path_volume(&dest)?;
         copy_file_relative((&root, source), (&volume, dest), false)
     })
@@ -622,7 +638,8 @@ pub async fn import_external_file(
         return Ok(Vec::new());
     }
     tokio::task::spawn_blocking(move || {
-        let root = open_absolute_directory(Path::new(&project)).map_err(|e| e.to_string())?;
+        let canonical_root = dunce::canonicalize(&project).map_err(|e| e.to_string())?;
+        let root = open_absolute_directory(&canonical_root).map_err(|e| e.to_string())?;
         let mut imported = Vec::new();
         for source in selected {
             let source = source.into_path().map_err(|e| e.to_string())?;
@@ -634,12 +651,14 @@ pub async fn import_external_file(
                 let (volume, source) =
                     open_path_volume(&canonical_source).map_err(|e| e.to_string())?;
                 let relative = canonical_dest
-                    .strip_prefix(&project)
+                    .strip_prefix(&canonical_root)
                     .map_err(|e| e.to_string())?;
                 copy_file_relative((&volume, source), (&root, relative), true)
                     .map_err(|e| e.to_string())?;
             }
-            let relative = dest.strip_prefix(&project).map_err(|e| e.to_string())?;
+            let relative = canonical_dest
+                .strip_prefix(&canonical_root)
+                .map_err(|e| e.to_string())?;
             imported.push(relative.to_string_lossy().replace('\\', "/"));
         }
         Ok(imported)
@@ -808,17 +827,17 @@ async fn duplicate_file_inner(project_path: &str, path: &str) -> Result<String, 
     let project_path = project_path.to_owned();
     let path = PathBuf::from(path);
     tokio::task::spawn_blocking(move || {
-        let tree = open_absolute_directory(Path::new(&project_path)).map_err(|e| e.to_string())?;
         if path.components().any(|part| part == Component::ParentDir) {
             return Err("Invalid project path".into());
         }
         let source = Path::new(&project_path).join(path);
-        let parent = canonical_project_path(
+        let (canonical_root, parent) = canonical_project_path_with_root(
             source.parent().ok_or("Invalid parent directory")?,
             &project_path,
         )?;
+        let tree = open_absolute_directory(&canonical_root).map_err(|e| e.to_string())?;
         let relative = parent
-            .strip_prefix(&project_path)
+            .strip_prefix(&canonical_root)
             .map_err(|e| e.to_string())?;
         let directory =
             open_relative_directory(&tree, relative, false).map_err(|e| e.to_string())?;
@@ -1729,6 +1748,55 @@ mod tests {
         symlink(&outside, &parent).unwrap();
         assert!(write_project_file(&project, &validated, b"project").is_err());
         assert_eq!(fs::read_to_string(outside_file).unwrap(), "outside");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_project_root_supports_write_copy_and_duplicate() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new().unwrap();
+        let real_project = temp.path().join("real_project");
+        let outside = temp.path().join("outside");
+        let link_project = temp.path().join("link_project");
+        fs::create_dir_all(real_project.join("sections")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("secret.tex"), "secret").unwrap();
+        symlink(&real_project, &link_project).unwrap();
+        symlink(outside.join("secret.tex"), real_project.join("escape.tex")).unwrap();
+
+        let link_root_str = link_project.to_string_lossy().into_owned();
+        let target = link_project.join("sections/draft.tex");
+        let (canonical_root, validated) =
+            canonical_project_path_with_root(&target, &link_root_str).unwrap();
+        assert_eq!(canonical_root, dunce::canonicalize(&real_project).unwrap());
+
+        write_project_file(&link_project, &validated, b"draft content").unwrap();
+        assert_eq!(
+            fs::read_to_string(real_project.join("sections/draft.tex")).unwrap(),
+            "draft content"
+        );
+
+        let copied = link_project.join("sections/copied.tex");
+        let validated_copy = canonical_project_path(&copied, &link_root_str).unwrap();
+        copy_project_file(&link_project, &validated, &validated_copy).unwrap();
+        assert_eq!(
+            fs::read_to_string(real_project.join("sections/copied.tex")).unwrap(),
+            "draft content"
+        );
+
+        let duplicate = duplicate_file_inner(&link_root_str, "sections/draft.tex")
+            .await
+            .unwrap();
+        assert_eq!(duplicate, "sections/draft copy.tex");
+        assert_eq!(
+            fs::read_to_string(real_project.join("sections/draft copy.tex")).unwrap(),
+            "draft content"
+        );
+
+        assert!(duplicate_file_inner(&link_root_str, "escape.tex")
+            .await
+            .is_err());
     }
 
     #[tokio::test]

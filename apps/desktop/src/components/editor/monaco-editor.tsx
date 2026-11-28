@@ -568,7 +568,7 @@ export const MonacoEditor = memo(function MonacoEditor({
       return;
     }
 
-    const disposable = attachMonacoSpellcheck(monaco, ed, detectedLanguage);
+    const disposable = attachMonacoSpellcheck(monaco, ed, detectedLanguage, filePath);
     return () => {
       disposable.dispose();
     };

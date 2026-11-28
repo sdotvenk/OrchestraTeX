@@ -30,22 +30,9 @@ const SCROLL_DEBOUNCE_MS = 250;
 const VISIBLE_LINE_BUFFER = 40;
 const MAX_CHECK_CHARS = 16_000;
 
-interface StoredMisspelling {
+export interface StoredMisspelling {
   word: string;
   suggestions: string[];
-  startLineNumber: number;
-  startColumn: number;
-  endLineNumber: number;
-  endColumn: number;
-}
-
-function markerKey(range: {
-  startLineNumber: number;
-  startColumn: number;
-  endLineNumber: number;
-  endColumn: number;
-}): string {
-  return `${range.startLineNumber}:${range.startColumn}:${range.endLineNumber}:${range.endColumn}`;
 }
 
 function rangesOverlap(a: IRange, b: IRange): boolean {
@@ -61,9 +48,12 @@ function rangesOverlap(a: IRange, b: IRange): boolean {
   return true;
 }
 
-// Module-level store shared across Monaco instances so split panes stay in sync
+// Module-level store shared across Monaco instances so split panes stay in sync.
+// Keyed by model URI -> (marker.message -> StoredMisspelling) so quick fixes survive line/col shifts after edits.
 const modelMisspellings = new Map<string, Map<string, StoredMisspelling>>();
+const modelDocumentIds = new Map<string, string>();
 const activeControllers = new Set<{
+  documentId: string;
   removeWord: (word: string) => void;
   recheckNow: () => void;
 }>();
@@ -77,12 +67,17 @@ function isTauriRuntime(): boolean {
 export async function spellcheckText(
   text: string,
   language: string | null = null,
+  documentId: string | null = null,
 ): Promise<SpellcheckResponse> {
   if (!isTauriRuntime() || backendSupported === false) {
     return { supported: false, misspellings: [] };
   }
   try {
-    const response = await invoke<SpellcheckResponse>("spellcheck_text", { text, language });
+    const response = await invoke<SpellcheckResponse>("spellcheck_text", {
+      text,
+      language,
+      documentId,
+    });
     backendSupported = response.supported;
     return response;
   } catch {
@@ -99,19 +94,89 @@ export async function spellcheckLearnWord(word: string): Promise<void> {
   }
 }
 
-export async function spellcheckIgnoreWord(word: string): Promise<void> {
+export async function spellcheckIgnoreWord(
+  word: string,
+  documentId: string | null = null,
+): Promise<void> {
   if (!isTauriRuntime() || backendSupported === false) return;
   try {
-    await invoke("spellcheck_ignore_word", { word });
+    await invoke("spellcheck_ignore_word", { word, documentId });
   } catch {
     // Ignore errors when spellcheck backend is unavailable
   }
 }
 
-function notifyWordAccepted(word: string) {
+function notifyWordAccepted(word: string, documentId?: string) {
   for (const controller of activeControllers) {
+    if (documentId !== undefined && controller.documentId !== documentId) continue;
     controller.removeWord(word);
   }
+}
+
+export function buildSpellcheckCodeActions(
+  modelUri: editor.ITextModel["uri"],
+  versionId: number,
+  matchingMarkers: readonly editor.IMarkerData[],
+  stored: ReadonlyMap<string, StoredMisspelling>,
+  documentId: string | null,
+): languages.CodeAction[] {
+  const actions: languages.CodeAction[] = [];
+
+  for (const marker of matchingMarkers) {
+    const entry = stored.get(marker.message);
+    if (!entry) continue;
+
+    const markerRange: IRange = {
+      startLineNumber: marker.startLineNumber,
+      startColumn: marker.startColumn,
+      endLineNumber: marker.endLineNumber,
+      endColumn: marker.endColumn,
+    };
+
+    entry.suggestions.forEach((suggestion, index) => {
+      actions.push({
+        title: `Replace with "${suggestion}"`,
+        kind: "quickfix",
+        diagnostics: [marker],
+        isPreferred: index === 0,
+        edit: {
+          edits: [
+            {
+              resource: modelUri,
+              textEdit: { range: markerRange, text: suggestion },
+              versionId,
+            },
+          ],
+        },
+      });
+    });
+
+    actions.push({
+      title: `Learn "${entry.word}" (add to macOS dictionary)`,
+      kind: "quickfix",
+      diagnostics: [marker],
+      command: {
+        id: LEARN_WORD_COMMAND,
+        title: `Learn "${entry.word}" (add to macOS dictionary)`,
+        tooltip: "Adds this word to the macOS system dictionary",
+        arguments: [entry.word],
+      },
+    });
+
+    actions.push({
+      title: `Ignore "${entry.word}"`,
+      kind: "quickfix",
+      diagnostics: [marker],
+      command: {
+        id: IGNORE_WORD_COMMAND,
+        title: `Ignore "${entry.word}"`,
+        tooltip: "Ignores this word for the current document during this session",
+        arguments: [entry.word, documentId],
+      },
+    });
+  }
+
+  return actions;
 }
 
 function ensureSpellcheckProviders(monaco: Monaco) {
@@ -128,15 +193,20 @@ function ensureSpellcheckProviders(monaco: Monaco) {
     });
   });
 
-  monaco.editor.registerCommand(IGNORE_WORD_COMMAND, (_accessor: unknown, word?: unknown) => {
-    if (typeof word !== "string" || !word.trim()) return;
-    notifyWordAccepted(word);
-    void spellcheckIgnoreWord(word).then(() => {
-      for (const controller of activeControllers) {
-        controller.recheckNow();
-      }
-    });
-  });
+  monaco.editor.registerCommand(
+    IGNORE_WORD_COMMAND,
+    (_accessor: unknown, word?: unknown, documentId?: unknown) => {
+      if (typeof word !== "string" || !word.trim()) return;
+      const docKey = typeof documentId === "string" && documentId.trim() ? documentId : null;
+      notifyWordAccepted(word, docKey ?? undefined);
+      void spellcheckIgnoreWord(word, docKey).then(() => {
+        for (const controller of activeControllers) {
+          if (docKey !== null && controller.documentId !== docKey) continue;
+          controller.recheckNow();
+        }
+      });
+    },
+  );
 
   const provideCodeActions: languages.CodeActionProvider["provideCodeActions"] = (
     model,
@@ -157,59 +227,14 @@ function ensureSpellcheckProviders(monaco: Monaco) {
             .getModelMarkers({ owner: SPELLCHECK_OWNER, resource: model.uri })
             .filter((m: editor.IMarker) => rangesOverlap(m, range));
 
-    const actions: languages.CodeAction[] = [];
-
-    for (const marker of matchingMarkers) {
-      const entry = stored.get(markerKey(marker));
-      if (!entry) continue;
-
-      const markerRange: IRange = {
-        startLineNumber: marker.startLineNumber,
-        startColumn: marker.startColumn,
-        endLineNumber: marker.endLineNumber,
-        endColumn: marker.endColumn,
-      };
-
-      entry.suggestions.forEach((suggestion, index) => {
-        actions.push({
-          title: `Replace with "${suggestion}"`,
-          kind: "quickfix",
-          diagnostics: [marker],
-          isPreferred: index === 0,
-          edit: {
-            edits: [
-              {
-                resource: model.uri,
-                textEdit: { range: markerRange, text: suggestion },
-                versionId: model.getVersionId(),
-              },
-            ],
-          },
-        });
-      });
-
-      actions.push({
-        title: `Learn "${entry.word}"`,
-        kind: "quickfix",
-        diagnostics: [marker],
-        command: {
-          id: LEARN_WORD_COMMAND,
-          title: `Learn "${entry.word}"`,
-          arguments: [entry.word],
-        },
-      });
-
-      actions.push({
-        title: `Ignore "${entry.word}"`,
-        kind: "quickfix",
-        diagnostics: [marker],
-        command: {
-          id: IGNORE_WORD_COMMAND,
-          title: `Ignore "${entry.word}"`,
-          arguments: [entry.word],
-        },
-      });
-    }
+    const documentId = modelDocumentIds.get(uriKey) ?? uriKey;
+    const actions = buildSpellcheckCodeActions(
+      model.uri,
+      model.getVersionId(),
+      matchingMarkers,
+      stored,
+      documentId,
+    );
 
     return { actions, dispose: () => {} };
   };
@@ -228,7 +253,9 @@ export function isSpellcheckLanguage(language: string): boolean {
 
 export function clearModelSpellcheckMarkers(monaco: Monaco, model: editor.ITextModel | null) {
   if (!model) return;
-  modelMisspellings.delete(model.uri.toString());
+  const uriKey = model.uri.toString();
+  modelMisspellings.delete(uriKey);
+  modelDocumentIds.delete(uriKey);
   monaco.editor.setModelMarkers(model, SPELLCHECK_OWNER, []);
 }
 
@@ -236,6 +263,7 @@ export function attachMonacoSpellcheck(
   monaco: Monaco,
   ed: editor.IStandaloneCodeEditor,
   language: string,
+  documentId: string | null = null,
 ): IDisposable {
   ensureSpellcheckProviders(monaco);
 
@@ -245,6 +273,10 @@ export function attachMonacoSpellcheck(
   let lastCheckedVersion = -1;
   let lastCheckedStartLine = -1;
   let lastCheckedEndLine = -1;
+
+  const resolveDocumentId = (model: editor.ITextModel) => documentId || model.uri.toString();
+  const initialModel = ed.getModel();
+  const controllerDocId = documentId || (initialModel ? initialModel.uri.toString() : "default");
 
   const cancelTimer = () => {
     if (timer !== null) {
@@ -300,6 +332,7 @@ export function attachMonacoSpellcheck(
         : extractPlainProse(source, { startOffset, endOffset, maxChars: MAX_CHECK_CHARS });
 
     const seq = ++requestSeq;
+    const docId = resolveDocumentId(model);
 
     if (!payload.text.trim()) {
       lastCheckedVersion = version;
@@ -309,7 +342,7 @@ export function attachMonacoSpellcheck(
       return;
     }
 
-    const response = await spellcheckText(payload.text, null);
+    const response = await spellcheckText(payload.text, null, docId);
     if (disposed || seq !== requestSeq) return;
     if (model.isDisposed() || model.getVersionId() !== version) return;
 
@@ -335,30 +368,28 @@ export function attachMonacoSpellcheck(
 
       const startPos = model.getPositionAt(mapped.start);
       const endPos = model.getPositionAt(mapped.end);
+      const message =
+        item.suggestions.length > 0
+          ? `"${word}" may be misspelled. Suggestions: ${item.suggestions.slice(0, 3).join(", ")}`
+          : `"${word}" may be misspelled`;
       const marker: editor.IMarkerData = {
         startLineNumber: startPos.lineNumber,
         startColumn: startPos.column,
         endLineNumber: endPos.lineNumber,
         endColumn: endPos.column,
-        message:
-          item.suggestions.length > 0
-            ? `"${word}" may be misspelled. Suggestions: ${item.suggestions.slice(0, 3).join(", ")}`
-            : `"${word}" may be misspelled`,
+        message,
         severity: monaco.MarkerSeverity.Info,
         source: "Spellcheck",
       };
 
       markers.push(marker);
-      entries.set(markerKey(marker), {
+      entries.set(message, {
         word,
         suggestions: item.suggestions,
-        startLineNumber: marker.startLineNumber,
-        startColumn: marker.startColumn,
-        endLineNumber: marker.endLineNumber,
-        endColumn: marker.endColumn,
       });
     }
 
+    modelDocumentIds.set(uriKey, docId);
     modelMisspellings.set(uriKey, entries);
     monaco.editor.setModelMarkers(model, SPELLCHECK_OWNER, markers);
   };
@@ -373,6 +404,7 @@ export function attachMonacoSpellcheck(
   };
 
   const controller = {
+    documentId: controllerDocId,
     removeWord: (word: string) => {
       const model = ed.getModel();
       if (!model || model.isDisposed()) return;
@@ -392,7 +424,7 @@ export function attachMonacoSpellcheck(
 
       const remaining = monaco.editor
         .getModelMarkers({ owner: SPELLCHECK_OWNER, resource: model.uri })
-        .filter((m: editor.IMarker) => stored.has(markerKey(m)));
+        .filter((m: editor.IMarker) => stored.has(m.message));
       monaco.editor.setModelMarkers(model, SPELLCHECK_OWNER, remaining);
     },
     recheckNow: () => {

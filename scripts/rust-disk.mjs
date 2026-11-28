@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, statfsSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statfsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,6 +12,39 @@ const entryPoint = fileURLToPath(import.meta.url);
 const defaultTargetDir = join(tauriDir, "target");
 const targetDir = resolve(process.env.CARGO_TARGET_DIR || defaultTargetDir);
 const gib = 1024 ** 3;
+
+function normalizeComparePath(path, isWindows = windows) {
+  const resolved = resolve(path);
+  return isWindows ? resolved.toLowerCase() : resolved;
+}
+
+export function allowedWindowsCleanTargets({
+  repoDefaultTarget = defaultTargetDir,
+  localAppData = process.env.LOCALAPPDATA,
+  xdgCacheHome = process.env.XDG_CACHE_HOME,
+  home = homedir(),
+  isWindows = windows,
+} = {}) {
+  const candidates = [repoDefaultTarget];
+  if (localAppData) {
+    candidates.push(join(localAppData, "OrchestraTeX", "target"));
+  }
+  if (xdgCacheHome) {
+    candidates.push(join(xdgCacheHome, "OrchestraTeX", "target"));
+  }
+  if (home) {
+    candidates.push(join(home, "AppData", "Local", "OrchestraTeX", "target"));
+    candidates.push(join(home, ".cache", "OrchestraTeX", "target"));
+    candidates.push(join(home, "Library", "Caches", "OrchestraTeX", "target"));
+  }
+  return new Set(candidates.map((candidate) => normalizeComparePath(candidate, isWindows)));
+}
+
+export function isSafeWindowsCleanTarget(candidateDir, options = {}) {
+  const isWindows = options.isWindows ?? windows;
+  const allowed = allowedWindowsCleanTargets(options);
+  return allowed.has(normalizeComparePath(candidateDir, isWindows));
+}
 
 function run(program, commandArgs, cwd, env = process.env) {
   const result = spawnSync(program, commandArgs, { cwd, env, stdio: "inherit" });
@@ -53,12 +87,19 @@ function windowsDiskUsage() {
 }
 
 function windowsClean() {
-  if (windowsTargetLocation() !== targetDir) return;
+  if (!isSafeWindowsCleanTarget(targetDir)) {
+    console.error(
+      `Refusing to clean CARGO_TARGET_DIR (${targetDir}): only the repo target (${defaultTargetDir}) or an OrchestraTeX-specific cache target may be cleaned automatically.`,
+    );
+    return false;
+  }
+  if (windowsTargetLocation() !== targetDir) return true;
   run("cargo", ["clean"], tauriDir, {
     ...windowsBuildEnv(),
     CARGO_BUILD_BUILD_DIR: targetDir,
     CARGO_CACHE_AUTO_CLEAN_FREQUENCY: "never",
   });
+  return true;
 }
 
 function budgetGiB(name, fallback) {
@@ -84,59 +125,72 @@ function windowsBuildEnv() {
   return { ...process.env, CARGO_TARGET_DIR: targetDir };
 }
 
-if (action === "verify" && !windows) {
-  run("bash", [diskScript, "run", process.execPath, entryPoint, "verify-cargo"], tauriDir);
-} else if (action === "verify" || action === "verify-cargo") {
-  if (windows) windowsGuard();
-  const env = windows ? windowsBuildEnv() : process.env;
-  run("cargo", ["check", "--all-targets"], tauriDir, env);
-  run("cargo", ["test"], tauriDir, env);
-} else if (!windows) {
-  run("bash", [diskScript, action, ...args]);
-} else {
-  switch (action) {
-    case "run":
-    case "bundle": {
-      // pnpm exposes its entry point to lifecycle scripts. Launch it directly
-      // so Windows doesn't need bash or shell interpolation of arguments.
-      const pnpm = process.env.npm_execpath;
-      if (args[0] !== "pnpm" || !pnpm) {
-        console.error("Run the Tauri scripts through pnpm.");
-        process.exitCode = 1;
+function isInvokedAsCli() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(entryPoint);
+  } catch {
+    return resolve(process.argv[1]) === resolve(entryPoint);
+  }
+}
+
+if (isInvokedAsCli()) {
+  if (action === "verify" && !windows) {
+    run("bash", [diskScript, "run", process.execPath, entryPoint, "verify-cargo"], tauriDir);
+  } else if (action === "verify" || action === "verify-cargo") {
+    if (windows) windowsGuard();
+    const env = windows ? windowsBuildEnv() : process.env;
+    run("cargo", ["check", "--all-targets"], tauriDir, env);
+    run("cargo", ["test"], tauriDir, env);
+  } else if (!windows) {
+    run("bash", [diskScript, action, ...args]);
+  } else {
+    switch (action) {
+      case "run":
+      case "bundle": {
+        // pnpm exposes its entry point to lifecycle scripts. Launch it directly
+        // so Windows doesn't need bash or shell interpolation of arguments.
+        const pnpm = process.env.npm_execpath;
+        if (args[0] !== "pnpm" || !pnpm) {
+          console.error("Run the Tauri scripts through pnpm.");
+          process.exitCode = 1;
+          break;
+        }
+        const pnpmArgs = args.slice(1);
+        windowsGuard();
+        const env = windowsBuildEnv();
+        if (pnpm.toLowerCase().endsWith(".exe")) run(pnpm, pnpmArgs, undefined, env);
+        else run(process.execPath, [pnpm, ...pnpmArgs], undefined, env);
         break;
       }
-      const pnpmArgs = args.slice(1);
-      windowsGuard();
-      const env = windowsBuildEnv();
-      if (pnpm.toLowerCase().endsWith(".exe")) run(pnpm, pnpmArgs, undefined, env);
-      else run(process.execPath, [pnpm, ...pnpmArgs], undefined, env);
-      break;
+      case "clean":
+      case "stale":
+        if (!windowsClean()) {
+          process.exitCode = 1;
+        }
+        break;
+      case "report": {
+        const { target, free } = windowsDiskUsage();
+        console.log(`Rust target: ${(target / gib).toFixed(2)} GiB`);
+        console.log(`Free space: ${(free / gib).toFixed(2)} GiB`);
+        break;
+      }
+      case "setup":
+        console.log(`The pnpm scripts default to ${defaultTargetDir} on Windows.`);
+        break;
+      case "guard":
+        windowsGuard();
+        break;
+      case "release":
+        break;
+      case "watch-install":
+      case "watch-uninstall":
+        console.error("The disk watchdog requires macOS.");
+        process.exitCode = 1;
+        break;
+      default:
+        console.error(`Unknown action for ${entryPoint}`);
+        process.exitCode = 1;
     }
-    case "clean":
-    case "stale":
-      windowsClean();
-      break;
-    case "report": {
-      const { target, free } = windowsDiskUsage();
-      console.log(`Rust target: ${(target / gib).toFixed(2)} GiB`);
-      console.log(`Free space: ${(free / gib).toFixed(2)} GiB`);
-      break;
-    }
-    case "setup":
-      console.log(`The pnpm scripts default to ${defaultTargetDir} on Windows.`);
-      break;
-    case "guard":
-      windowsGuard();
-      break;
-    case "release":
-      break;
-    case "watch-install":
-    case "watch-uninstall":
-      console.error("The disk watchdog requires macOS.");
-      process.exitCode = 1;
-      break;
-    default:
-      console.error(`Unknown action for ${entryPoint}`);
-      process.exitCode = 1;
   }
 }

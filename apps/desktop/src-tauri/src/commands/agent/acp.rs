@@ -6,7 +6,7 @@ use super::types::{
     PermissionOption, PlanTaskItem, ProviderCustomConfig, ProviderStatus, SlashCommandInfo,
     ThreadSummary, TokenUsageSnapshot,
 };
-use crate::commands::fs::{canonical_project_path, write_project_file};
+use crate::commands::fs::{canonical_project_path_with_root, write_project_file};
 use crate::commands::util::approval_dialog;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -156,6 +156,7 @@ impl AcpClient {
         // Stdout JSON-RPC reader
         let app_out = app.clone();
         let store_out = store.clone();
+        let thread_id = thread.id.clone();
         let thread_project = thread.project_path.clone();
         let thread_worktree = thread.workspace_path.clone();
         let cwd_root = cwd.to_string();
@@ -219,6 +220,7 @@ impl AcpClient {
                         &store_out,
                         &stdin_tx,
                         &cwd_root,
+                        &thread_id,
                         &thread_project,
                         thread_worktree.as_deref(),
                         &active_turns,
@@ -1274,6 +1276,7 @@ async fn handle_acp_agent_request(
     store: &ThreadStore,
     stdin_tx: &mpsc::UnboundedSender<String>,
     project_root: &str,
+    thread_id: &str,
     thread_project: &str,
     thread_worktree: Option<&str>,
     active_turns: &Arc<Mutex<HashMap<String, AcpActiveTurn>>>,
@@ -1483,6 +1486,8 @@ async fn handle_acp_agent_request(
                 &args,
                 requested_cwd,
                 project_root,
+                store,
+                thread_id,
                 thread_project,
                 thread_worktree,
                 |cwd| request_acp_terminal_approval(app, command_str, &args, cwd),
@@ -1712,8 +1717,8 @@ async fn write_acp_file(path_str: &str, project_root: &str, content: &str) -> Re
     let project_root = project_root.to_owned();
     let content = content.to_owned();
     tokio::task::spawn_blocking(move || {
-        let target = canonical_project_path(&target, &project_root)?;
-        write_project_file(Path::new(&project_root), &target, content.as_bytes())
+        let (canonical_root, target) = canonical_project_path_with_root(&target, &project_root)?;
+        write_project_file(&canonical_root, &target, content.as_bytes())
             .map_err(|e| e.to_string())
     })
     .await
@@ -1732,25 +1737,61 @@ fn resolve_acp_path(path: &str, root: &str) -> Result<PathBuf, String> {
 }
 
 async fn validate_acp_terminal_cwd(
+    store: &ThreadStore,
+    thread_id: &str,
     requested_cwd: &str,
     workspace: &str,
     thread_project: &str,
     thread_worktree: Option<&str>,
 ) -> Result<PathBuf, String> {
+    let thread = store
+        .get_thread(thread_project, thread_id)
+        .await?
+        .ok_or_else(|| "Thread record not found for ACP terminal".to_string())?;
+    if thread.summary.workspace_path.as_deref() != thread_worktree {
+        return Err("Thread worktree does not match the stored thread record".into());
+    }
+
     let cwd = resolve_acp_path(requested_cwd, workspace)?;
     let thread_project = thread_project.to_owned();
     let thread_worktree = thread_worktree.map(str::to_owned);
+    let expected_worktrees_dir = store.worktrees_dir(&thread_project);
     tokio::task::spawn_blocking(move || {
         let cwd = dunce::canonicalize(cwd).map_err(|e| e.to_string())?;
-        let in_thread = std::iter::once(thread_project.as_str())
-            .chain(thread_worktree.as_deref())
-            .map(|root| dunce::simplified(Path::new(root)))
-            .any(|root| {
-                root.is_absolute()
-                    && cwd.starts_with(root)
-                    && dunce::canonicalize(root).is_ok_and(|resolved| resolved == root)
-            });
-        if !in_thread {
+        let canonical_project =
+            dunce::canonicalize(&thread_project).map_err(|e| e.to_string())?;
+        let project_root = dunce::simplified(Path::new(&thread_project));
+        let project_valid = project_root.is_absolute() && canonical_project == project_root;
+
+        let valid_worktree = if let Some(ref wt) = thread_worktree {
+            let wt_path = dunce::simplified(Path::new(wt));
+            if !wt_path.is_absolute() {
+                return Err("Thread worktree must be an absolute path".into());
+            }
+            let canonical_wt = dunce::canonicalize(wt_path).map_err(|e| e.to_string())?;
+            if canonical_wt != wt_path {
+                return Err("Thread worktree must be canonical".into());
+            }
+            let canonical_worktrees_dir = dunce::canonicalize(&expected_worktrees_dir)
+                .map_err(|_| "Thread worktree directory does not exist".to_string())?;
+            if !canonical_wt.starts_with(&canonical_worktrees_dir)
+                || canonical_wt == canonical_worktrees_dir
+            {
+                return Err(
+                    "Thread worktree must reside inside the store's worktrees directory".into(),
+                );
+            }
+            Some(canonical_wt)
+        } else {
+            None
+        };
+
+        let in_project = project_valid && cwd.starts_with(&canonical_project);
+        let in_worktree = valid_worktree
+            .as_ref()
+            .is_some_and(|wt| cwd.starts_with(wt));
+
+        if !in_project && !in_worktree {
             return Err(
                 "The terminal working directory is outside the thread's project and worktree"
                     .into(),
@@ -1765,26 +1806,43 @@ async fn validate_acp_terminal_cwd(
     .map_err(|e| e.to_string())?
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn spawn_acp_terminal(
     command: &str,
     args: &[String],
     requested_cwd: &str,
     workspace: &str,
+    store: &ThreadStore,
+    thread_id: &str,
     thread_project: &str,
     thread_worktree: Option<&str>,
     request_approval: impl FnOnce(&Path) -> Result<oneshot::Receiver<MessageDialogResult>, String>,
 ) -> Result<Child, String> {
-    let cwd = validate_acp_terminal_cwd(requested_cwd, workspace, thread_project, thread_worktree)
-        .await?;
+    let cwd = validate_acp_terminal_cwd(
+        store,
+        thread_id,
+        requested_cwd,
+        workspace,
+        thread_project,
+        thread_worktree,
+    )
+    .await?;
     let response = request_approval(&cwd)?.await;
     if response != Ok(MessageDialogResult::Custom(ALLOW_ACP_TERMINAL.into())) {
         return Err("Terminal command was declined".into());
     }
 
     let mut cmd = spawn_cli_command(command, args, "").await;
-    if validate_acp_terminal_cwd(requested_cwd, workspace, thread_project, thread_worktree)
-        .await
-        .as_ref()
+    if validate_acp_terminal_cwd(
+        store,
+        thread_id,
+        requested_cwd,
+        workspace,
+        thread_project,
+        thread_worktree,
+    )
+    .await
+    .as_ref()
         != Ok(&cwd)
     {
         return Err("Terminal working directory changed".into());
@@ -2098,6 +2156,7 @@ fn parse_agy_models_output(text: &str) -> Vec<ModelInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::agent::types::RuntimeMode;
 
     #[tokio::test]
     async fn acp_write_rejects_parent_components_after_missing_directory() {
@@ -2140,6 +2199,34 @@ mod tests {
         }
     }
 
+    async fn create_test_thread(
+        store: &ThreadStore,
+        project_path: &str,
+        workspace_path: Option<&str>,
+    ) -> String {
+        let thread = store
+            .create_thread(
+                project_path.to_string(),
+                AgentProviderId::Antigravity,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::AutoAcceptEdits,
+                Some("Test Thread".to_string()),
+            )
+            .await
+            .unwrap();
+        if let Some(wt) = workspace_path {
+            store
+                .mutate_thread(project_path, &thread.summary.id, |t| {
+                    t.summary.workspace_path = Some(wt.to_string());
+                })
+                .await
+                .unwrap();
+        }
+        thread.summary.id
+    }
+
     #[tokio::test]
     async fn acp_terminal_cwd_stays_in_the_thread_project() {
         let temp = tempfile::tempdir().unwrap();
@@ -2149,22 +2236,38 @@ mod tests {
         tokio::fs::create_dir_all(&subdir).await.unwrap();
         let project_text = project.to_str().unwrap();
         let workspace_text = subdir.to_str().unwrap();
+        let store = ThreadStore::new(root.join("agent_threads"));
+        let thread_id = create_test_thread(&store, project_text, None).await;
 
         assert_eq!(
-            validate_acp_terminal_cwd("", workspace_text, project_text, None)
+            validate_acp_terminal_cwd(&store, &thread_id, "", workspace_text, project_text, None)
                 .await
                 .unwrap(),
             subdir,
         );
         assert!(
-            validate_acp_terminal_cwd("", root.to_str().unwrap(), project_text, None)
-                .await
-                .is_err()
+            validate_acp_terminal_cwd(
+                &store,
+                &thread_id,
+                "",
+                root.to_str().unwrap(),
+                project_text,
+                None
+            )
+            .await
+            .is_err()
         );
         assert!(
-            validate_acp_terminal_cwd("missing", workspace_text, project_text, None)
-                .await
-                .is_err()
+            validate_acp_terminal_cwd(
+                &store,
+                &thread_id,
+                "missing",
+                workspace_text,
+                project_text,
+                None
+            )
+            .await
+            .is_err()
         );
     }
 
@@ -2173,7 +2276,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(temp.path()).unwrap();
         let project = root.join("project");
+        let external_dir = root.join("external_worktree");
         tokio::fs::create_dir(&project).await.unwrap();
+        tokio::fs::create_dir(&external_dir).await.unwrap();
         let project_path = project.to_str().unwrap();
         let store = ThreadStore::new(root.join("agent_threads"));
         let worktrees = store.worktrees_dir(project_path);
@@ -2184,6 +2289,7 @@ mod tests {
             .unwrap();
         tokio::fs::create_dir_all(&other).await.unwrap();
         let workspace = own.to_str().unwrap();
+        let thread_id = create_test_thread(&store, project_path, Some(workspace)).await;
 
         for (request, expected) in [
             ("", own.clone()),
@@ -2191,30 +2297,77 @@ mod tests {
             (project_path, project.clone()),
         ] {
             assert_eq!(
-                validate_acp_terminal_cwd(request, workspace, project_path, Some(workspace))
-                    .await
-                    .unwrap(),
+                validate_acp_terminal_cwd(
+                    &store,
+                    &thread_id,
+                    request,
+                    workspace,
+                    project_path,
+                    Some(workspace),
+                )
+                .await
+                .unwrap(),
                 expected
             );
         }
         assert!(validate_acp_terminal_cwd(
+            &store,
+            &thread_id,
             other.to_str().unwrap(),
             workspace,
             project_path,
-            Some(workspace)
+            Some(workspace),
         )
         .await
         .is_err());
-        assert!(validate_acp_terminal_cwd("", workspace, project_path, None)
-            .await
-            .is_err());
+        assert!(validate_acp_terminal_cwd(
+            &store,
+            &thread_id,
+            "",
+            workspace,
+            project_path,
+            None,
+        )
+        .await
+        .is_err());
+
+        // A worktree outside the store's worktrees_dir must be rejected even if recorded on the thread.
+        let external_text = external_dir.to_str().unwrap();
+        let forged_thread_id =
+            create_test_thread(&store, project_path, Some(external_text)).await;
+        assert!(validate_acp_terminal_cwd(
+            &store,
+            &forged_thread_id,
+            "",
+            external_text,
+            project_path,
+            Some(external_text),
+        )
+        .await
+        .is_err());
+
+        // Passing a worktree that doesn't match the stored thread record must be rejected.
+        assert!(validate_acp_terminal_cwd(
+            &store,
+            &thread_id,
+            "",
+            other.to_str().unwrap(),
+            project_path,
+            Some(other.to_str().unwrap()),
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]
     async fn acp_terminal_never_spawns_on_denied_cancelled_or_dropped_approval() {
         let temp = tempfile::tempdir().unwrap();
-        let project = dunce::canonicalize(temp.path()).unwrap();
-        let project = project.to_str().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let project = root.join("project");
+        tokio::fs::create_dir(&project).await.unwrap();
+        let project_text = project.to_str().unwrap();
+        let store = ThreadStore::new(root.join("agent_threads"));
+        let thread_id = create_test_thread(&store, project_text, None).await;
         let executable = std::env::current_exe().unwrap();
         for response in [
             Some(MessageDialogResult::Custom("Deny".into())),
@@ -2226,8 +2379,10 @@ mod tests {
                 executable.to_str().unwrap(),
                 &["--list".to_owned()],
                 "",
-                project,
-                project,
+                project_text,
+                &store,
+                &thread_id,
+                project_text,
                 None,
                 |_| {
                     let (send, receive) = oneshot::channel();
@@ -2242,26 +2397,66 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn acp_terminal_spawns_when_approved() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let project = root.join("project");
+        tokio::fs::create_dir(&project).await.unwrap();
+        let project_text = project.to_str().unwrap();
+        let store = ThreadStore::new(root.join("agent_threads"));
+        let thread_id = create_test_thread(&store, project_text, None).await;
+        let executable = std::env::current_exe().unwrap();
+
+        let child = spawn_acp_terminal(
+            executable.to_str().unwrap(),
+            &["--list".to_owned()],
+            "",
+            project_text,
+            &store,
+            &thread_id,
+            project_text,
+            None,
+            |cwd| {
+                assert_eq!(cwd, project);
+                let (send, receive) = oneshot::channel();
+                send.send(MessageDialogResult::Custom(ALLOW_ACP_TERMINAL.into()))
+                    .unwrap();
+                Ok(receive)
+            },
+        )
+        .await
+        .expect("approved terminal command should spawn");
+
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn acp_terminal_rechecks_the_cwd_after_approval() {
         let temp = tempfile::tempdir().unwrap();
-        let project = dunce::canonicalize(temp.path()).unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let project = root.join("project");
         let original = project.join("original");
         let changed = project.join("changed");
-        tokio::fs::create_dir(&original).await.unwrap();
+        tokio::fs::create_dir_all(&original).await.unwrap();
         tokio::fs::create_dir(&changed).await.unwrap();
         let alias = project.join("alias");
         std::os::unix::fs::symlink(&original, &alias).unwrap();
-        let project = project.to_str().unwrap();
+        let project_text = project.to_str().unwrap();
+        let store = ThreadStore::new(root.join("agent_threads"));
+        let thread_id = create_test_thread(&store, project_text, None).await;
         let executable = std::env::current_exe().unwrap();
 
         let result = spawn_acp_terminal(
             executable.to_str().unwrap(),
             &["--list".to_owned()],
             "alias",
-            project,
-            project,
+            project_text,
+            &store,
+            &thread_id,
+            project_text,
             None,
             |cwd| {
                 assert_eq!(cwd, original);

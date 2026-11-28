@@ -195,18 +195,128 @@ describe("extractLatexProse", () => {
     expect(source.slice(bodyRange?.start, bodyRange?.end)).toBe("wrngword");
   });
 
-  it("skips words containing LaTeX accent macros or discretionary hyphens without splitting", () => {
+  it("maps LaTeX accent macros to single tokens and skips discretionary hyphens without splitting", () => {
     const source =
       "We visited a caf\\'e with Schr\\\"odinger and Erd\\H{o}s for algo\\-rithms and a mispelling.";
     const payload = extractLatexProse(source);
 
-    expect(payload.text).not.toContain("caf");
-    expect(payload.text).not.toContain("Schr");
+    expect(payload.text).toContain("café");
+    expect(payload.text).toContain("Schrödinger");
+    expect(payload.text).toContain("Erdős");
     expect(payload.text).not.toContain("odinger");
-    expect(payload.text).not.toContain("Erd");
     expect(payload.text).not.toContain("algo");
     expect(payload.text).not.toContain("rithms");
     expect(payload.text).toContain("mispelling");
+  });
+
+  it("keeps brace-wrapped accents as single tokens and maps ranges back accurately", () => {
+    const source =
+      'Compare Schr{\\"o}dinger, Erd{\\H o}s, Fran{\\c c}ois, Poincar{\\\'e}, {\\"U}ber, and Schr{\\"o}dingr.';
+    const payload = extractLatexProse(source);
+
+    expect(payload.text).toContain("Schrödinger");
+    expect(payload.text).toContain("Erdős");
+    expect(payload.text).toContain("François");
+    expect(payload.text).toContain("Poincaré");
+    expect(payload.text).toContain("Über");
+    expect(payload.text).toContain("Schrödingr");
+    expect(payload.text).not.toContain("Schr dinger");
+    expect(payload.text).not.toContain("Erd s");
+    expect(payload.text).not.toContain("Fran ois");
+
+    const typoRange = findMappedWord(source, "Schrödingr");
+    expect(typoRange).not.toBeNull();
+    expect(source.slice(typoRange?.start, typoRange?.end)).toBe('Schr{\\"o}dingr');
+  });
+
+  it("treats % as literal inside URL-like arguments and stops unclosed group skips at blank lines", () => {
+    const urlSource = [
+      "\\url{http://x.org/a%20b}",
+      "Prose after wrng",
+      "\\href{http://x.org/a%20b}{click wrnghref}",
+      "\\nolinkurl{http://x.org/c%20d}",
+      "\\path{/tmp/a%20b}",
+      "Final wrngpath",
+    ].join("\n");
+    const urlPayload = extractLatexProse(urlSource);
+
+    expect(urlPayload.text).not.toContain("http");
+    expect(urlPayload.text).toContain("Prose after wrng");
+    expect(urlPayload.text).toContain("click wrnghref");
+    expect(urlPayload.text).toContain("Final wrngpath");
+    const wrngRange = findMappedWord(urlSource, "wrng");
+    expect(urlSource.slice(wrngRange?.start, wrngRange?.end)).toBe("wrng");
+
+    const strayBraceSource = "See \\ref{unclosed\n\nProse after straywrng.";
+    const strayPayload = extractLatexProse(strayBraceSource);
+    expect(strayPayload.text).toContain("Prose after straywrng.");
+    const strayRange = findMappedWord(strayBraceSource, "straywrng");
+    expect(strayBraceSource.slice(strayRange?.start, strayRange?.end)).toBe("straywrng");
+  });
+
+  it("handles extended non-prose commands, glued command groups, and email addresses", () => {
+    const source = [
+      "\\bibitem[Knu84]{knuth_badkey} Real wrngbib entry.",
+      "Citations \\cites[p.~1]{badkeyone}{badkeytwo}, \\Cite{badkeythree}, \\Citep{badkeyfour},",
+      "\\citeyearpar{badkeyfive}, \\citenum{badkeysix}, \\Parencite{badkeyseven}, \\Autocites[a]{badkeyeight}[b]{badkeynine}.",
+      "Code \\mintinline{python}{bad_mint_one} and \\mintinline[fontsize=\\small]{c++}|bad_mint_two|.",
+      "Acronym \\newacronym{badacrkey}{BADACR}{Mispelled Expansion} and \\newglossaryentry{badgloss}{name={badterm},description={badglossdesc}}.",
+      "Links \\hyperlink{badanchor}{clik here} and \\hypertarget{badtarget}{targett text}.",
+      "\\lstdefinestyle{badstyle}{basicstyle=\\ttfamily,keywordstyle=\\color{blu}}",
+      "\\setmainfont[Ligatures=TeX]{BadFontName}",
+      "\\setsansfont{BadSans}",
+      "\\setmonofont{BadMono}",
+      "\\newfontfamily{\\myfont}{BadCustomFont}",
+      "\\def\\mybadmacro#1#2{baddefbody}",
+      "\\newcommand\\myshortcmd{badshortbody}",
+      "\\renewcommand\\arraystretch{badredef}",
+      "Two \\textit{cat}s and un\\textbf{believ}able \\emph{dog}'s \\textit{catt}s.",
+      "Contact alice.smith+tag@univ-1.edu or bob@cs.ox.ac.uk. Final wrngword.",
+    ].join("\n");
+
+    const payload = extractLatexProse(source);
+
+    for (const skipped of [
+      "Knu84",
+      "knuth_badkey",
+      "badkey",
+      "bad_mint",
+      "badacrkey",
+      "BADACR",
+      "badgloss",
+      "badterm",
+      "badglossdesc",
+      "badanchor",
+      "badtarget",
+      "badstyle",
+      "blu",
+      "BadFontName",
+      "BadSans",
+      "BadMono",
+      "BadCustomFont",
+      "baddefbody",
+      "badshortbody",
+      "badredef",
+      "alice",
+      "univ",
+      "bob",
+    ]) {
+      expect(payload.text).not.toContain(skipped);
+    }
+
+    expect(payload.text).toContain("Real wrngbib entry.");
+    expect(payload.text).toContain("Mispelled Expansion");
+    expect(payload.text).toContain("clik here");
+    expect(payload.text).toContain("targett text");
+    expect(payload.text).toContain("Two cats and unbelievable dog's catts.");
+    expect(payload.text).toContain("Final wrngword.");
+
+    const expansionRange = findMappedWord(source, "Mispelled");
+    expect(source.slice(expansionRange?.start, expansionRange?.end)).toBe("Mispelled");
+    const linkRange = findMappedWord(source, "clik");
+    expect(source.slice(linkRange?.start, linkRange?.end)).toBe("clik");
+    const finalRange = findMappedWord(source, "wrngword");
+    expect(source.slice(finalRange?.start, finalRange?.end)).toBe("wrngword");
   });
 
   it("preserves UTF-16 offsets with emoji and accented Unicode characters", () => {
@@ -245,9 +355,9 @@ describe("extractLatexProse", () => {
 });
 
 describe("extractPlainProse", () => {
-  it("skips fenced code blocks, inline code, and URLs", () => {
+  it("skips fenced code blocks, inline code, URLs, and emails", () => {
     const source = [
-      "Check `badinline` and https://example.com/wrngurl now.",
+      "Check `badinline` and https://example.com/wrngurl or bob.bad@example.org now.",
       "```ts",
       "const badcode = 1;",
       "```",
@@ -257,6 +367,7 @@ describe("extractPlainProse", () => {
     const payload = extractPlainProse(source);
     expect(payload.text).not.toContain("badinline");
     expect(payload.text).not.toContain("wrngurl");
+    expect(payload.text).not.toContain("bob");
     expect(payload.text).not.toContain("badcode");
     expect(payload.text).toContain("mispelling");
 

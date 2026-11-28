@@ -108,20 +108,7 @@ const NON_PROSE_COMMANDS: Record<string, number> = {
   Cref: 1,
   vref: 1,
   fref: 1,
-  cite: 1,
-  citep: 1,
-  citet: 1,
-  citeauthor: 1,
-  citeyear: 1,
-  citealp: 1,
-  citealt: 1,
-  autocite: 1,
-  textcite: 1,
-  parencite: 1,
-  footcite: 1,
-  nocite: 1,
-  fullcite: 1,
-  supercite: 1,
+  bibitem: 1,
   label: 1,
   index: 1,
   gls: 1,
@@ -166,7 +153,7 @@ const NON_PROSE_COMMANDS: Record<string, number> = {
   texttt: 1,
   code: 1,
 
-  // Styling, layout, counters, macros
+  // Styling, layout, counters, fonts, glossaries, macros
   pagestyle: 1,
   thispagestyle: 1,
   pagenumbering: 1,
@@ -178,6 +165,16 @@ const NON_PROSE_COMMANDS: Record<string, number> = {
   fontseries: 1,
   fontshape: 1,
   fontencoding: 1,
+  setmainfont: 1,
+  setromanfont: 1,
+  setsansfont: 1,
+  setmonofont: 1,
+  setmathfont: 1,
+  defaultfontfeatures: 1,
+  setCJKmainfont: 1,
+  setCJKsansfont: 1,
+  setCJKmonofont: 1,
+  newfontfamily: 2,
   hspace: 1,
   vspace: 1,
   phantom: 1,
@@ -194,11 +191,8 @@ const NON_PROSE_COMMANDS: Record<string, number> = {
   addtocounter: 2,
   colorlet: 2,
   definecolor: 3,
-  newcommand: 2,
-  renewcommand: 2,
-  providecommand: 2,
+  newglossaryentry: 2,
   DeclareMathOperator: 2,
-  DeclareRobustCommand: 2,
   newenvironment: 3,
   renewenvironment: 3,
   newtheorem: 2,
@@ -208,6 +202,7 @@ const NON_PROSE_COMMANDS: Record<string, number> = {
   tikzset: 1,
   pgfplotsset: 1,
   lstset: 1,
+  lstdefinestyle: 2,
   captionsetup: 1,
   setlist: 1,
   bibpunct: 6,
@@ -220,24 +215,114 @@ const NON_PROSE_COMMANDS: Record<string, number> = {
   apptocmd: 4,
 };
 
+/** Commands whose `{...}` argument contains a literal URL/path where `%` is not a comment. */
+const URL_ARG_COMMANDS = new Set(["url", "nolinkurl", "path"]);
+
 /** Commands that take N non-prose mandatory `{...}` args followed by a prose `{...}` arg. */
 const SKIP_THEN_PROSE_COMMANDS: Record<string, number> = {
   href: 1,
+  hyperlink: 1,
+  hypertarget: 1,
+  newacronym: 2,
   textcolor: 1,
   colorbox: 1,
   fcolorbox: 2,
 };
 
+/** Inline formatting commands whose `{...}` group can be glued to adjacent word letters (e.g. `\textit{cat}s`). */
+const INLINE_FORMATTING_COMMANDS = new Set([
+  "textbf",
+  "textit",
+  "emph",
+  "underline",
+  "textrm",
+  "textsf",
+  "textsc",
+  "textsl",
+  "textup",
+  "textmd",
+  "textnormal",
+  "mbox",
+  "fbox",
+  "uline",
+  "sout",
+  "uuline",
+  "uwave",
+  "text",
+  "textcolor",
+  "colorbox",
+  "fcolorbox",
+  "href",
+  "hyperlink",
+  "hypertarget",
+  "enquote",
+  "textquote",
+]);
+
+/** Macro definition commands supporting optional `*`, braced or bare `\cmd`, optional args, and body `{...}`. */
+const NEWCOMMAND_COMMANDS = new Set([
+  "newcommand",
+  "renewcommand",
+  "providecommand",
+  "DeclareRobustCommand",
+]);
+
+const DEF_COMMANDS = new Set(["def", "gdef", "edef", "xdef"]);
+
+const CITE_COMMAND_RE =
+  /^(?:[Cc]ite|(?:[Aa]uto|[Tt]ext|[Pp]aren|[Ff]oot(?:full)?|[Ff]ull|[Ss]uper|[Ss]mart|[Nn]o|[Vv]ol|[Pp]vol|[Ff]vol|[Tt]vol|[Aa]vol|[Ss]vol|[Nn]ote|[Pp]note|[Ff]note)[Cc]ite)[a-zA-Z]*$/;
+
 /** Preamble commands whose mandatory `{...}` argument contains user-facing prose. */
 const PREAMBLE_PROSE_COMMANDS = new Set(["title", "subtitle", "thanks"]);
 
-/** Single-char accent macros (e.g. \'e, \"o, \^a) and named accent macros (e.g. \c{c}, \H{o}). */
-const SINGLE_CHAR_ACCENTS = new Set(["'", '"', "`", "^", "~", "=", "."]);
-const NAMED_ACCENTS = new Set(["c", "v", "u", "H", "r", "t", "b", "d", "k"]);
+/** Single-char accent macros (e.g. \'e, \"o, \^a) mapped to Unicode combining marks. */
+const SINGLE_CHAR_ACCENTS: Record<string, string> = {
+  "'": "\u0301",
+  '"': "\u0308",
+  "`": "\u0300",
+  "^": "\u0302",
+  "~": "\u0303",
+  "=": "\u0304",
+  ".": "\u0307",
+};
+
+/** Named accent macros (e.g. \c{c}, \H{o}) mapped to Unicode combining marks. */
+const NAMED_ACCENTS: Record<string, string> = {
+  c: "\u0327",
+  v: "\u030C",
+  u: "\u0306",
+  H: "\u030B",
+  r: "\u030A",
+  t: "\u0361",
+  b: "\u0331",
+  d: "\u0323",
+  k: "\u0328",
+};
+
+const SPECIAL_LETTERS: Record<string, string> = {
+  i: "i",
+  j: "j",
+  aa: "å",
+  AA: "Å",
+  ae: "æ",
+  AE: "Æ",
+  oe: "œ",
+  OE: "Œ",
+  o: "ø",
+  O: "Ø",
+  ss: "ß",
+  l: "ł",
+  L: "Ł",
+};
 
 function isAsciiLetter(ch: string): boolean {
   const code = ch.charCodeAt(0);
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
 function isWordChar(ch: string): boolean {
@@ -246,6 +331,76 @@ function isWordChar(ch: string): boolean {
 
 function isWhitespace(ch: string): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+function isEmailLocalChar(ch: string, allowPercent: boolean): boolean {
+  return (
+    isAsciiAlnum(ch) ||
+    ch === "." ||
+    ch === "_" ||
+    ch === "+" ||
+    ch === "-" ||
+    (allowPercent && ch === "%")
+  );
+}
+
+/** Match an email address starting at `start` (bounded by `limit`). Returns end offset or -1. */
+function matchEmailEnd(
+  source: string,
+  start: number,
+  limit: number,
+  allowPercent: boolean,
+): number {
+  const first = source[start] ?? "";
+  if (!isAsciiAlnum(first)) return -1;
+
+  let i = start;
+  while (i < limit && isEmailLocalChar(source[i] ?? "", allowPercent)) {
+    i++;
+  }
+  if (i === start || i >= limit || source[i] !== "@") return -1;
+  // Disallow trailing dot right before '@'
+  if (source[i - 1] === ".") return -1;
+  i++; // skip '@'
+
+  let labelCount = 0;
+  let lastLabelLen = 0;
+  let lastLabelLettersOnly = true;
+
+  while (i < limit) {
+    const labelStart = i;
+    let lettersOnly = true;
+    while (i < limit) {
+      const ch = source[i] ?? "";
+      if (isAsciiAlnum(ch)) {
+        if (!isAsciiLetter(ch)) lettersOnly = false;
+        i++;
+      } else if (ch === "-" && i > labelStart) {
+        lettersOnly = false;
+        i++;
+      } else {
+        break;
+      }
+    }
+    const labelLen = i - labelStart;
+    if (labelLen === 0 || source[i - 1] === "-") {
+      if (labelCount >= 2 && lastLabelLen >= 2 && lastLabelLettersOnly) {
+        return labelStart - 1;
+      }
+      return -1;
+    }
+    labelCount++;
+    lastLabelLen = labelLen;
+    lastLabelLettersOnly = lettersOnly;
+
+    if (i < limit && source[i] === ".") {
+      i++;
+      continue;
+    }
+    break;
+  }
+
+  return labelCount >= 2 && lastLabelLen >= 2 && lastLabelLettersOnly ? i : -1;
 }
 
 function skipHorizontalSpaces(source: string, index: number): number {
@@ -271,8 +426,29 @@ function skipWhitespaceAndComments(source: string, index: number): number {
   return i;
 }
 
-/** Skip a balanced `{...}` or `[...]` group starting at `index`. Returns index after closing delimiter. */
-function skipBalancedGroup(source: string, index: number, open: string, close: string): number {
+/** If `newlineIndex` starts a blank line (paragraph break), return the index right after it. */
+function skipBlankLineBreak(source: string, newlineIndex: number): number | null {
+  let j = newlineIndex + 1;
+  while (j < source.length && (source[j] === " " || source[j] === "\t" || source[j] === "\r")) {
+    j++;
+  }
+  if (j < source.length && source[j] === "\n") {
+    return j + 1;
+  }
+  return null;
+}
+
+/**
+ * Skip a balanced `{...}` or `[...]` group starting at `index`.
+ * Stops at a blank line so a stray unclosed delimiter cannot swallow the rest of the file.
+ */
+function skipBalancedGroup(
+  source: string,
+  index: number,
+  open: string,
+  close: string,
+  literalPercent = false,
+): number {
   if (source[index] !== open) return index;
   let depth = 0;
   let i = index;
@@ -282,9 +458,15 @@ function skipBalancedGroup(source: string, index: number, open: string, close: s
       i += 2;
       continue;
     }
-    if (ch === "%") {
+    if (!literalPercent && ch === "%") {
       while (i < source.length && source[i] !== "\n") i++;
       continue;
+    }
+    if (ch === "\n") {
+      const afterBlank = skipBlankLineBreak(source, i);
+      if (afterBlank !== null) {
+        return afterBlank;
+      }
     }
     if (ch === open) {
       depth++;
@@ -307,19 +489,28 @@ function readBraceArg(source: string, index: number): { value: string; nextIndex
 }
 
 /** Skip optional `[...]` and `count` mandatory `{...}` arguments. */
-function skipCommandArgs(source: string, index: number, mandatoryCount: number): number {
+function skipCommandArgs(
+  source: string,
+  index: number,
+  mandatoryCount: number,
+  literalPercent = false,
+): number {
   let i = index;
   if (source[i] === "*") i++;
   let skippedMandatory = 0;
   while (skippedMandatory < mandatoryCount) {
     const next = skipWhitespaceAndComments(source, i);
     if (source[next] === "[") {
-      i = skipBalancedGroup(source, next, "[", "]");
+      const end = skipBalancedGroup(source, next, "[", "]");
+      i = end;
+      if (source[end - 1] !== "]") break;
       continue;
     }
     if (source[next] === "{") {
-      i = skipBalancedGroup(source, next, "{", "}");
+      const end = skipBalancedGroup(source, next, "{", "}", literalPercent);
+      i = end;
       skippedMandatory++;
+      if (source[end - 1] !== "}") break;
       continue;
     }
     break;
@@ -330,6 +521,108 @@ function skipCommandArgs(source: string, index: number, mandatoryCount: number):
     if (source[next] === "[") {
       i = skipBalancedGroup(source, next, "[", "]");
     }
+  }
+  return i;
+}
+
+/** Skip multicite commands such as `\cites[pre]{a}[post]{b}` or `\Autocites(global){a}{b}`. */
+function skipMulticiteArgs(source: string, index: number): number {
+  let i = index;
+  if (source[i] === "*") i++;
+  let skippedGroup = false;
+  while (i < source.length) {
+    const next = skipWhitespaceAndComments(source, i);
+    const ch = source[next] ?? "";
+    if (ch === "(") {
+      const end = skipBalancedGroup(source, next, "(", ")");
+      i = end;
+      if (source[end - 1] !== ")") break;
+      continue;
+    }
+    if (ch === "[") {
+      const end = skipBalancedGroup(source, next, "[", "]");
+      i = end;
+      if (source[end - 1] !== "]") break;
+      continue;
+    }
+    if (ch === "{") {
+      const end = skipBalancedGroup(source, next, "{", "}");
+      i = end;
+      skippedGroup = true;
+      if (source[end - 1] !== "}") break;
+      continue;
+    }
+    break;
+  }
+  return skippedGroup ? i : index;
+}
+
+/** Skip `\newcommand`, `\renewcommand`, `\providecommand`, `\DeclareRobustCommand` (braced or bare `\cmd`). */
+function skipNewCommandArgs(source: string, index: number): number {
+  let i = index;
+  if (source[i] === "*") i++;
+  i = skipWhitespaceAndComments(source, i);
+  if (source[i] === "{") {
+    const end = skipBalancedGroup(source, i, "{", "}");
+    if (source[end - 1] !== "}") return end;
+    i = end;
+  } else if (source[i] === "\\") {
+    i++;
+    if (isAsciiLetter(source[i] ?? "")) {
+      while (i < source.length && isAsciiLetter(source[i] ?? "")) i++;
+    } else if (i < source.length) {
+      i++;
+    }
+  } else {
+    return index;
+  }
+  while (i < source.length) {
+    const next = skipWhitespaceAndComments(source, i);
+    if (source[next] === "[") {
+      const end = skipBalancedGroup(source, next, "[", "]");
+      i = end;
+      if (source[end - 1] !== "]") return end;
+      continue;
+    }
+    if (source[next] === "{") {
+      return skipBalancedGroup(source, next, "{", "}");
+    }
+    break;
+  }
+  return i;
+}
+
+/** Skip `\def`, `\gdef`, `\edef`, `\xdef` parameter text and macro body `{...}`. */
+function skipDefCommandArgs(source: string, index: number): number {
+  let i = skipWhitespaceAndComments(source, index);
+  if (source[i] !== "\\") return index;
+  i++;
+  if (isAsciiLetter(source[i] ?? "")) {
+    while (i < source.length && isAsciiLetter(source[i] ?? "")) i++;
+  } else if (i < source.length) {
+    i++;
+  }
+  while (i < source.length) {
+    const ch = source[i] ?? "";
+    if (ch === "{") {
+      return skipBalancedGroup(source, i, "{", "}");
+    }
+    if (ch === "}") {
+      return i;
+    }
+    if (ch === "%") {
+      while (i < source.length && source[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "\n") {
+      const afterBlank = skipBlankLineBreak(source, i);
+      if (afterBlank !== null) return afterBlank;
+    }
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    i++;
   }
   return i;
 }
@@ -392,33 +685,105 @@ function skipToEndEnvironment(source: string, index: number, envName: string): n
   return source.length;
 }
 
-function skipAccentMacro(source: string, backslashIndex: number): number | null {
+interface ParsedTokenReplacement {
+  text: string;
+  nextIndex: number;
+}
+
+function parseAccentBase(source: string, index: number): ParsedTokenReplacement | null {
+  const ch = source[index] ?? "";
+  if (!ch) return null;
+
+  if (ch === "{") {
+    let inner = skipHorizontalSpaces(source, index + 1);
+    let base: string | null = null;
+    if (source[inner] === "\\") {
+      const nameStart = inner + 1;
+      let nameEnd = nameStart;
+      while (nameEnd < source.length && isAsciiLetter(source[nameEnd] ?? "")) nameEnd++;
+      const cmd = source.slice(nameStart, nameEnd);
+      if (cmd === "i" || cmd === "j") {
+        base = cmd;
+        inner = nameEnd;
+      }
+    } else if (isAsciiLetter(source[inner] ?? "")) {
+      base = source[inner] ?? "";
+      inner++;
+    }
+    if (!base) return null;
+    inner = skipHorizontalSpaces(source, inner);
+    if (source[inner] !== "}") return null;
+    return { text: base, nextIndex: inner + 1 };
+  }
+
+  if (ch === "\\") {
+    const nameStart = index + 1;
+    let nameEnd = nameStart;
+    while (nameEnd < source.length && isAsciiLetter(source[nameEnd] ?? "")) nameEnd++;
+    const cmd = source.slice(nameStart, nameEnd);
+    if (cmd === "i" || cmd === "j") {
+      return { text: cmd, nextIndex: nameEnd };
+    }
+    return null;
+  }
+
+  if (isAsciiLetter(ch)) {
+    return { text: ch, nextIndex: index + 1 };
+  }
+
+  return null;
+}
+
+/** Parse a LaTeX accent macro or special letter starting at `backslashIndex` (`\...`). */
+function parseAccentMacro(source: string, backslashIndex: number): ParsedTokenReplacement | null {
   const next = source[backslashIndex + 1];
   if (!next) return null;
 
-  if (next === "-") {
-    return backslashIndex + 2;
-  }
-
-  if (SINGLE_CHAR_ACCENTS.has(next)) {
-    const after = backslashIndex + 2;
-    if (source[after] === "{") {
-      return skipBalancedGroup(source, after, "{", "}");
-    }
-    if (after < source.length && isWordChar(source[after] ?? "")) {
-      return after + 1;
-    }
-    return after;
-  }
-
-  if (NAMED_ACCENTS.has(next) && !isAsciiLetter(source[backslashIndex + 2] ?? "")) {
+  const singleCombining = SINGLE_CHAR_ACCENTS[next];
+  if (singleCombining) {
     const after = skipHorizontalSpaces(source, backslashIndex + 2);
-    if (source[after] === "{") {
-      return skipBalancedGroup(source, after, "{", "}");
+    const target = parseAccentBase(source, after);
+    if (!target) return null;
+    return {
+      text: `${target.text}${singleCombining}`.normalize("NFC"),
+      nextIndex: target.nextIndex,
+    };
+  }
+
+  const namedCombining = NAMED_ACCENTS[next];
+  if (namedCombining && !isAsciiLetter(source[backslashIndex + 2] ?? "")) {
+    const after = skipHorizontalSpaces(source, backslashIndex + 2);
+    const target = parseAccentBase(source, after);
+    if (!target) return null;
+    return {
+      text: `${target.text}${namedCombining}`.normalize("NFC"),
+      nextIndex: target.nextIndex,
+    };
+  }
+
+  if (isAsciiLetter(next)) {
+    let nameEnd = backslashIndex + 1;
+    while (nameEnd < source.length && isAsciiLetter(source[nameEnd] ?? "")) nameEnd++;
+    const cmd = source.slice(backslashIndex + 1, nameEnd);
+    const special = SPECIAL_LETTERS[cmd];
+    if (special) {
+      return { text: special, nextIndex: nameEnd };
     }
   }
 
   return null;
+}
+
+/** Parse a brace-wrapped accent macro such as `{\"o}`, `{\H o}`, `{\c c}`, `{\'e}`, or `{\ss}`. */
+function parseBraceAccentMacro(source: string, braceIndex: number): ParsedTokenReplacement | null {
+  if (source[braceIndex] !== "{") return null;
+  const pos = skipHorizontalSpaces(source, braceIndex + 1);
+  if (source[pos] !== "\\") return null;
+  const accent = parseAccentMacro(source, pos);
+  if (!accent) return null;
+  const after = skipHorizontalSpaces(source, accent.nextIndex);
+  if (source[after] !== "}") return null;
+  return { text: accent.text, nextIndex: after + 1 };
 }
 
 class PayloadBuilder {
@@ -429,6 +794,7 @@ class PayloadBuilder {
   private segments: ProseMappedSegment[] = [];
   private totalLen = 0;
   private needsSpace = false;
+  private lastWasMapped = false;
 
   constructor(startOffset: number, endOffset: number, maxChars: number) {
     this.startOffset = startOffset;
@@ -444,6 +810,44 @@ class PayloadBuilder {
     if (this.totalLen > 0) {
       this.needsSpace = true;
     }
+  }
+
+  private flushSpaceIfNeeded(nextStartsWithSpace: boolean): void {
+    if (!this.needsSpace) return;
+    const lastPart = this.parts[this.parts.length - 1];
+    const prevEndsWithSpace =
+      !lastPart || lastPart.length === 0 || isWhitespace(lastPart[lastPart.length - 1] ?? "");
+    if (!prevEndsWithSpace && !nextStartsWithSpace) {
+      this.parts.push(" ");
+      this.totalLen += 1;
+    }
+    this.needsSpace = false;
+  }
+
+  pushMapped(origStart: number, origEnd: number, replacement: string): void {
+    if (this.isFull || origEnd <= origStart || replacement.length === 0) return;
+    if (origEnd <= this.startOffset || origStart >= this.endOffset) return;
+
+    const remaining = this.maxChars - this.totalLen - (this.needsSpace ? 1 : 0);
+    if (remaining < replacement.length) {
+      this.totalLen = this.maxChars;
+      return;
+    }
+
+    this.flushSpaceIfNeeded(isWhitespace(replacement[0] ?? ""));
+
+    const checkStart = this.totalLen;
+    const checkEnd = checkStart + replacement.length;
+    this.parts.push(replacement);
+    this.totalLen = checkEnd;
+    this.lastWasMapped = true;
+
+    this.segments.push({
+      origStart,
+      origEnd,
+      checkStart,
+      checkEnd,
+    });
   }
 
   pushSlice(source: string, origStart: number, origEnd: number): void {
@@ -477,17 +881,7 @@ class PayloadBuilder {
       effEnd = effStart + cut;
     }
 
-    if (this.needsSpace) {
-      const lastPart = this.parts[this.parts.length - 1];
-      const prevEndsWithSpace =
-        !lastPart || lastPart.length === 0 || isWhitespace(lastPart[lastPart.length - 1] ?? "");
-      const nextStartsWithSpace = isWhitespace(slice[0] ?? "");
-      if (!prevEndsWithSpace && !nextStartsWithSpace) {
-        this.parts.push(" ");
-        this.totalLen += 1;
-      }
-      this.needsSpace = false;
-    }
+    this.flushSpaceIfNeeded(isWhitespace(slice[0] ?? ""));
 
     const checkStart = this.totalLen;
     const checkEnd = checkStart + slice.length;
@@ -495,7 +889,12 @@ class PayloadBuilder {
     this.totalLen = checkEnd;
 
     const prevSeg = this.segments[this.segments.length - 1];
-    if (prevSeg && prevSeg.origEnd === effStart && prevSeg.checkEnd === checkStart) {
+    if (
+      prevSeg &&
+      !this.lastWasMapped &&
+      prevSeg.origEnd === effStart &&
+      prevSeg.checkEnd === checkStart
+    ) {
       prevSeg.origEnd = effEnd;
       prevSeg.checkEnd = checkEnd;
     } else {
@@ -506,6 +905,7 @@ class PayloadBuilder {
         checkEnd,
       });
     }
+    this.lastWasMapped = false;
   }
 
   build(): SpellcheckPayload {
@@ -514,6 +914,92 @@ class PayloadBuilder {
       segments: this.segments,
     };
   }
+}
+
+type WordPiece =
+  | { kind: "slice"; start: number; end: number }
+  | { kind: "mapped"; start: number; end: number; text: string };
+
+/**
+ * Consumes a word token starting at `from`, handling inline and brace-wrapped accent macros
+ * (emitting NFC Unicode accented letters) and skipping words with discretionary hyphens (`\-`),
+ * underscores (`_`), or digits.
+ */
+function consumeWordToken(
+  source: string,
+  from: number,
+  to: number,
+  builder: PayloadBuilder,
+): number {
+  let i = from;
+  let hasSkippedPattern = false;
+  const pieces: WordPiece[] = [];
+  let sliceStart = i;
+
+  const flushSlice = (end: number) => {
+    if (end > sliceStart) {
+      pieces.push({ kind: "slice", start: sliceStart, end });
+    }
+  };
+
+  while (i < to) {
+    const c = source[i] ?? "";
+    if (isWordChar(c)) {
+      if (c === "_" || (c >= "0" && c <= "9")) {
+        hasSkippedPattern = true;
+      }
+      i++;
+      continue;
+    }
+    if (c === "\\") {
+      if (source[i + 1] === "-") {
+        hasSkippedPattern = true;
+        i += 2;
+        sliceStart = i;
+        continue;
+      }
+      const accent = parseAccentMacro(source, i);
+      if (accent !== null && accent.nextIndex <= to) {
+        flushSlice(i);
+        pieces.push({ kind: "mapped", start: i, end: accent.nextIndex, text: accent.text });
+        i = accent.nextIndex;
+        sliceStart = i;
+        continue;
+      }
+    }
+    if (c === "{") {
+      const braceAccent = parseBraceAccentMacro(source, i);
+      if (braceAccent !== null && braceAccent.nextIndex <= to) {
+        flushSlice(i);
+        pieces.push({
+          kind: "mapped",
+          start: i,
+          end: braceAccent.nextIndex,
+          text: braceAccent.text,
+        });
+        i = braceAccent.nextIndex;
+        sliceStart = i;
+        continue;
+      }
+    }
+    break;
+  }
+
+  flushSlice(i);
+
+  if (hasSkippedPattern) {
+    builder.markBreak();
+  } else {
+    for (const piece of pieces) {
+      if (piece.kind === "slice") {
+        builder.pushSlice(source, piece.start, piece.end);
+      } else {
+        builder.pushMapped(piece.start, piece.end, piece.text);
+      }
+    }
+  }
+
+  return i;
 }
 
 function scanLatexProseRange(
@@ -621,11 +1107,8 @@ function scanLatexProseRange(
       }
 
       // Standalone accent macro starting a word (e.g. \'ecole, \"{U}ber)
-      const accentEnd = skipAccentMacro(source, i);
-      if (accentEnd !== null) {
-        builder.markBreak();
-        i = accentEnd;
-        while (i < to && isWordChar(source[i] ?? "")) i++;
+      if (parseAccentMacro(source, i) !== null) {
+        i = consumeWordToken(source, i, to, builder);
         continue;
       }
 
@@ -673,6 +1156,21 @@ function scanLatexProseRange(
         continue;
       }
 
+      if (cmdName === "mintinline") {
+        builder.markBreak();
+        const afterLang = skipCommandArgs(source, i, 1);
+        i = skipHorizontalSpaces(source, afterLang);
+        if (source[i] === "{") {
+          i = skipBalancedGroup(source, i, "{", "}");
+        } else if (i < to) {
+          const delim = source[i];
+          i++;
+          while (i < to && source[i] !== delim && source[i] !== "\n") i++;
+          if (i < to && source[i] === delim) i++;
+        }
+        continue;
+      }
+
       // \begin{env} and \end{env}
       if (cmdName === "begin" || cmdName === "end") {
         builder.markBreak();
@@ -703,23 +1201,74 @@ function scanLatexProseRange(
         continue;
       }
 
+      // Macro definitions (\def, \newcommand, \renewcommand, etc.)
+      if (DEF_COMMANDS.has(cmdName)) {
+        builder.markBreak();
+        i = skipDefCommandArgs(source, i);
+        continue;
+      }
+
+      if (NEWCOMMAND_COMMANDS.has(cmdName)) {
+        builder.markBreak();
+        i = skipNewCommandArgs(source, i);
+        continue;
+      }
+
+      // Citation commands (\cite, \cites, \Cite, \Citep, \citeyearpar, \citenum, biblatex family)
+      if (CITE_COMMAND_RE.test(cmdName)) {
+        builder.markBreak();
+        if (cmdName.endsWith("cites") || cmdName.endsWith("Cites")) {
+          i = skipMulticiteArgs(source, i);
+        } else {
+          i = skipCommandArgs(source, i, 1);
+        }
+        continue;
+      }
+
       // Non-prose commands whose arguments should be skipped
       if (Object.hasOwn(NON_PROSE_COMMANDS, cmdName)) {
         builder.markBreak();
         const argCount = NON_PROSE_COMMANDS[cmdName] ?? 0;
-        i = skipCommandArgs(source, i, argCount);
+        i = skipCommandArgs(source, i, argCount, URL_ARG_COMMANDS.has(cmdName));
         continue;
       }
 
-      // Commands that skip N non-prose brace args then have a prose brace arg (e.g. \href, \textcolor)
+      // Commands that skip N non-prose brace args then have a prose brace arg (e.g. \href, \textcolor, \newacronym)
       if (Object.hasOwn(SKIP_THEN_PROSE_COMMANDS, cmdName)) {
         builder.markBreak();
         const skipCount = SKIP_THEN_PROSE_COMMANDS[cmdName] ?? 0;
-        i = skipCommandArgs(source, i, skipCount);
+        i = skipCommandArgs(source, i, skipCount, cmdName === "href");
+        if (INLINE_FORMATTING_COMMANDS.has(cmdName)) {
+          const argStart = skipWhitespaceAndComments(source, i);
+          if (source[argStart] === "{") {
+            const groupEnd = skipBalancedGroup(source, argStart, "{", "}");
+            if (groupEnd > argStart + 1 && source[groupEnd - 1] === "}") {
+              scanLatexProseRange(source, argStart + 1, Math.min(groupEnd - 1, to), builder);
+              i = groupEnd;
+              continue;
+            }
+          }
+        }
         continue;
       }
 
-      // Default command (e.g. \textbf, \emph, \section, \caption, \footnote):
+      // Inline formatting commands whose prose `{...}` group can be glued to adjacent letters (`\textit{cat}s`, `un\textbf{believ}able`)
+      if (INLINE_FORMATTING_COMMANDS.has(cmdName)) {
+        if (source[i] === "*") i++;
+        const argStart = skipHorizontalSpaces(source, i);
+        if (source[argStart] === "{") {
+          const groupEnd = skipBalancedGroup(source, argStart, "{", "}");
+          if (groupEnd > argStart + 1 && source[groupEnd - 1] === "}") {
+            scanLatexProseRange(source, argStart + 1, Math.min(groupEnd - 1, to), builder);
+            i = groupEnd;
+            continue;
+          }
+        }
+        builder.markBreak();
+        continue;
+      }
+
+      // Default command (e.g. \section, \caption, \footnote):
       // skip optional `*` and optional `[...]` (if non-prose options like \hyperref[lbl]{text});
       // let `{...}` body be scanned naturally as prose.
       builder.markBreak();
@@ -730,6 +1279,12 @@ function scanLatexProseRange(
           i = skipBalancedGroup(source, afterSpaces, "[", "]");
         }
       }
+      continue;
+    }
+
+    // Brace-wrapped accent macro starting a word (e.g. {\"U}ber)
+    if (ch === "{" && parseBraceAccentMacro(source, i) !== null) {
+      i = consumeWordToken(source, i, to, builder);
       continue;
     }
 
@@ -756,37 +1311,18 @@ function scanLatexProseRange(
       continue;
     }
 
-    // Word token: check for glued LaTeX accent macros / discretionary hyphens (e.g. caf\'e, Schr\"odinger, algo\-rithm)
-    // or code-like identifiers with `_` or digits (e.g. fig_1, v2)
+    // Bare email addresses in prose (e.g. alice@example.com)
+    const emailEnd = matchEmailEnd(source, i, to, false);
+    if (emailEnd !== -1) {
+      builder.markBreak();
+      i = emailEnd;
+      continue;
+    }
+
+    // Word token: handles inline/brace-wrapped LaTeX accent macros (`caf\'e`, `Schr{\"o}dinger`, `Erd{\H o}s`)
+    // and skips discretionary hyphens / code-like identifiers with `_` or digits (`algo\-rithm`, `fig_1`, `v2`)
     if (isWordChar(ch)) {
-      const wordStart = i;
-      let hasSkippedPattern = false;
-
-      while (i < to) {
-        const c = source[i] ?? "";
-        if (isWordChar(c)) {
-          if (c === "_" || (c >= "0" && c <= "9")) {
-            hasSkippedPattern = true;
-          }
-          i++;
-          continue;
-        }
-        if (c === "\\") {
-          const accentEnd = skipAccentMacro(source, i);
-          if (accentEnd !== null) {
-            hasSkippedPattern = true;
-            i = accentEnd;
-            continue;
-          }
-        }
-        break;
-      }
-
-      if (hasSkippedPattern) {
-        builder.markBreak();
-      } else {
-        builder.pushSlice(source, wordStart, i);
-      }
+      i = consumeWordToken(source, i, to, builder);
       continue;
     }
 
@@ -940,6 +1476,16 @@ export function extractPlainProse(
       continue;
     }
 
+    const emailEnd =
+      i === 0 || !isEmailLocalChar(source[i - 1] ?? "", true)
+        ? matchEmailEnd(source, i, endOffset, true)
+        : -1;
+    if (emailEnd !== -1) {
+      builder.markBreak();
+      i = emailEnd;
+      continue;
+    }
+
     const runStart = i;
     while (i < endOffset) {
       const c = source[i] ?? "";
@@ -947,6 +1493,13 @@ export function extractPlainProse(
       if (
         (c === "h" && (source.startsWith("https://", i) || source.startsWith("http://", i))) ||
         (c === "w" && source.startsWith("www.", i))
+      ) {
+        break;
+      }
+      if (
+        isAsciiAlnum(c) &&
+        (i === 0 || !isEmailLocalChar(source[i - 1] ?? "", true)) &&
+        matchEmailEnd(source, i, endOffset, true) !== -1
       ) {
         break;
       }
@@ -976,6 +1529,7 @@ export function mapCheckRangeToSource(
 
   let lo = 0;
   let hi = payload.segments.length - 1;
+  let startIdx = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     const seg = payload.segments[mid];
@@ -985,14 +1539,42 @@ export function mapCheckRangeToSource(
     } else if (checkStart >= seg.checkEnd) {
       lo = mid + 1;
     } else {
-      if (checkEnd > seg.checkEnd) return null;
-      const offset = checkStart - seg.checkStart;
-      return {
-        start: seg.origStart + offset,
-        end: seg.origStart + offset + (checkEnd - checkStart),
-      };
+      startIdx = mid;
+      break;
     }
   }
+  if (startIdx === -1) return null;
 
-  return null;
+  const startSeg = payload.segments[startIdx];
+  if (!startSeg) return null;
+
+  let endIdx = startIdx;
+  while (endIdx < payload.segments.length) {
+    const seg = payload.segments[endIdx];
+    if (!seg) return null;
+    if (checkEnd <= seg.checkEnd) {
+      break;
+    }
+    const nextSeg = payload.segments[endIdx + 1];
+    if (!nextSeg || seg.checkEnd !== nextSeg.checkStart) {
+      return null;
+    }
+    endIdx++;
+  }
+
+  const endSeg = payload.segments[endIdx];
+  if (!endSeg || checkEnd > endSeg.checkEnd) return null;
+
+  const startIsOneToOne =
+    startSeg.origEnd - startSeg.origStart === startSeg.checkEnd - startSeg.checkStart;
+  const endIsOneToOne = endSeg.origEnd - endSeg.origStart === endSeg.checkEnd - endSeg.checkStart;
+
+  const origStart = startIsOneToOne
+    ? startSeg.origStart + (checkStart - startSeg.checkStart)
+    : startSeg.origStart;
+  const origEnd = endIsOneToOne
+    ? endSeg.origStart + (checkEnd - endSeg.checkStart)
+    : endSeg.origEnd;
+
+  return { start: origStart, end: origEnd };
 }
