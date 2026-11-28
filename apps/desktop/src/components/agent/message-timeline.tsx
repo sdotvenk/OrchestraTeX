@@ -5,10 +5,12 @@ import Image from "next/image";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
 import type { AgentMessage, AgentPart, AgentThread, InteractionResponse } from "@/lib/agent/types";
+import { parseMemoryProposals } from "@/lib/memory";
 import { ApprovalCard } from "./approval-card";
 import { ProviderIcon } from "./icons";
 import { MarkdownText } from "./markdown-text";
 import { PlanApprovalCard } from "./plan-approval-card";
+import { MemoryProposal } from "./project-memory";
 import { QuestionCard } from "./question-card";
 import { ToolDisplay } from "./tool-display";
 import { formatRelativeTime, toRelativeProjectPath } from "./utils";
@@ -250,11 +252,23 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
             const showStreamingCursor = isLast && isStreaming && idx === lastVisibleTextIdx;
             return (
               <div key={part.id}>
-                <MarkdownText
-                  text={part.text}
-                  projectFiles={projectFiles}
-                  onFileClick={onFileClick}
-                />
+                {parseMemoryProposals(part.text).map((segment) =>
+                  segment.type === "proposal" && !isStreaming ? (
+                    <MemoryProposal
+                      key={`${part.id}-${segment.offset}`}
+                      projectPath={projectPath}
+                      text={segment.text}
+                      identity={`${message.id}:${part.id}:${segment.offset}`}
+                    />
+                  ) : segment.type === "text" ? (
+                    <MarkdownText
+                      key={`${part.id}-${segment.offset}`}
+                      text={segment.text}
+                      projectFiles={projectFiles}
+                      onFileClick={onFileClick}
+                    />
+                  ) : null,
+                )}
                 {showStreamingCursor && (
                   <span
                     className="inline-block w-[7px] h-[14px] rounded-[1px] ml-1 align-[-2px] animate-pulse"

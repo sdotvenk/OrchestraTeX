@@ -24,6 +24,7 @@ import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import { AgentComposer, type AgentDraftInjection } from "./agent-composer";
 import { MessageTimeline } from "./message-timeline";
 import { formatShortPath } from "./orchestration-types";
+import { ProjectMemory } from "./project-memory";
 import { ProviderOnboarding } from "./provider-onboarding";
 import { TasksDisplay } from "./tasks-display";
 import { ThreadList } from "./thread-list";
@@ -506,6 +507,11 @@ export const AgentPanel = memo(function AgentPanel({
           </div>
         )}
 
+        {mode === "workspace" && (
+          <div className="border-b border-border px-3">
+            <ProjectMemory projectPath={projectPath} onOpen={onFileClick} />
+          </div>
+        )}
         {/* Body View */}
         {view === "threads" ? (
           <ThreadList

@@ -6051,6 +6051,11 @@ export default function EditorPage() {
       )}
 
       <LaTeXSettingsDialog
+        projectPath={daemon.projectPath}
+        onOpenProjectMemory={(path) => {
+          setShowLatexSettings(false);
+          handleAgentsWorkspaceFileClick(path);
+        }}
         key={showLatexSettings ? settingsInitialTab : "closed"}
         open={showLatexSettings}
         onClose={() => setShowLatexSettings(false)}

@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memoryEnabled, memoryPrompt, readMemory } from "@/lib/memory";
 import type {
   AgentProviderId,
   AgentSettings,
@@ -420,6 +421,7 @@ export function useAgent({
     [],
   );
 
+  const freshThreads = useRef(new Set<string>());
   const createThread = useCallback(
     async (opts?: CreateThreadOptions): Promise<AgentThread | null> => {
       const targetProject = projectPathRef.current;
@@ -445,6 +447,7 @@ export function useAgent({
           mode: workspaceModeRef.current,
         }),
       );
+      freshThreads.current.add(thread.summary.id);
       setState((prev) => ({
         ...prev,
         activeThread: thread,
@@ -743,7 +746,35 @@ export function useAgent({
         return;
       }
 
-      await dispatchMessageToThread(thread.summary.id, finalText, attachments);
+      let outgoing = finalText;
+      let memoryWasTruncated = false;
+      if (
+        freshThreads.current.has(thread.summary.id) &&
+        thread.messages.length === 0 &&
+        memoryEnabled(targetProject)
+      ) {
+        try {
+          const memory = await readMemory(targetProject);
+          if (memory !== null) {
+            const result = memoryPrompt(finalText, memory, true, true);
+            outgoing = result.text;
+            memoryWasTruncated = result.truncated;
+          }
+        } catch (error) {
+          setState((prev) => ({
+            ...prev,
+            error: `Could not read project memory: ${String(error)}`,
+          }));
+          return;
+        }
+      }
+      await dispatchMessageToThread(thread.summary.id, outgoing, attachments);
+      freshThreads.current.delete(thread.summary.id);
+      if (memoryWasTruncated)
+        setState((prev) => ({
+          ...prev,
+          error: "Project memory was truncated to 8 KB for this thread.",
+        }));
     },
     [
       compactThread,
