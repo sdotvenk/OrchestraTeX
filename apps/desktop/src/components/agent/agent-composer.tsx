@@ -396,7 +396,8 @@ export function AgentComposer({
             description: text,
             kind: figureKind,
             activeFile,
-            selection: activeChip,
+            // The chip prefix already carries the snippet; avoid sending it twice.
+            selection: activeChip ? { label: activeChip.label } : null,
           })
         : text;
       const composedContent = `${chipPrefix}${buildLogPrefix}${request}`.trim();

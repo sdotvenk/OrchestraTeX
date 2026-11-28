@@ -182,6 +182,8 @@ function ReasoningBlock({
   );
 }
 
+const NO_FIGURES: readonly string[] = [];
+
 const AssistantMessageItem = memo(function AssistantMessageItem({
   message,
   isLast,
@@ -191,10 +193,12 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
   onFileClick,
   figurePaths,
   figureRoot,
+  figureThumbnails,
 }: {
   message: AgentMessage;
-  figurePaths: string[];
+  figurePaths: readonly string[];
   figureRoot: string | null;
+  figureThumbnails: boolean;
   isLast: boolean;
   isStreaming: boolean;
   projectPath: string | null;
@@ -371,9 +375,11 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
               className="max-w-48 rounded-lg border border-border bg-subtle p-1 text-left text-xs text-foreground"
               title={path}
             >
-              {!/\.pdf$/i.test(path) && (
+              {figureThumbnails && !/\.pdf$/i.test(path) && (
                 <Image
                   unoptimized
+                  loading="lazy"
+                  decoding="async"
                   src={convertFileSrc(
                     `${figureRoot.replace(/[\\/]+$/, "")}/${path}`,
                     "project-asset",
@@ -455,6 +461,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   const figureThreadRef = useRef(thread);
   figureThreadRef.current = thread;
   const figureThreadId = thread?.summary.id;
+  // Completed turns never change, so diff each turn once per workspace.
+  const figureCacheRef = useRef(new Map<string, string[]>());
   useEffect(() => {
     void revision;
     const currentThread = figureThreadRef.current;
@@ -473,14 +481,20 @@ export const MessageTimeline = memo(function MessageTimeline({
         });
         if (cancelled) return;
         const turns = threadTurnCheckpoints(checkpoints, figureThreadId, currentThread.messages);
+        const cache = figureCacheRef.current;
         const entries = await Promise.all(
           turns.map(async (turn) => {
+            const cacheKey = `${workspaceDir}\0${turn.before.id}\0${turn.after.id}`;
+            const cached = cache.get(cacheKey);
+            if (cached) return [turn.message.id, cached] as const;
             const diff = await invoke<CheckpointDiffResult>("checkpoint_diff", {
               dir: workspaceDir,
               fromId: turn.before.id,
               toId: turn.after.id,
             });
-            return [turn.message.id, addedFigurePaths(diff.files)] as const;
+            const paths = addedFigurePaths(diff.files);
+            cache.set(cacheKey, paths);
+            return [turn.message.id, paths] as const;
           }),
         );
         if (cancelled) return;
@@ -503,6 +517,14 @@ export const MessageTimeline = memo(function MessageTimeline({
       if (timer) clearTimeout(timer);
     };
   }, [figureThreadId, workspaceDir, status, revision]);
+  const precedingUserIds = useMemo(() => {
+    let lastUserId: string | undefined;
+    return messages.map((message) => {
+      const id = lastUserId;
+      if (message.role === "user") lastUserId = message.id;
+      return id;
+    });
+  }, [messages]);
   const lastMsg = messages[messages.length - 1];
   const lastContentSig = lastMsg
     ? `${lastMsg.id}:${lastMsg.parts.length}:${lastMsg.parts
@@ -638,20 +660,18 @@ export const MessageTimeline = memo(function MessageTimeline({
 
               const isLastMsg = idx === messages.length - 1;
               const next = messages[idx + 1];
-              const userMessage = messages
-                .slice(0, idx)
-                .reverse()
-                .find((item) => item.role === "user");
+              const userMessageId = precedingUserIds[idx];
               const figurePaths =
-                (!next || next.role === "user") && userMessage
-                  ? (turnFigures[userMessage.id] ?? [])
-                  : [];
+                (!next || next.role === "user") && userMessageId
+                  ? (turnFigures[userMessageId] ?? NO_FIGURES)
+                  : NO_FIGURES;
               return (
                 <div key={msg.id}>
                   <AssistantMessageItem
                     message={msg}
                     figurePaths={figurePaths}
                     figureRoot={workspaceDir ?? projectPath}
+                    figureThumbnails={!workspaceDir || workspaceDir === projectPath}
                     isLast={isLastMsg}
                     isStreaming={isLastMsg && Boolean(isRunning)}
                     projectPath={projectPath}
