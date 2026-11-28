@@ -81,6 +81,7 @@ import {
   reconcileDispatchComments,
 } from "@/lib/comments";
 import { type CommentMarker, markerFromSync } from "@/lib/comments/markers";
+import { useCommentTurnResolution } from "@/lib/comments/use-comment-turn-resolution";
 import { useEditorSettings } from "@/lib/editor";
 import { mayHaveNewContents } from "@/lib/editor/file-change";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
@@ -381,6 +382,7 @@ export default function EditorPage() {
         ? new CommentRegistry({
             read: daemon.readFile,
             write: daemon.writeFile,
+            writeIfUnchanged: daemon.writeFileIfUnchanged,
             createDirectory: async () => {
               try {
                 await invoke("create_directory", {
@@ -392,7 +394,7 @@ export default function EditorPage() {
             },
           })
         : null,
-    [daemon.projectPath, daemon.readFile, daemon.writeFile],
+    [daemon.projectPath, daemon.readFile, daemon.writeFile, daemon.writeFileIfUnchanged],
   );
   const commentRegistryRef = useRef<CommentRegistry | null>(null);
   commentRegistryRef.current = commentRegistry;
@@ -448,6 +450,11 @@ export default function EditorPage() {
   const reportCommentError = useCallback(
     (error: unknown) => toast(`Could not save comment: ${String(error)}`, "error"),
     [toast],
+  );
+  const commentTurns = useCommentTurnResolution(
+    daemon.projectPath,
+    commentRegistry,
+    reportCommentError,
   );
 
   const [selectedFile, setSelectedFile] = useState<string>();
@@ -583,6 +590,31 @@ export default function EditorPage() {
 
   const [showLivePreview, setShowLivePreview] = useState(false);
   const [showChatPdf, setShowChatPdf] = useState(true);
+  const [proposal, setProposal] = useState<{
+    data: Uint8Array;
+    id: string;
+    threadId: string;
+  } | null>(null);
+  const [proposalView, setProposalView] = useState<"current" | "proposed">("current");
+  const [proposalBuilding, setProposalBuilding] = useState(false);
+  const proposalRequest = useRef(0);
+  const proposalThread = useRef<string | null>(null);
+  const closeProposal = useCallback(() => {
+    proposalRequest.current += 1;
+    const threadId = proposalThread.current;
+    proposalThread.current = null;
+    setProposal(null);
+    setProposalView("current");
+    setProposalBuilding(false);
+    if (threadId) return invoke("proposal_preview_close", { threadId }).catch(console.error);
+    return Promise.resolve();
+  }, []);
+  useEffect(() => {
+    const project = daemon.projectPath;
+    return () => {
+      if (project) void closeProposal();
+    };
+  }, [daemon.projectPath, closeProposal]);
   const [visualMode, setVisualMode] = useState(false);
   const [pendingSnippet, setPendingSnippet] = useState<{
     id: number;
@@ -924,6 +956,46 @@ export default function EditorPage() {
 
   // LaTeX settings and editor settings
   const latexSettings = useLatexSettings();
+  const previewProposal = useCallback(
+    async (dir: string, threadId: string, checkpointId: string) => {
+      const closing = closeProposal();
+      const request = ++proposalRequest.current;
+      await closing;
+      if (proposalRequest.current !== request) return;
+      const mainFile = latexSettings.settings.mainFile;
+      if (!mainFile) {
+        toast("Select a main file to preview this proposal", "error");
+        return;
+      }
+      proposalThread.current = threadId;
+      setProposalBuilding(true);
+      setShowChatPdf(true);
+      setShowLivePreview(true);
+      try {
+        const data = await invoke<number[]>("proposal_preview_build", {
+          dir,
+          threadId,
+          checkpointId,
+          mainFile: projectRelativePath(daemon.projectPath ?? dir, mainFile) ?? mainFile,
+        });
+        if (proposalRequest.current !== request) return;
+        setProposal({
+          data: new Uint8Array(data),
+          id: `${threadId}:${checkpointId}:${request}`,
+          threadId,
+        });
+        setProposalView("proposed");
+      } catch (error) {
+        if (proposalRequest.current === request) {
+          proposalThread.current = null;
+          toast(String(error), "error");
+        }
+      } finally {
+        if (proposalRequest.current === request) setProposalBuilding(false);
+      }
+    },
+    [closeProposal, daemon.projectPath, latexSettings.settings.mainFile, toast],
+  );
   const texFiles = useMemo(() => findTexFiles(daemon.files), [daemon.files]);
 
   // Auto-detect main file when project opens
@@ -4118,8 +4190,10 @@ export default function EditorPage() {
   const commentDispatchingRef = useRef(false);
   const dispatchComments = async (items: ReviewComment[]) => {
     const thread = filteredAgent.activeThread;
+    const projectPath = daemon.projectPath;
     if (
       !commentRegistry ||
+      !projectPath ||
       commentDispatchingRef.current ||
       !thread ||
       thread.summary.status === "running" ||
@@ -4141,16 +4215,23 @@ export default function EditorPage() {
       if (missing.length)
         toast(`Warning: skipped comments for missing files: ${missing.join(", ")}`, "info");
       if (!sources.length) return;
-      await agent.sendMessage(buildCommentPrompt(sources), [], {
-        targetThreadId: thread.summary.id,
-        requireIdle: true,
-      });
-      // TODO: Resolve automatically when a successful completion can be tied to this exact turn.
-      await commentRegistry.setStatus(
+      const messageId = crypto.randomUUID();
+      const threadId = thread.summary.id;
+      await commentTurns.begin(
+        messageId,
+        threadId,
         sources.map(({ comment }) => comment.id),
-        "sent",
-        thread.summary.id,
       );
+      try {
+        await agent.sendMessage(buildCommentPrompt(sources), [], {
+          targetThreadId: threadId,
+          requireIdle: true,
+          reviewMessageId: messageId,
+        });
+      } catch (error) {
+        commentTurns.complete({ projectPath, threadId, messageId, succeeded: false });
+        throw error;
+      }
     } catch (error) {
       toast(`Could not send comments: ${String(error)}`, "error");
     } finally {
@@ -5570,6 +5651,13 @@ export default function EditorPage() {
                       {isAgentsView && workspaceMode === "chat" && commentControls}
                       <AgentErrorBoundary onReset={handleResetAgentBoundary}>
                         <AgentPanel
+                          onPreviewPdf={(dir, threadId, checkpointId) =>
+                            void previewProposal(dir, threadId, checkpointId)
+                          }
+                          previewBuilding={proposalBuilding}
+                          onCancelPreview={() => {
+                            void closeProposal();
+                          }}
                           chatMode={workspaceMode === "chat"}
                           agent={filteredAgent}
                           beforeChatMutation={(checkout) => {
@@ -5718,6 +5806,12 @@ export default function EditorPage() {
                           >
                             <LivePdfPreview
                               key={daemon.projectPath}
+                              proposal={proposal}
+                              proposalView={proposalView}
+                              onProposalView={setProposalView}
+                              onCloseProposal={() => {
+                                void closeProposal();
+                              }}
                               enableComments={isAgentsView && workspaceMode === "chat"}
                               projectPath={daemon.projectPath}
                               mainFile={latexSettings.settings.mainFile}
