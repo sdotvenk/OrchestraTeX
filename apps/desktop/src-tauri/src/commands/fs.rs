@@ -1,12 +1,13 @@
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
-use cap_std::fs::{Dir, OpenOptions};
+use cap_std::fs::{Dir, File, OpenOptions};
 use notify::{
     event::{ModifyKind, RenameMode},
     Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{self, ErrorKind};
+use std::ffi::OsStr;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -358,27 +359,8 @@ async fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).await.map_err(|e| e.to_string())
 }
 
-async fn copy_file(source: &Path, dest: &Path) -> Result<(), String> {
-    if source == dest {
-        return Ok(());
-    }
-    if !fs::metadata(source)
-        .await
-        .map_err(|e| e.to_string())?
-        .is_file()
-    {
-        return Err("Source must be a regular file".into());
-    }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    fs::copy(source, dest).await.map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-fn open_copy_directory(mut dir: Dir, relative: &Path, create: bool) -> io::Result<Dir> {
+fn open_relative_directory(root: &Dir, relative: &Path, create: bool) -> io::Result<Dir> {
+    let mut dir = root.try_clone()?;
     for component in relative.components() {
         let Component::Normal(name) = component else {
             return Err(io::Error::new(
@@ -401,65 +383,58 @@ fn open_copy_directory(mut dir: Dir, relative: &Path, create: bool) -> io::Resul
     Ok(dir)
 }
 
-fn copy_project_file(project: &Path, source: &Path, dest: &Path) -> io::Result<()> {
-    if source == dest {
-        return Ok(());
-    }
-
-    // Pin the canonical project folder without following links from the volume root.
-    let volume = project
+fn open_path_volume(path: &Path) -> io::Result<(Dir, &Path)> {
+    let volume = path
         .ancestors()
         .take_while(|path| path.has_root())
         .last()
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "Invalid project path"))?;
-    let root = open_copy_directory(
+        .filter(|volume| volume.is_absolute())
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "Invalid absolute path"))?;
+    Ok((
         Dir::open_ambient_dir(volume, cap_std::ambient_authority())?,
-        project.strip_prefix(volume).map_err(io::Error::other)?,
-        false,
-    )?;
-    let source = source.strip_prefix(project).map_err(io::Error::other)?;
-    let dest = dest.strip_prefix(project).map_err(io::Error::other)?;
-    let source_dir = open_copy_directory(
-        root.try_clone()?,
-        source
-            .parent()
-            .ok_or_else(|| io::Error::other("Invalid source path"))?,
-        false,
-    )?;
-    let mut input = source_dir.open_with(
-        source
-            .file_name()
-            .ok_or_else(|| io::Error::other("Invalid source filename"))?,
-        OpenOptions::new()
-            .read(true)
-            .follow(FollowSymlinks::No)
-            .nonblock(true),
-    )?;
-    let source_metadata = input.metadata()?;
-    if !source_metadata.is_file() {
-        return Err(io::Error::other("Source must be a regular file"));
-    }
+        path.strip_prefix(volume).map_err(io::Error::other)?,
+    ))
+}
 
-    let dest_dir = open_copy_directory(
-        root,
-        dest.parent()
-            .ok_or_else(|| io::Error::other("Invalid destination path"))?,
-        true,
+fn open_absolute_directory(path: &Path) -> io::Result<Dir> {
+    let (volume, relative) = open_path_volume(path)?;
+    open_relative_directory(&volume, relative, false)
+}
+
+fn open_file_parent<'a>(root: &Dir, path: &'a Path, create: bool) -> io::Result<(Dir, &'a OsStr)> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("Invalid file name"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Invalid parent directory"))?;
+    Ok((open_relative_directory(root, parent, create)?, name))
+}
+
+fn open_regular_file(dir: &Dir, name: &OsStr, options: &mut OpenOptions) -> io::Result<File> {
+    let file = dir.open_with(name, options.follow(FollowSymlinks::No).nonblock(true))?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Path must be a regular file"));
+    }
+    Ok(file)
+}
+
+fn copy_file_relative(
+    source: (&Dir, &Path),
+    dest: (&Dir, &Path),
+    create_parents: bool,
+) -> io::Result<()> {
+    let (source_dir, source_name) = open_file_parent(source.0, source.1, false)?;
+    let mut input = open_regular_file(&source_dir, source_name, OpenOptions::new().read(true))?;
+    let source_metadata = input.metadata()?;
+    let (dest_dir, dest_name) = open_file_parent(dest.0, dest.1, create_parents)?;
+    let mut output = open_regular_file(
+        &dest_dir,
+        dest_name,
+        OpenOptions::new().write(true).create(true),
     )?;
     // Check the file type and identity before truncating the opened destination.
-    let mut output = dest_dir.open_with(
-        dest.file_name()
-            .ok_or_else(|| io::Error::other("Invalid destination filename"))?,
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .follow(FollowSymlinks::No)
-            .nonblock(true),
-    )?;
     let dest_metadata = output.metadata()?;
-    if !dest_metadata.is_file() {
-        return Err(io::Error::other("Destination must be a regular file"));
-    }
     if (dest_metadata.dev(), dest_metadata.ino()) == (source_metadata.dev(), source_metadata.ino())
     {
         return Ok(());
@@ -467,6 +442,35 @@ fn copy_project_file(project: &Path, source: &Path, dest: &Path) -> io::Result<(
     output.set_len(0)?;
     io::copy(&mut input, &mut output)?;
     output.set_permissions(source_metadata.permissions())
+}
+
+fn copy_project_file(project: &Path, source: &Path, dest: &Path) -> io::Result<()> {
+    if source == dest {
+        return Ok(());
+    }
+
+    let root = open_absolute_directory(project)?;
+    let source = source.strip_prefix(project).map_err(io::Error::other)?;
+    let dest = dest.strip_prefix(project).map_err(io::Error::other)?;
+    copy_file_relative((&root, source), (&root, dest), true)
+}
+
+fn write_file_relative(
+    root: &Dir,
+    path: &Path,
+    content: &[u8],
+    create_parents: bool,
+) -> io::Result<()> {
+    let (parent, name) = open_file_parent(root, path, create_parents)?;
+    let mut file = open_regular_file(&parent, name, OpenOptions::new().write(true).create(true))?;
+    file.set_len(0)?;
+    file.write_all(content)
+}
+
+pub(crate) fn write_project_file(project: &Path, path: &Path, content: &[u8]) -> io::Result<()> {
+    let root = open_absolute_directory(project)?;
+    let relative = path.strip_prefix(project).map_err(io::Error::other)?;
+    write_file_relative(&root, relative, content, true)
 }
 
 #[tauri::command]
@@ -508,6 +512,10 @@ async fn save_dialog(
     let Some(path) = selected else {
         return Ok(None);
     };
+    let parent = dunce::canonicalize(path.parent().ok_or("Invalid export directory")?)
+        .map_err(|e| e.to_string())?;
+    let name = path.file_name().ok_or("Invalid export file name")?;
+    let path = parent.join(name);
     match fs::symlink_metadata(&path).await {
         Ok(metadata) if !metadata.is_file() => {
             Err("Export destination must be a regular file".into())
@@ -546,7 +554,19 @@ pub async fn export_project_pdf(
         return Err("The active project changed".into());
     }
     let source = canonical_project_path(source, &project)?;
-    copy_file(&source, &dest).await?;
+    if source == dest {
+        return Ok(true);
+    }
+    tokio::task::spawn_blocking(move || {
+        let project = Path::new(&project);
+        let root = open_absolute_directory(project)?;
+        let source = source.strip_prefix(project).map_err(io::Error::other)?;
+        let (volume, dest) = open_path_volume(&dest)?;
+        copy_file_relative((&root, source), (&volume, dest), false)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -565,7 +585,13 @@ pub async fn export_usage_csv(
     let Some(dest) = save_dialog(app, "Export usage CSV", name, "CSV", "csv").await? else {
         return Ok(false);
     };
-    fs::write(dest, content).await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let (volume, relative) = open_path_volume(&dest)?;
+        write_file_relative(&volume, relative, content.as_bytes(), false)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -592,20 +618,34 @@ pub async fn import_external_file(
     if open_project_path(&state)? != project {
         return Err("The active project changed".into());
     }
-    let mut imported = Vec::new();
-    for source in selected {
-        let source = source.into_path().map_err(|e| e.to_string())?;
-        let name = source.file_name().ok_or("Invalid source file name")?;
-        let dest = dest_dir.join(name);
-        let canonical_dest = canonical_project_path(&dest, &project)?;
-        let canonical_source = dunce::canonicalize(&source).map_err(|e| e.to_string())?;
-        if canonical_source != canonical_dest {
-            copy_file(&canonical_source, &canonical_dest).await?;
-        }
-        let relative = dest.strip_prefix(&project).map_err(|e| e.to_string())?;
-        imported.push(relative.to_string_lossy().replace('\\', "/"));
+    if selected.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(imported)
+    tokio::task::spawn_blocking(move || {
+        let root = open_absolute_directory(Path::new(&project)).map_err(|e| e.to_string())?;
+        let mut imported = Vec::new();
+        for source in selected {
+            let source = source.into_path().map_err(|e| e.to_string())?;
+            let name = source.file_name().ok_or("Invalid source file name")?;
+            let dest = dest_dir.join(name);
+            let canonical_dest = canonical_project_path(&dest, &project)?;
+            let canonical_source = dunce::canonicalize(&source).map_err(|e| e.to_string())?;
+            if canonical_source != canonical_dest {
+                let (volume, source) =
+                    open_path_volume(&canonical_source).map_err(|e| e.to_string())?;
+                let relative = canonical_dest
+                    .strip_prefix(&project)
+                    .map_err(|e| e.to_string())?;
+                copy_file_relative((&volume, source), (&root, relative), true)
+                    .map_err(|e| e.to_string())?;
+            }
+            let relative = dest.strip_prefix(&project).map_err(|e| e.to_string())?;
+            imported.push(relative.to_string_lossy().replace('\\', "/"));
+        }
+        Ok(imported)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -765,62 +805,59 @@ async fn create_file_inner(
 }
 
 async fn duplicate_file_inner(project_path: &str, path: &str) -> Result<String, String> {
-    let root = fs::canonicalize(project_path)
-        .await
-        .map_err(|e| format!("Invalid project path: {e}"))?;
-    let source = root.join(path);
-    let parent = fs::canonicalize(source.parent().ok_or("Invalid parent directory")?)
-        .await
-        .map_err(|e| format!("Invalid parent directory: {e}"))?;
-    if !parent.starts_with(&root) {
-        return Err("Access denied: path is outside project directory".to_string());
-    }
-    let source = parent.join(source.file_name().ok_or("Invalid file name")?);
-    let metadata = fs::symlink_metadata(&source)
-        .await
-        .map_err(|e| format!("Could not read source file: {e}"))?;
-    if !metadata.is_file() {
-        return Err("Only files can be duplicated".to_string());
-    }
-    let mut name = source
-        .file_stem()
-        .ok_or("Invalid file name")?
-        .to_os_string();
-    name.push(" copy");
-    if let Some(extension) = source.extension() {
-        name.push(".");
-        name.push(extension);
-    }
-    let destination = parent.join(&name);
-    let mut input = fs::File::open(&source).await.map_err(|e| e.to_string())?;
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&destination)
-        .await
+    let project_path = project_path.to_owned();
+    let path = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        let tree = open_absolute_directory(Path::new(&project_path)).map_err(|e| e.to_string())?;
+        if path.components().any(|part| part == Component::ParentDir) {
+            return Err("Invalid project path".into());
+        }
+        let source = Path::new(&project_path).join(path);
+        let parent = canonical_project_path(
+            source.parent().ok_or("Invalid parent directory")?,
+            &project_path,
+        )?;
+        let relative = parent
+            .strip_prefix(&project_path)
+            .map_err(|e| e.to_string())?;
+        let directory =
+            open_relative_directory(&tree, relative, false).map_err(|e| e.to_string())?;
+        let source_name = source.file_name().ok_or("Invalid file name")?;
+        let mut input = open_regular_file(&directory, source_name, OpenOptions::new().read(true))
+            .map_err(|e| format!("Could not read source file: {e}"))?;
+
+        let mut name = source
+            .file_stem()
+            .ok_or("Invalid file name")?
+            .to_os_string();
+        name.push(" copy");
+        if let Some(extension) = source.extension() {
+            name.push(".");
+            name.push(extension);
+        }
+        let mut output = open_regular_file(
+            &directory,
+            &name,
+            OpenOptions::new().write(true).create_new(true),
+        )
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => {
-                format!("{} already exists", name.to_string_lossy())
-            }
+            ErrorKind::AlreadyExists => format!("{} already exists", name.to_string_lossy()),
             _ => format!("Could not create duplicate: {e}"),
         })?;
-    let result = async {
-        tokio::io::copy(&mut input, &mut output).await?;
-        output.flush().await
-    }
-    .await;
-    if let Err(error) = result {
-        drop(output);
-        let _ = fs::remove_file(&destination).await;
-        return Err(format!("Could not write duplicate: {error}"));
-    }
-    Ok(destination
-        .strip_prefix(root)
-        .map_err(|e| e.to_string())?
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/"))
+        if let Err(error) = io::copy(&mut input, &mut output).and_then(|_| output.flush()) {
+            drop(output);
+            let _ = directory.remove_file(&name);
+            return Err(format!("Could not write duplicate: {error}"));
+        }
+        Ok(relative
+            .join(name)
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1399,7 +1436,8 @@ mod tests {
         let bytes = [0, 255, 20];
         fs::write(sections.join("plot.v2.pdf"), bytes).unwrap();
         fs::write(project.path().join("README"), "Notes").unwrap();
-        let root = project.path().to_string_lossy();
+        let canonical = dunce::canonicalize(project.path()).unwrap();
+        let root = canonical.to_string_lossy();
 
         let duplicate = duplicate_file_inner(&root, "sections/plot.v2.pdf")
             .await
@@ -1426,7 +1464,8 @@ mod tests {
         fs::write(project.join("draft.tex"), "Draft").unwrap();
         fs::write(project.join("draft copy.tex"), "Existing copy").unwrap();
         fs::write(temp.path().join("outside.tex"), "Outside").unwrap();
-        let root = project.to_string_lossy();
+        let canonical = dunce::canonicalize(&project).unwrap();
+        let root = canonical.to_string_lossy();
 
         assert!(duplicate_file_inner(&root, "draft.tex").await.is_err());
         assert_eq!(
@@ -1448,7 +1487,8 @@ mod tests {
         fs::write(&outside, "Outside").unwrap();
         std::os::unix::fs::symlink(&outside, project.join("link.tex")).unwrap();
         std::os::unix::fs::symlink(temp.path(), project.join("parent")).unwrap();
-        let root = project.to_string_lossy();
+        let canonical = dunce::canonicalize(&project).unwrap();
+        let root = canonical.to_string_lossy();
 
         assert!(duplicate_file_inner(&root, "link.tex").await.is_err());
         assert!(duplicate_file_inner(&root, "parent/outside.tex")
@@ -1662,6 +1702,32 @@ mod tests {
         fs::remove_dir(&dest_dir).unwrap();
         symlink(&outside, &dest_dir).unwrap();
         assert!(copy_project_file(&project, &validated_source, &validated_dest).is_err());
+        assert_eq!(fs::read_to_string(outside_file).unwrap(), "outside");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_write_rejects_links_swapped_in_after_validation() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let project = root.join("project");
+        let outside = root.join("outside");
+        let parent = project.join("sections");
+        let file = parent.join("draft.tex");
+        let outside_file = outside.join("draft.tex");
+        fs::create_dir_all(&parent).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(&outside_file, "outside").unwrap();
+        let validated = canonical_project_path(&file, project.to_str().unwrap()).unwrap();
+
+        symlink(&outside_file, &file).unwrap();
+        assert!(write_project_file(&project, &validated, b"project").is_err());
+        fs::remove_file(&file).unwrap();
+        fs::remove_dir(&parent).unwrap();
+        symlink(&outside, &parent).unwrap();
+        assert!(write_project_file(&project, &validated, b"project").is_err());
         assert_eq!(fs::read_to_string(outside_file).unwrap(), "outside");
     }
 

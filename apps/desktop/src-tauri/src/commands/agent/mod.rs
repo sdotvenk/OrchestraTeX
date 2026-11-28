@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use store::ThreadStore;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::MessageDialogButtons;
 use tokio::sync::{oneshot, Mutex};
 use types::{
     now_millis, AgentMessage, AgentPart, AgentProviderId, AgentStreamEvent, AgentThread,
@@ -193,18 +193,17 @@ async fn approve_probe_command(
         return Ok(Some(identity.0));
     }
 
-    let app = app.clone();
     let args = serde_json::to_string(args).map_err(|e| e.to_string())?;
-    let message = format!("Allow OrchestraTeX to run this custom agent during detection?\n\n{program}\nArguments: {args}");
-    let approved = tokio::task::spawn_blocking(move || {
-        app.dialog()
-            .message(message)
-            .title("Detect custom agent")
-            .buttons(MessageDialogButtons::YesNo)
-            .blocking_show()
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let dialog = super::util::approval_dialog(
+        app,
+        "Allow OrchestraTeX to run this custom agent during detection?",
+        &[&format!("{program:?}"), &format!("Arguments: {args}")],
+    )?
+    .title("Detect custom agent")
+    .buttons(MessageDialogButtons::YesNo);
+    let approved = tokio::task::spawn_blocking(move || dialog.blocking_show())
+        .await
+        .map_err(|e| e.to_string())?;
     if !approved {
         return Err("Custom agent detection was declined".into());
     }
@@ -998,11 +997,9 @@ async fn ensure_acp_client_for_thread(
     let client = AcpClient::spawn(
         app.clone(),
         store.clone(),
-        thread.summary.provider_id,
         &bin_path,
         &args,
-        &thread.summary.project_path,
-        thread.summary.effective_workspace_path(),
+        &thread.summary,
     )
     .await?;
     state.acp_clients.lock().await.insert(key, client.clone());

@@ -8,7 +8,6 @@
     "core:window:allow-start-dragging",
     "opener:allow-open-url",
     "opener:allow-default-urls",
-    "dialog:allow-message",
     "notification:default",
     "os:default",
     "process:default"

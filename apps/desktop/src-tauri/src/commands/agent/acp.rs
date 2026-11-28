@@ -4,9 +4,10 @@ use super::types::{
     now_millis, AgentMessage, AgentPart, AgentProviderId, AgentStreamEvent, AgentThread,
     AttachmentInput, InteractionMode, InteractionResponse, ModelInfo, PendingInteraction,
     PermissionOption, PlanTaskItem, ProviderCustomConfig, ProviderStatus, SlashCommandInfo,
-    TokenUsageSnapshot,
+    ThreadSummary, TokenUsageSnapshot,
 };
-use crate::commands::fs::canonical_project_path;
+use crate::commands::fs::{canonical_project_path, write_project_file};
+use crate::commands::util::approval_dialog;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -14,15 +15,14 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::{
-    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
-};
+use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use tokio::time::{timeout, Duration};
 
 const MAX_ACP_TERMINAL_OUTPUT_BYTES: usize = 512 * 1024;
+const ALLOW_ACP_TERMINAL: &str = "Allow once";
 
 struct AcpTerminalProcess {
     output: Arc<Mutex<String>>,
@@ -75,12 +75,12 @@ impl AcpClient {
     pub async fn spawn(
         app: AppHandle,
         store: Arc<ThreadStore>,
-        provider_id: AgentProviderId,
         binary_path: &str,
         extra_args: &[String],
-        project_path: &str,
-        cwd: &str,
+        thread: &ThreadSummary,
     ) -> Result<Self, String> {
+        let provider_id = thread.provider_id;
+        let cwd = thread.effective_workspace_path();
         let mut cmd = spawn_cli_command(binary_path, extra_args, cwd).await;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -156,7 +156,8 @@ impl AcpClient {
         // Stdout JSON-RPC reader
         let app_out = app.clone();
         let store_out = store.clone();
-        let thread_project = project_path.to_string();
+        let thread_project = thread.project_path.clone();
+        let thread_worktree = thread.workspace_path.clone();
         let cwd_root = cwd.to_string();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
@@ -219,6 +220,7 @@ impl AcpClient {
                         &stdin_tx,
                         &cwd_root,
                         &thread_project,
+                        thread_worktree.as_deref(),
                         &active_turns,
                         &session_to_local,
                         &pending_permissions,
@@ -1273,6 +1275,7 @@ async fn handle_acp_agent_request(
     stdin_tx: &mpsc::UnboundedSender<String>,
     project_root: &str,
     thread_project: &str,
+    thread_worktree: Option<&str>,
     active_turns: &Arc<Mutex<HashMap<String, AcpActiveTurn>>>,
     session_to_local: &Arc<Mutex<HashMap<String, String>>>,
     pending_permissions: &Arc<Mutex<HashMap<String, PendingAcpPermission>>>,
@@ -1444,16 +1447,8 @@ async fn handle_acp_agent_request(
                 return;
             };
             let content = params.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            match validate_acp_write_path(path_str, project_root).await {
-                Ok(resolved) => {
-                    if let Some(parent) = resolved.parent() {
-                        let _ = tokio::fs::create_dir_all(parent).await;
-                    }
-                    match tokio::fs::write(&resolved, content).await {
-                        Ok(_) => send_rpc_ok(stdin_tx, rpc_id, json!({})),
-                        Err(e) => send_rpc_error(stdin_tx, rpc_id, -32000, &e.to_string()),
-                    }
-                }
+            match write_acp_file(path_str, project_root, content).await {
+                Ok(()) => send_rpc_ok(stdin_tx, rpc_id, json!({})),
                 Err(e) => send_rpc_error(stdin_tx, rpc_id, -32000, &e),
             }
         }
@@ -1483,41 +1478,17 @@ async fn handle_acp_agent_request(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("");
-            let cwd = match validate_acp_terminal_cwd(requested_cwd, project_root, thread_project)
-                .await
+            match spawn_acp_terminal(
+                command_str,
+                &args,
+                requested_cwd,
+                project_root,
+                thread_project,
+                thread_worktree,
+                |cwd| request_acp_terminal_approval(app, command_str, &args, cwd),
+            )
+            .await
             {
-                Ok(cwd) => cwd,
-                Err(error) => {
-                    send_rpc_error(stdin_tx, rpc_id, -32000, &error);
-                    return;
-                }
-            };
-
-            if !approve_acp_terminal(app, command_str, &args, &cwd).await {
-                send_rpc_error(stdin_tx, rpc_id, -32000, "Terminal command was declined");
-                return;
-            }
-
-            let mut cmd = spawn_cli_command(command_str, &args, "").await;
-            if validate_acp_terminal_cwd(requested_cwd, project_root, thread_project)
-                .await
-                .as_ref()
-                != Ok(&cwd)
-            {
-                send_rpc_error(
-                    stdin_tx,
-                    rpc_id,
-                    -32000,
-                    "Terminal working directory changed",
-                );
-                return;
-            }
-            cmd.current_dir(&cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            match cmd.spawn() {
                 Ok(mut child) => {
                     let tid = uuid::Uuid::new_v4().to_string();
                     let out_buf = Arc::new(Mutex::new(String::new()));
@@ -1591,7 +1562,7 @@ async fn handle_acp_agent_request(
                     );
                     send_rpc_ok(stdin_tx, rpc_id, json!({ "terminalId": tid }));
                 }
-                Err(e) => send_rpc_error(stdin_tx, rpc_id, -32000, &e.to_string()),
+                Err(e) => send_rpc_error(stdin_tx, rpc_id, -32000, &e),
             }
         }
         "terminal/output" => {
@@ -1733,12 +1704,20 @@ async fn validate_acp_path(path_str: &str, project_root: &str) -> Result<PathBuf
     Ok(canonical_target)
 }
 
-async fn validate_acp_write_path(path_str: &str, project_root: &str) -> Result<PathBuf, String> {
+async fn write_acp_file(path_str: &str, project_root: &str, content: &str) -> Result<(), String> {
+    let project_root = dunce::simplified(Path::new(project_root))
+        .to_str()
+        .ok_or("Invalid ACP project path")?;
     let target = resolve_acp_path(path_str, project_root)?;
     let project_root = project_root.to_owned();
-    tokio::task::spawn_blocking(move || canonical_project_path(&target, &project_root))
-        .await
-        .map_err(|e| e.to_string())?
+    let content = content.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let target = canonical_project_path(&target, &project_root)?;
+        write_project_file(Path::new(&project_root), &target, content.as_bytes())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn resolve_acp_path(path: &str, root: &str) -> Result<PathBuf, String> {
@@ -1756,47 +1735,96 @@ async fn validate_acp_terminal_cwd(
     requested_cwd: &str,
     workspace: &str,
     thread_project: &str,
+    thread_worktree: Option<&str>,
 ) -> Result<PathBuf, String> {
     let cwd = resolve_acp_path(requested_cwd, workspace)?;
     let thread_project = thread_project.to_owned();
-    let cwd = tokio::task::spawn_blocking(move || {
-        let root = Path::new(&thread_project);
-        if dunce::canonicalize(root).map_err(|e| e.to_string())? != root {
-            return Err("The thread's project folder moved".into());
+    let thread_worktree = thread_worktree.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let cwd = dunce::canonicalize(cwd).map_err(|e| e.to_string())?;
+        let in_thread = std::iter::once(thread_project.as_str())
+            .chain(thread_worktree.as_deref())
+            .map(|root| dunce::simplified(Path::new(root)))
+            .any(|root| {
+                root.is_absolute()
+                    && cwd.starts_with(root)
+                    && dunce::canonicalize(root).is_ok_and(|resolved| resolved == root)
+            });
+        if !in_thread {
+            return Err(
+                "The terminal working directory is outside the thread's project and worktree"
+                    .into(),
+            );
         }
-        canonical_project_path(&cwd, &thread_project)
+        if !std::fs::symlink_metadata(&cwd).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err("The terminal working directory must be an existing directory".into());
+        }
+        Ok(cwd)
     })
     .await
-    .map_err(|e| e.to_string())??;
-    if !tokio::fs::metadata(&cwd)
-        .await
-        .is_ok_and(|metadata| metadata.is_dir())
-    {
-        return Err("The terminal working directory must be an existing project folder".into());
-    }
-    Ok(cwd)
+    .map_err(|e| e.to_string())?
 }
 
-async fn approve_acp_terminal(app: &AppHandle, command: &str, args: &[String], cwd: &Path) -> bool {
-    const ALLOW: &str = "Allow once";
-    let (send, receive) = oneshot::channel();
-    app.dialog()
-        .message(format!(
-            "An ACP agent is requesting permission to run a terminal command.\n\nCommand: {command:?}\nArguments: {args:?}\nWorking directory: {cwd:?}"
-        ))
-        .title("Approve terminal command")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::YesNoCancelCustom(
-            "Deny".into(),
-            ALLOW.into(),
-            "Cancel".into(),
-        ))
-        .show_with_result(move |result| {
-            let _ = send.send(result);
-        });
-    receive
+async fn spawn_acp_terminal(
+    command: &str,
+    args: &[String],
+    requested_cwd: &str,
+    workspace: &str,
+    thread_project: &str,
+    thread_worktree: Option<&str>,
+    request_approval: impl FnOnce(&Path) -> Result<oneshot::Receiver<MessageDialogResult>, String>,
+) -> Result<Child, String> {
+    let cwd = validate_acp_terminal_cwd(requested_cwd, workspace, thread_project, thread_worktree)
+        .await?;
+    let response = request_approval(&cwd)?.await;
+    if response != Ok(MessageDialogResult::Custom(ALLOW_ACP_TERMINAL.into())) {
+        return Err("Terminal command was declined".into());
+    }
+
+    let mut cmd = spawn_cli_command(command, args, "").await;
+    if validate_acp_terminal_cwd(requested_cwd, workspace, thread_project, thread_worktree)
         .await
-        .is_ok_and(|result| result == MessageDialogResult::Custom(ALLOW.into()))
+        .as_ref()
+        != Ok(&cwd)
+    {
+        return Err("Terminal working directory changed".into());
+    }
+    cmd.current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+
+fn request_acp_terminal_approval(
+    app: &AppHandle,
+    command: &str,
+    args: &[String],
+    cwd: &Path,
+) -> Result<oneshot::Receiver<MessageDialogResult>, String> {
+    let (send, receive) = oneshot::channel();
+    approval_dialog(
+        app,
+        "An ACP agent is requesting permission to run a terminal command.",
+        &[
+            &format!("Command: {command:?}"),
+            &format!("Arguments: {args:?}"),
+            &format!("Working directory: {cwd:?}"),
+        ],
+    )?
+    .title("Approve terminal command")
+    .kind(MessageDialogKind::Warning)
+    .buttons(MessageDialogButtons::YesNoCancelCustom(
+        "Deny".into(),
+        ALLOW_ACP_TERMINAL.into(),
+        "Cancel".into(),
+    ))
+    .show_with_result(move |result| {
+        let _ = send.send(result);
+    });
+    Ok(receive)
 }
 
 fn send_rpc_ok(stdin_tx: &mpsc::UnboundedSender<String>, id: Value, result: Value) {
@@ -2074,11 +2102,14 @@ mod tests {
     #[tokio::test]
     async fn acp_write_rejects_parent_components_after_missing_directory() {
         let project = tempfile::tempdir().unwrap();
-        let root = project.path().to_str().unwrap();
+        let root = dunce::canonicalize(project.path()).unwrap();
 
-        assert!(validate_acp_write_path("nonexistent/../../outside", root)
-            .await
-            .is_err());
+        assert!(
+            write_acp_file("nonexistent/../../outside", root.to_str().unwrap(), "text")
+                .await
+                .is_err()
+        );
+        assert!(!root.join("nonexistent").exists());
     }
 
     #[cfg(unix)]
@@ -2092,14 +2123,20 @@ mod tests {
         std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
         let root_text = root.to_str().unwrap();
 
+        write_acp_file("alias/new/file.tex", root_text, "first draft")
+            .await
+            .unwrap();
+        write_acp_file("alias/new/file.tex", root_text, "draft")
+            .await
+            .unwrap();
         assert_eq!(
-            validate_acp_write_path("alias/new/file.tex", root_text)
+            tokio::fs::read_to_string(resolved.join("new/file.tex"))
                 .await
                 .unwrap(),
-            resolved.join("new/file.tex"),
+            "draft"
         );
         for path in ["dangling", "dangling/file.tex"] {
-            assert!(validate_acp_write_path(path, root_text).await.is_err());
+            assert!(write_acp_file(path, root_text, "text").await.is_err());
         }
     }
 
@@ -2114,21 +2151,130 @@ mod tests {
         let workspace_text = subdir.to_str().unwrap();
 
         assert_eq!(
-            validate_acp_terminal_cwd("", workspace_text, project_text)
+            validate_acp_terminal_cwd("", workspace_text, project_text, None)
                 .await
                 .unwrap(),
             subdir,
         );
         assert!(
-            validate_acp_terminal_cwd("", root.to_str().unwrap(), project_text)
+            validate_acp_terminal_cwd("", root.to_str().unwrap(), project_text, None)
                 .await
                 .is_err()
         );
         assert!(
-            validate_acp_terminal_cwd("missing", workspace_text, project_text)
+            validate_acp_terminal_cwd("missing", workspace_text, project_text, None)
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn acp_terminal_accepts_only_the_registered_worktree_and_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let project = root.join("project");
+        tokio::fs::create_dir(&project).await.unwrap();
+        let project_path = project.to_str().unwrap();
+        let store = ThreadStore::new(root.join("agent_threads"));
+        let worktrees = store.worktrees_dir(project_path);
+        let own = worktrees.join("own-thread");
+        let other = worktrees.join("other-thread");
+        tokio::fs::create_dir_all(own.join("sections"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(&other).await.unwrap();
+        let workspace = own.to_str().unwrap();
+
+        for (request, expected) in [
+            ("", own.clone()),
+            ("sections", own.join("sections")),
+            (project_path, project.clone()),
+        ] {
+            assert_eq!(
+                validate_acp_terminal_cwd(request, workspace, project_path, Some(workspace))
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+        assert!(validate_acp_terminal_cwd(
+            other.to_str().unwrap(),
+            workspace,
+            project_path,
+            Some(workspace)
+        )
+        .await
+        .is_err());
+        assert!(validate_acp_terminal_cwd("", workspace, project_path, None)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn acp_terminal_never_spawns_on_denied_cancelled_or_dropped_approval() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = dunce::canonicalize(temp.path()).unwrap();
+        let project = project.to_str().unwrap();
+        let executable = std::env::current_exe().unwrap();
+        for response in [
+            Some(MessageDialogResult::Custom("Deny".into())),
+            Some(MessageDialogResult::Custom("Cancel".into())),
+            Some(MessageDialogResult::Cancel),
+            None,
+        ] {
+            let result = spawn_acp_terminal(
+                executable.to_str().unwrap(),
+                &["--list".to_owned()],
+                "",
+                project,
+                project,
+                None,
+                |_| {
+                    let (send, receive) = oneshot::channel();
+                    if let Some(response) = response {
+                        send.send(response).unwrap();
+                    }
+                    Ok(receive)
+                },
+            )
+            .await;
+            assert_eq!(result.unwrap_err(), "Terminal command was declined");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_terminal_rechecks_the_cwd_after_approval() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = dunce::canonicalize(temp.path()).unwrap();
+        let original = project.join("original");
+        let changed = project.join("changed");
+        tokio::fs::create_dir(&original).await.unwrap();
+        tokio::fs::create_dir(&changed).await.unwrap();
+        let alias = project.join("alias");
+        std::os::unix::fs::symlink(&original, &alias).unwrap();
+        let project = project.to_str().unwrap();
+        let executable = std::env::current_exe().unwrap();
+
+        let result = spawn_acp_terminal(
+            executable.to_str().unwrap(),
+            &["--list".to_owned()],
+            "alias",
+            project,
+            project,
+            None,
+            |cwd| {
+                assert_eq!(cwd, original);
+                std::fs::remove_file(&alias).unwrap();
+                std::os::unix::fs::symlink(&changed, &alias).unwrap();
+                let (send, receive) = oneshot::channel();
+                send.send(MessageDialogResult::Custom(ALLOW_ACP_TERMINAL.into()))
+                    .unwrap();
+                Ok(receive)
+            },
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "Terminal working directory changed");
     }
 
     #[test]

@@ -2855,11 +2855,9 @@ export default function EditorPage() {
     const projectPath = daemon.projectPath;
     const targetBranch = gitStatus?.branch;
     if (!projectPath || !activeWorktreePath || !activeThreadBranch || !targetBranch) return;
-    const { ask } = await import("@tauri-apps/plugin-dialog");
     if (
-      !(await ask(`Merge ${activeThreadBranch} into ${targetBranch}?`, {
-        title: "Merge thread worktree",
-        kind: "warning",
+      !(await invoke<boolean>("confirm_git_action", {
+        action: { type: "mergeWorktree", sourceBranch: activeThreadBranch, targetBranch },
       }))
     )
       return;
@@ -2901,9 +2899,10 @@ export default function EditorPage() {
       return;
     }
     if (status.changes.length) throw new Error("Stage changes from the Diff tab before committing");
-    const { ask } = await import("@tauri-apps/plugin-dialog");
     if (
-      await ask(`Push ${status.branch} and open a pull request?`, { title: "Open pull request" })
+      await invoke<boolean>("confirm_git_action", {
+        action: { type: "openPullRequest", branch: status.branch },
+      })
     ) {
       await handlePublishBranch(thread);
     }

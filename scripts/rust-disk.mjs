@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, statfsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const [action, ...args] = process.argv.slice(2);
@@ -8,7 +8,8 @@ const windows = process.platform === "win32";
 const tauriDir = fileURLToPath(new URL("../apps/desktop/src-tauri", import.meta.url));
 const diskScript = fileURLToPath(new URL("./rust-disk.sh", import.meta.url));
 const entryPoint = fileURLToPath(import.meta.url);
-const targetDir = join(tauriDir, "target");
+const defaultTargetDir = join(tauriDir, "target");
+const targetDir = resolve(process.env.CARGO_TARGET_DIR || defaultTargetDir);
 const gib = 1024 ** 3;
 
 function run(program, commandArgs, cwd, env = process.env) {
@@ -17,15 +18,21 @@ function run(program, commandArgs, cwd, env = process.env) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-function windowsTargetExists() {
-  if (!lstatSync(tauriDir).isDirectory()) {
-    throw new Error(`Expected a regular Rust target parent directory at ${tauriDir}`);
+function windowsTargetLocation() {
+  let existing;
+  let path = targetDir;
+  for (;;) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat) {
+      if (!stat.isDirectory()) throw new Error(`Expected a regular directory at ${path}`);
+      existing ??= path;
+    }
+    const parent = dirname(path);
+    if (parent === path) break;
+    path = parent;
   }
-  const stat = lstatSync(targetDir, { throwIfNoEntry: false });
-  if (stat && !stat.isDirectory()) {
-    throw new Error(`Expected a regular Rust target directory at ${targetDir}`);
-  }
-  return Boolean(stat);
+  if (!existing) throw new Error(`Could not locate the volume for ${targetDir}`);
+  return existing;
 }
 
 function directorySize(path) {
@@ -40,16 +47,15 @@ function directorySize(path) {
 }
 
 function windowsDiskUsage() {
-  const exists = windowsTargetExists();
-  const { bavail, bsize } = statfsSync(exists ? targetDir : tauriDir);
-  return { target: exists ? directorySize(targetDir) : 0, free: bavail * bsize };
+  const location = windowsTargetLocation();
+  const { bavail, bsize } = statfsSync(location);
+  return { target: location === targetDir ? directorySize(targetDir) : 0, free: bavail * bsize };
 }
 
 function windowsClean() {
-  if (!windowsTargetExists()) return;
+  if (windowsTargetLocation() !== targetDir) return;
   run("cargo", ["clean"], tauriDir, {
-    ...process.env,
-    CARGO_TARGET_DIR: targetDir,
+    ...windowsBuildEnv(),
     CARGO_BUILD_BUILD_DIR: targetDir,
     CARGO_CACHE_AUTO_CLEAN_FREQUENCY: "never",
   });
@@ -75,7 +81,7 @@ function windowsGuard() {
 }
 
 function windowsBuildEnv() {
-  return { ...process.env, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR || targetDir };
+  return { ...process.env, CARGO_TARGET_DIR: targetDir };
 }
 
 if (action === "verify" && !windows) {
@@ -117,7 +123,7 @@ if (action === "verify" && !windows) {
       break;
     }
     case "setup":
-      console.log(`The pnpm scripts default to ${targetDir} on Windows.`);
+      console.log(`The pnpm scripts default to ${defaultTargetDir} on Windows.`);
       break;
     case "guard":
       windowsGuard();

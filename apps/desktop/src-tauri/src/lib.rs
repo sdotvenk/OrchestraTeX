@@ -65,6 +65,7 @@ pub fn run() {
             commands::fs::create_directory,
             commands::fs::rename_path,
             commands::fs::delete_path,
+            commands::git::confirm_git_action,
             commands::git::git_status,
             commands::git::git_branch_pull_request,
             commands::git::git_open_branch_pull_request,

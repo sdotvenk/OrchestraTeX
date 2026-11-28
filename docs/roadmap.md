@@ -193,9 +193,10 @@ content an agent reads (`.tex`, `.bib`, web pages) that steers the agent or gets
 WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 
 1. [x] **First (bugs under any model).** ACP `terminal/create` requires native, one-time approval
-   and confines the working directory to the thread's project. `validate_acp_write_path` resolves
-   the deepest existing ancestor, rejects dangling symlinks and parent components, and writes to
-   the validated path.
+   and rechecks that the canonical working directory is in the thread's project or its registered
+   worktree before spawning. ACP writes, project copies, imports, exports and duplication use
+   directory-relative, no-follow file opens. Native approval dialogs bound and sanitize message
+   text and escape percent signs for GTK.
 2. **Keep script out of the WebView:** CSP without `'unsafe-inline'`/`'unsafe-eval'` for scripts;
    HTML artifacts render in an isolated frame/origin with no IPC; reconsider `withGlobalTauri`.
 3. **Dangerous settings live in Rust, not IPC arguments:** compiler path, shell-escape, extra compiler

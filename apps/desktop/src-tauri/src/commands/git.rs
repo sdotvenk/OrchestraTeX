@@ -1,5 +1,51 @@
-use super::util::command;
+use super::util::{approval_dialog, command};
 use serde::{Deserialize, Serialize};
+use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum GitConfirmation {
+    MergeWorktree {
+        source_branch: String,
+        target_branch: String,
+    },
+    OpenPullRequest {
+        branch: String,
+    },
+}
+
+#[tauri::command]
+pub async fn confirm_git_action(
+    app: tauri::AppHandle,
+    action: GitConfirmation,
+) -> Result<bool, String> {
+    let (title, prompt, kind) = match action {
+        GitConfirmation::MergeWorktree {
+            source_branch,
+            target_branch,
+        } => (
+            "Merge thread worktree",
+            format!("Merge {source_branch} into {target_branch}?"),
+            MessageDialogKind::Warning,
+        ),
+        GitConfirmation::OpenPullRequest { branch } => (
+            "Open pull request",
+            format!("Push {branch} and open a pull request?"),
+            MessageDialogKind::Info,
+        ),
+    };
+    let dialog = approval_dialog(&app, &prompt, &[])?
+        .title(title)
+        .kind(kind)
+        .buttons(MessageDialogButtons::YesNo);
+    tokio::task::spawn_blocking(move || dialog.blocking_show())
+        .await
+        .map_err(|error| error.to_string())
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct GhStatus {

@@ -1,10 +1,11 @@
+use super::util::approval_dialog;
 use reqwest::header::LOCATION;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::MessageDialogButtons;
 use url::{Host, Url};
 
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -30,17 +31,16 @@ fn validate_image_url(url: &Url) -> Result<(), String> {
 }
 
 async fn confirm(app: &AppHandle, url: &Url, title: &'static str) -> Result<(), String> {
-    let app = app.clone();
-    let url = url.as_str().to_owned();
-    let confirmed = tokio::task::spawn_blocking(move || {
-        app.dialog()
-            .message(format!("Allow OrchestraTeX to load this image?\n\n{url}"))
-            .title(title)
-            .buttons(MessageDialogButtons::YesNo)
-            .blocking_show()
-    })
-    .await
-    .map_err(|_| "Could not display the image confirmation")?;
+    let dialog = approval_dialog(
+        app,
+        "Allow OrchestraTeX to load this image?",
+        &[url.as_str()],
+    )?
+    .title(title)
+    .buttons(MessageDialogButtons::YesNo);
+    let confirmed = tokio::task::spawn_blocking(move || dialog.blocking_show())
+        .await
+        .map_err(|_| "Could not display the image confirmation")?;
     if !confirmed {
         return Err("Image load cancelled".into());
     }
