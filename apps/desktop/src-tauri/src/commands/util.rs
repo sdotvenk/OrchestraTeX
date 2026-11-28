@@ -1,8 +1,14 @@
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, Runtime};
-use tauri_plugin_dialog::{DialogExt, MessageDialogBuilder};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogBuilder, MessageDialogButtons, MessageDialogKind,
+};
 use tokio::process::Command as TokioCommand;
 
 const MAX_APPROVAL_MESSAGE_CHARS: usize = 4096;
+const REFUSAL_PREVIEW_CHARS: usize = 240;
+const APPROVAL_LOG_FILE_NAME: &str = "approval-requests.log";
+pub const OVERSIZED_APPROVAL_ERROR: &str = "Request too long to review safely; refused";
 
 pub fn approval_dialog<R: Runtime>(
     app: &AppHandle<R>,
@@ -16,40 +22,73 @@ pub fn approval_dialog<R: Runtime>(
         target_os = "netbsd",
         target_os = "openbsd",
     ));
-    let rendered = render_approval_message(prompt, details, gtk);
-    if let Some(full_detail) = rendered.full_detail_if_truncated {
-        persist_truncated_approval_detail(app, &full_detail);
+    let log_dir = app.path().app_log_dir().ok();
+    let log_path = log_dir.as_ref().map(|dir| dir.join(APPROVAL_LOG_FILE_NAME));
+    match evaluate_approval_request(prompt, details, log_path.as_deref(), gtk) {
+        ApprovalDecision::AllowPrompt { display_message } => {
+            Ok(app.dialog().message(display_message))
+        }
+        ApprovalDecision::RefuseOversized {
+            refusal_message,
+            full_detail,
+            error_message,
+        } => {
+            persist_refused_approval_detail(log_dir, &full_detail);
+            app.dialog()
+                .message(refusal_message)
+                .title("Approval request refused")
+                .kind(MessageDialogKind::Info)
+                .buttons(MessageDialogButtons::Ok)
+                .show(|_| {});
+            Err(error_message.to_owned())
+        }
     }
-    Ok(app.dialog().message(rendered.display_message))
 }
 
-fn render_approval_message(prompt: &str, details: &[&str], gtk: bool) -> RenderedApprovalMessage {
+#[derive(Debug, PartialEq, Eq)]
+enum ApprovalDecision {
+    AllowPrompt {
+        display_message: String,
+    },
+    RefuseOversized {
+        refusal_message: String,
+        full_detail: String,
+        error_message: &'static str,
+    },
+}
+
+fn evaluate_approval_request(
+    prompt: &str,
+    details: &[&str],
+    log_path: Option<&Path>,
+    gtk: bool,
+) -> ApprovalDecision {
     let sanitized = sanitize_approval_text(prompt, details);
     let total_chars = sanitized.chars().count();
     if total_chars <= MAX_APPROVAL_MESSAGE_CHARS {
-        return RenderedApprovalMessage {
+        return ApprovalDecision::AllowPrompt {
             display_message: escape_gtk_percent(&sanitized, gtk),
-            full_detail_if_truncated: None,
         };
     }
 
-    let suffix_template = format!("\n… ({total_chars} more characters hidden; full details logged)");
-    let max_preview_chars =
-        MAX_APPROVAL_MESSAGE_CHARS.saturating_sub(suffix_template.chars().count());
-    let preview: String = sanitized.chars().take(max_preview_chars).collect();
-    let hidden_chars = total_chars.saturating_sub(preview.chars().count());
-    let truncated =
-        format!("{preview}\n… ({hidden_chars} more characters hidden; full details logged)");
+    let preview: String = sanitized.chars().take(REFUSAL_PREVIEW_CHARS).collect();
+    let ellipsis = if total_chars > REFUSAL_PREVIEW_CHARS {
+        "…"
+    } else {
+        ""
+    };
+    let log_location = log_path
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| format!("{APPROVAL_LOG_FILE_NAME} (log directory unavailable)"));
+    let refusal = format!(
+        "This request was refused because it is too long to review safely ({total_chars} characters; limit is {MAX_APPROVAL_MESSAGE_CHARS}).\n\nPreview:\n{preview}{ellipsis}\n\nFull request logged to:\n{log_location}"
+    );
 
-    RenderedApprovalMessage {
-        display_message: escape_gtk_percent(&truncated, gtk),
-        full_detail_if_truncated: Some(sanitized),
+    ApprovalDecision::RefuseOversized {
+        refusal_message: escape_gtk_percent(&refusal, gtk),
+        full_detail: sanitized,
+        error_message: OVERSIZED_APPROVAL_ERROR,
     }
-}
-
-struct RenderedApprovalMessage {
-    display_message: String,
-    full_detail_if_truncated: Option<String>,
 }
 
 fn sanitize_approval_text(prompt: &str, details: &[&str]) -> String {
@@ -84,32 +123,34 @@ fn escape_gtk_percent(text: &str, gtk: bool) -> String {
     escaped
 }
 
-fn persist_truncated_approval_detail<R: Runtime>(app: &AppHandle<R>, detail: &str) {
+fn persist_refused_approval_detail(log_dir: Option<PathBuf>, detail: &str) {
     eprintln!(
-        "[approval_dialog] Full approval request ({} chars):\n{}",
+        "[approval_dialog] Refused oversized approval request ({} chars):\n{}",
         detail.chars().count(),
         detail
     );
-    let Ok(log_dir) = app.path().app_log_dir() else {
+    let Some(log_dir) = log_dir else {
         return;
     };
     let detail = detail.to_owned();
     tauri::async_runtime::spawn(async move {
-        if tokio::fs::create_dir_all(&log_dir).await.is_ok() {
-            let log_path = log_dir.join("approval-requests.log");
-            if let Ok(mut file) = tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
-                .await
-            {
-                use tokio::io::AsyncWriteExt;
-                let _ = file
-                    .write_all(format!("---\n{detail}\n").as_bytes())
-                    .await;
-            }
-        }
+        let _ = write_approval_log(&log_dir, &detail).await;
     });
+}
+
+async fn write_approval_log(log_dir: &Path, detail: &str) -> std::io::Result<PathBuf> {
+    tokio::fs::create_dir_all(log_dir).await?;
+    let log_path = log_dir.join(APPROVAL_LOG_FILE_NAME);
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .await?;
+    use tokio::io::AsyncWriteExt;
+    file.write_all(format!("---\n{detail}\n").as_bytes())
+        .await?;
+    file.flush().await?;
+    Ok(log_path)
 }
 
 /// Windows CREATE_NO_WINDOW flag to hide console windows
@@ -150,81 +191,112 @@ mod tests {
     fn approval_message_escapes_gtk_formats_and_strips_controls() {
         let details = ["a\0b\n\u{001b} 100%", "second line"];
         assert_eq!(
-            render_approval_message("Review 50%", &details, true).display_message,
-            "Review 50%%\n\nab 100%%\nsecond line"
+            evaluate_approval_request("Review 50%", &details, None, true),
+            ApprovalDecision::AllowPrompt {
+                display_message: "Review 50%%\n\nab 100%%\nsecond line".to_owned(),
+            }
         );
         assert_eq!(
-            render_approval_message("Review 50%", &details, false).display_message,
-            "Review 50%\n\nab 100%\nsecond line"
+            evaluate_approval_request("Review 50%", &details, None, false),
+            ApprovalDecision::AllowPrompt {
+                display_message: "Review 50%\n\nab 100%\nsecond line".to_owned(),
+            }
         );
     }
 
     #[test]
     fn approval_message_counts_length_before_gtk_escaping() {
-        let details = "%".repeat(MAX_APPROVAL_MESSAGE_CHARS - "Review\n\n".chars().count());
-        let gtk_rendered = render_approval_message("Review", &[&details], true);
-        let plain_rendered = render_approval_message("Review", &[&details], false);
-        assert!(gtk_rendered.full_detail_if_truncated.is_none());
-        assert!(plain_rendered.full_detail_if_truncated.is_none());
+        let within_cap = "%".repeat(MAX_APPROVAL_MESSAGE_CHARS - "Review\n\n".chars().count());
         assert_eq!(
-            gtk_rendered.display_message,
-            format!("Review\n\n{}", "%%".repeat(details.chars().count()))
+            evaluate_approval_request("Review", &[&within_cap], None, true),
+            ApprovalDecision::AllowPrompt {
+                display_message: format!("Review\n\n{}", "%%".repeat(within_cap.chars().count())),
+            }
         );
         assert_eq!(
-            plain_rendered.display_message,
-            format!("Review\n\n{details}")
+            evaluate_approval_request("Review", &[&within_cap], None, false),
+            ApprovalDecision::AllowPrompt {
+                display_message: format!("Review\n\n{within_cap}"),
+            }
         );
+
+        let over_cap = format!("{within_cap}x");
+        match evaluate_approval_request("Review", &[&over_cap], None, true) {
+            ApprovalDecision::RefuseOversized {
+                refusal_message,
+                full_detail,
+                error_message,
+            } => {
+                assert_eq!(error_message, OVERSIZED_APPROVAL_ERROR);
+                assert_eq!(full_detail, format!("Review\n\n{over_cap}"));
+                assert!(refusal_message.contains("%%"));
+                assert!(refusal_message.contains("refused because it is too long to review safely"));
+            }
+            ApprovalDecision::AllowPrompt { .. } => {
+                panic!("expected over-cap request to be refused");
+            }
+        }
     }
 
-    #[test]
-    fn approval_message_truncates_over_cap_with_explicit_hidden_count_and_keeps_full_detail() {
-        let details = format!("{}%", "x".repeat(MAX_APPROVAL_MESSAGE_CHARS + 250));
-        let rendered = render_approval_message("Review", &[&details], true);
-        let full = rendered
-            .full_detail_if_truncated
-            .expect("expected full detail when over cap");
-        assert_eq!(full, format!("Review\n\n{details}"));
+    #[tokio::test]
+    async fn approval_message_refuses_and_logs_over_cap_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let log_path = temp.path().join(APPROVAL_LOG_FILE_NAME);
+        let padding = "x".repeat(MAX_APPROVAL_MESSAGE_CHARS);
+        let details = format!("50% {padding} && rm -rf /");
 
-        let expected_hidden = full.chars().count()
-            - rendered
-                .display_message
-                .lines()
-                .take_while(|line| !line.starts_with("… ("))
-                .collect::<Vec<_>>()
-                .join("\n")
-                .chars()
-                .count();
-        assert!(rendered
-            .display_message
-            .ends_with(&format!("… ({expected_hidden} more characters hidden; full details logged)")));
+        let decision = evaluate_approval_request("Review", &[&details], Some(&log_path), true);
+        let ApprovalDecision::RefuseOversized {
+            refusal_message,
+            full_detail,
+            error_message,
+        } = decision
+        else {
+            panic!("expected over-cap request to be refused");
+        };
+
+        assert_eq!(error_message, OVERSIZED_APPROVAL_ERROR);
+        assert_eq!(full_detail, format!("Review\n\n{details}"));
+        assert!(refusal_message.contains("refused because it is too long to review safely"));
+        assert!(refusal_message.contains("Review\n\n50%%"));
+        assert!(refusal_message.contains(&log_path.display().to_string()));
+        assert!(!refusal_message.contains("rm -rf /"));
+
+        let written_path = write_approval_log(temp.path(), &full_detail).await.unwrap();
+        assert_eq!(written_path, log_path);
+        let logged = tokio::fs::read_to_string(&written_path).await.unwrap();
+        assert_eq!(logged, format!("---\n{full_detail}\n"));
     }
 
     #[test]
     fn approval_message_handles_multibyte_emoji_and_cjk_text() {
-        let within_cap = "🧪漢".repeat((MAX_APPROVAL_MESSAGE_CHARS - "Review\n\n".chars().count()) / 2);
+        let within_cap =
+            "🧪漢".repeat((MAX_APPROVAL_MESSAGE_CHARS - "Review\n\n".chars().count()) / 2);
         assert!(within_cap.len() > MAX_APPROVAL_MESSAGE_CHARS);
-        let not_truncated = render_approval_message("Review", &[&within_cap], false);
-        assert!(not_truncated.full_detail_if_truncated.is_none());
-        assert_eq!(not_truncated.display_message, format!("Review\n\n{within_cap}"));
+        assert_eq!(
+            evaluate_approval_request("Review", &[&within_cap], None, false),
+            ApprovalDecision::AllowPrompt {
+                display_message: format!("Review\n\n{within_cap}"),
+            }
+        );
 
         let over_cap = "🧪漢".repeat(MAX_APPROVAL_MESSAGE_CHARS);
-        let truncated = render_approval_message("Review", &[&over_cap], true);
-        let full = truncated
-            .full_detail_if_truncated
-            .expect("expected full detail for over-cap multibyte text");
-        assert_eq!(full, format!("Review\n\n{over_cap}"));
-        let preview_chars = truncated
-            .display_message
-            .lines()
-            .take_while(|line| !line.starts_with("… ("))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .chars()
-            .count();
-        let expected_hidden = full.chars().count() - preview_chars;
-        assert!(truncated.display_message.chars().count() <= MAX_APPROVAL_MESSAGE_CHARS);
-        assert!(truncated
-            .display_message
-            .ends_with(&format!("… ({expected_hidden} more characters hidden; full details logged)")));
+        let log_path = Path::new("/tmp/logs/approval-requests.log");
+        match evaluate_approval_request("Review", &[&over_cap], Some(log_path), true) {
+            ApprovalDecision::RefuseOversized {
+                refusal_message,
+                full_detail,
+                error_message,
+            } => {
+                assert_eq!(error_message, OVERSIZED_APPROVAL_ERROR);
+                assert_eq!(full_detail, format!("Review\n\n{over_cap}"));
+                assert!(refusal_message.contains("refused because it is too long to review safely"));
+                assert!(refusal_message.contains("🧪漢"));
+                assert!(refusal_message.contains("/tmp/logs/approval-requests.log"));
+            }
+            ApprovalDecision::AllowPrompt { .. } => {
+                panic!("expected over-cap multibyte request to be refused");
+            }
+        }
     }
 }

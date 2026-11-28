@@ -2399,6 +2399,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn acp_terminal_never_spawns_on_refused_oversized_approval() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let project = root.join("project");
+        tokio::fs::create_dir(&project).await.unwrap();
+        let project_text = project.to_str().unwrap();
+        let store = ThreadStore::new(root.join("agent_threads"));
+        let thread_id = create_test_thread(&store, project_text, None).await;
+        let executable = std::env::current_exe().unwrap();
+
+        let result = spawn_acp_terminal(
+            executable.to_str().unwrap(),
+            &["--list".to_owned()],
+            "",
+            project_text,
+            &store,
+            &thread_id,
+            project_text,
+            None,
+            |_| Err(crate::commands::util::OVERSIZED_APPROVAL_ERROR.to_owned()),
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err(),
+            crate::commands::util::OVERSIZED_APPROVAL_ERROR
+        );
+    }
+
+    #[tokio::test]
     async fn acp_terminal_spawns_when_approved() {
         let temp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(temp.path()).unwrap();
