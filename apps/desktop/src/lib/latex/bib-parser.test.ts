@@ -29,6 +29,16 @@ describe("bib-parser", () => {
     expect(entries[1]?.year).toBe("2015");
   });
 
+  it("keeps adjacent entries separate and tolerates missing fields", () => {
+    const entries = parseBibTeXEntries(
+      '@article{one, title={Nested {Title}}} @book{two, author="Someone", year=2024}',
+    );
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.title).toBe("Nested Title");
+    expect(entries[0]?.author).toBeUndefined();
+    expect(entries[1]?.year).toBe("2024");
+  });
+
   it("extracts active LaTeX labels while skipping comments", () => {
     const tex = `
 \\section{Intro}\\label{sec:intro}

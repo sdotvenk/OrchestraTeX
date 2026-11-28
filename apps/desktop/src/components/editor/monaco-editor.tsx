@@ -58,6 +58,8 @@ type Props = {
     before: string;
     after: string;
     placeholder?: string;
+    replaceSelection?: boolean;
+    addGraphicx?: boolean;
   } | null;
 };
 
@@ -610,16 +612,37 @@ export const MonacoEditor = memo(function MonacoEditor({
     const model = ed.getModel();
     const selection = ed.getSelection();
     if (!model || !selection) return;
+    if (pendingSnippet.addGraphicx) {
+      const marker = /\\begin\s*\{document\}/.exec(model.getValue());
+      if (!marker) return;
+      const position = model.getPositionAt(marker.index);
+      ed.pushUndoStop();
+      ed.executeEdits("latex-package", [
+        {
+          range: {
+            startLineNumber: position.lineNumber,
+            startColumn: position.column,
+            endLineNumber: position.lineNumber,
+            endColumn: position.column,
+          },
+          text: "\\usepackage{graphicx}\n",
+        },
+      ]);
+      ed.pushUndoStop();
+      ed.focus();
+      return;
+    }
     const selectedText = model.getValueInRange(selection);
-    const inner = selectedText || pendingSnippet.placeholder || "";
+    const inner = pendingSnippet.replaceSelection
+      ? ""
+      : selectedText || pendingSnippet.placeholder || "";
     const text = `${pendingSnippet.before}${inner}${pendingSnippet.after}`;
+    const startOffset =
+      model.getOffsetAt(selection.getStartPosition()) + pendingSnippet.before.length;
+    ed.pushUndoStop();
     ed.executeEdits("latex-toolbar", [{ range: selection, text, forceMoveMarkers: true }]);
+    ed.pushUndoStop();
     if (!selectedText && pendingSnippet.placeholder) {
-      const startOffset =
-        model.getOffsetAt({
-          lineNumber: selection.startLineNumber,
-          column: selection.startColumn,
-        }) + pendingSnippet.before.length;
       const startPos = model.getPositionAt(startOffset);
       const endPos = model.getPositionAt(startOffset + pendingSnippet.placeholder.length);
       ed.setSelection({
@@ -628,6 +651,8 @@ export const MonacoEditor = memo(function MonacoEditor({
         endLineNumber: endPos.lineNumber,
         endColumn: endPos.column,
       });
+    } else if ((!selectedText || pendingSnippet.replaceSelection) && pendingSnippet.after) {
+      ed.setPosition(model.getPositionAt(startOffset));
     }
     ed.focus();
   }, [pendingSnippet]);

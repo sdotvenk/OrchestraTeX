@@ -34,6 +34,7 @@ import { HistoryWorkspace } from "@/components/editor/history-workspace";
 import { HomeWorkspace, type ProjectThreadCounts } from "@/components/editor/home-workspace";
 import type { PdfHighlightTarget } from "@/components/editor/pdf-viewer";
 import { ProjectSwitcher } from "@/components/editor/project-switcher";
+import { QuickInsert } from "@/components/editor/quick-insert";
 import { ScoreDrawer } from "@/components/editor/score-drawer";
 import { FileSidebarPanel } from "@/components/editor/sidebar-file-panel";
 import { SidebarOutlinePanel } from "@/components/editor/sidebar-outline-panel";
@@ -427,13 +428,21 @@ export default function EditorPage() {
     before: string;
     after: string;
     placeholder?: string;
+    replaceSelection?: boolean;
+    addGraphicx?: boolean;
   } | null>(null);
   const snippetCounterRef = useRef(0);
   const triggerLatexSnippet = useCallback(
-    (before: string, after: string, placeholder?: string) => {
+    (before: string, after: string, placeholder?: string, replaceSelection?: boolean) => {
       if (visualMode) setVisualMode(false);
       snippetCounterRef.current += 1;
-      setPendingSnippet({ id: snippetCounterRef.current, before, after, placeholder });
+      setPendingSnippet({
+        id: snippetCounterRef.current,
+        before,
+        after,
+        placeholder,
+        replaceSelection,
+      });
     },
     [visualMode],
   );
@@ -457,6 +466,7 @@ export default function EditorPage() {
   const [outlineContent, setOutlineContent] = useState<string>("");
   const [bibEntries, setBibEntries] = useState<BibEntry[]>([]);
   const [texLabels, setTexLabels] = useState<LabelEntry[]>([]);
+  const [mainPreamble, setMainPreamble] = useState("");
 
   const agentSettings = useAgentSettings();
   const [agentUsageOpen, setAgentUsageOpen] = useState(false);
@@ -1019,11 +1029,15 @@ export default function EditorPage() {
   // Index BibTeX keys and TeX labels across the project for Monaco autocomplete
   const daemonReadFile = daemon.readFile;
   useEffect(() => {
-    if (!daemon.projectPath || daemon.files.length === 0) return;
+    if (!daemon.projectPath || daemon.files.length === 0) {
+      setBibEntries([]);
+      setTexLabels([]);
+      return;
+    }
     let cancelled = false;
     const projectRoot = daemon.projectPath;
-    const bibPaths = collectRelativeFilesByExt(daemon.files, projectRoot, /\.bib$/i).slice(0, 10);
-    const texPaths = collectRelativeFilesByExt(daemon.files, projectRoot, /\.tex$/i).slice(0, 25);
+    const bibPaths = collectRelativeFilesByExt(daemon.files, projectRoot, /\.bib$/i);
+    const texPaths = collectRelativeFilesByExt(daemon.files, projectRoot, /\.tex$/i);
 
     (async () => {
       const [bibContents, texContents] = await Promise.all([
@@ -1062,6 +1076,41 @@ export default function EditorPage() {
       cancelled = true;
     };
   }, [daemon.projectPath, daemon.files, daemonReadFile, rememberAgentEditFile]);
+
+  useEffect(() => {
+    const main = latexSettings.settings.mainFile;
+    if (!main || !daemon.projectPath) {
+      setMainPreamble("");
+      return;
+    }
+    if (
+      selectedFile &&
+      pathsEqual(
+        projectRelativePath(daemon.projectPath, selectedFile) ?? selectedFile,
+        projectRelativePath(daemon.projectPath, main) ?? main,
+      )
+    ) {
+      setMainPreamble(fileContent);
+      return;
+    }
+    let cancelled = false;
+    void daemonReadFile(main)
+      .then((content) => {
+        if (!cancelled) setMainPreamble(content ?? "");
+      })
+      .catch(() => {
+        if (!cancelled) setMainPreamble("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    daemon.projectPath,
+    daemonReadFile,
+    latexSettings.settings.mainFile,
+    selectedFile,
+    fileContent,
+  ]);
 
   // Debounced body word count & outline source for active TeX file
   useEffect(() => {
@@ -3652,58 +3701,49 @@ export default function EditorPage() {
           >
             I
           </button>
-          <button
-            type="button"
-            aria-label="Insert reference"
-            onClick={() => triggerLatexSnippet("\\ref{", "}", "label")}
-            className="h-6 px-1.5 rounded-[5px] text-[12px] font-sans text-foreground hover:bg-subtle transition-colors"
-          >
-            \ref
-          </button>
-          <button
-            type="button"
-            aria-label="Insert citation"
-            onClick={() => triggerLatexSnippet("\\cite{", "}", "key")}
-            className="h-6 px-1.5 rounded-[5px] text-[12px] font-sans text-foreground hover:bg-subtle transition-colors"
-          >
-            \cite
-          </button>
-          <button
-            type="button"
-            aria-label="Insert math"
-            onClick={() => triggerLatexSnippet("$", "$", "x")}
-            className="h-6 px-1.5 rounded-[5px] text-[13px] italic font-serif text-foreground hover:bg-subtle transition-colors"
-          >
-            Σ
-          </button>
-          <button
-            type="button"
-            aria-label="Insert figure"
-            onClick={() =>
-              triggerLatexSnippet(
-                "\\begin{figure}[t]\n  \\centering\n  \\includegraphics[width=\\linewidth]{",
-                "}\n  \\caption{}\n  \\label{fig:}\n\\end{figure}",
-                "figure.pdf",
-              )
-            }
-            className="h-6 px-1.5 rounded-[5px] text-[12px] text-foreground hover:bg-subtle transition-colors"
-          >
-            Figure
-          </button>
-          <button
-            type="button"
-            aria-label="Insert table"
-            onClick={() =>
-              triggerLatexSnippet(
-                "\\begin{table}[t]\n  \\centering\n  \\begin{tabular}{cc}\n    ",
-                "\n  \\end{tabular}\n  \\caption{}\n  \\label{tab:}\n\\end{table}",
-                "a & b \\\\",
-              )
-            }
-            className="h-6 px-1.5 rounded-[5px] text-[12px] text-foreground hover:bg-subtle transition-colors"
-          >
-            Table
-          </button>
+          <QuickInsert
+            bibEntries={bibEntries}
+            bibFiles={collectRelativeFilesByExt(daemon.files, daemon.projectPath ?? "", /\.bib$/i)}
+            labels={texLabels}
+            images={collectRelativeFilesByExt(
+              daemon.files,
+              daemon.projectPath ?? "",
+              /\.(?:png|jpe?g|pdf|eps)$/i,
+            )}
+            preamble={mainPreamble}
+            onInsert={triggerLatexSnippet}
+            onAddGraphicx={() => {
+              const main = latexSettings.settings.mainFile;
+              if (
+                !main ||
+                !selectedFile ||
+                !daemon.projectPath ||
+                !pathsEqual(
+                  projectRelativePath(daemon.projectPath, main) ?? main,
+                  projectRelativePath(daemon.projectPath, selectedFile) ?? selectedFile,
+                )
+              ) {
+                if (main) void handleFileSelect(main);
+                toast(
+                  "Open the main file to add graphicx, then choose Add graphicx again.",
+                  "info",
+                );
+                return;
+              }
+              const marker = /\\begin\s*\{document\}/.exec(fileContent);
+              if (!marker) {
+                toast("Could not find the document preamble.", "error");
+                return;
+              }
+              snippetCounterRef.current += 1;
+              setPendingSnippet({
+                id: snippetCounterRef.current,
+                before: "",
+                after: "",
+                addGraphicx: true,
+              });
+            }}
+          />
           <span className="ml-auto font-mono text-[11.5px] text-muted truncate">
             {(
               (daemon.projectPath ? projectRelativePath(daemon.projectPath, selectedFile) : null) ??

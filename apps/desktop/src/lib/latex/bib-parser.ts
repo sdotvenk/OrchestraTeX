@@ -63,8 +63,9 @@ export function parseBibTeXEntries(content: string, file?: string): BibEntry[] {
     const entryType = (match[1] ?? "").toLowerCase();
     const key = (match[2] ?? "").trim();
     if (entryType !== "comment" && entryType !== "preamble" && entryType !== "string" && key) {
-      const nextHeaderOffset = content.indexOf("\n@", match.index + match[0].length);
-      const blockEnd = nextHeaderOffset >= 0 ? nextHeaderOffset : content.length;
+      const nextHeader = /@[A-Za-z]+\s*[{(]\s*[^,\s{}]+\s*,/g;
+      nextHeader.lastIndex = match.index + match[0].length;
+      const blockEnd = nextHeader.exec(content)?.index ?? content.length;
       const block = content.slice(match.index, blockEnd);
 
       if (!seen.has(key)) {
