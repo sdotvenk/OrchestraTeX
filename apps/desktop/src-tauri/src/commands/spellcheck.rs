@@ -15,7 +15,6 @@ pub struct SpellcheckMisspelling {
     pub start: usize,
     /// UTF-16 code unit end offset (exclusive) in the input string.
     pub end: usize,
-    pub suggestions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -80,7 +79,7 @@ mod platform {
     };
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::NSSpellChecker;
-    use objc2_foundation::{NSInteger, NSNotFound, NSString};
+    use objc2_foundation::{NSInteger, NSNotFound, NSRange, NSString};
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
@@ -212,26 +211,9 @@ mod platform {
                     break;
                 }
 
-                let suggestions = checker
-                    .guessesForWordRange_inString_language_inSpellDocumentWithTag(
-                        range,
-                        &ns_text,
-                        ns_lang.as_deref(),
-                        tag,
-                    )
-                    .map(|guesses| {
-                        guesses
-                            .iter()
-                            .take(MAX_SUGGESTIONS_PER_WORD)
-                            .map(|item| item.to_string())
-                            .collect::<Vec<String>>()
-                    })
-                    .unwrap_or_default();
-
                 misspellings.push(SpellcheckMisspelling {
                     start: range.location,
                     end,
-                    suggestions,
                 });
                 offset = end;
             }
@@ -240,6 +222,42 @@ mod platform {
                 supported: true,
                 misspellings,
             }
+        })
+    }
+
+    pub(super) fn suggestions_for_word_with_tag(
+        word: &str,
+        language: Option<&str>,
+        tag: NSInteger,
+    ) -> Vec<String> {
+        if word.is_empty() {
+            return Vec::new();
+        }
+
+        let _guard = SPELLCHECK_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        autoreleasepool(|_| {
+            let checker = NSSpellChecker::sharedSpellChecker();
+            let ns_word = NSString::from_str(word);
+            let ns_lang = language.map(NSString::from_str);
+            let range = NSRange::new(0, ns_word.length());
+            checker
+                .guessesForWordRange_inString_language_inSpellDocumentWithTag(
+                    range,
+                    &ns_word,
+                    ns_lang.as_deref(),
+                    tag,
+                )
+                .map(|guesses| {
+                    guesses
+                        .iter()
+                        .take(MAX_SUGGESTIONS_PER_WORD)
+                        .map(|item| item.to_string())
+                        .collect::<Vec<String>>()
+                })
+                .unwrap_or_default()
         })
     }
 
@@ -328,6 +346,31 @@ pub async fn spellcheck_text(
 }
 
 #[tauri::command]
+pub async fn spellcheck_suggestions(
+    app: AppHandle,
+    word: String,
+    language: Option<String>,
+    document_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    let word = sanitize_word(&word)?;
+    #[cfg(target_os = "macos")]
+    {
+        let lang = normalize_language(language.as_deref()).map(str::to_owned);
+        run_on_main(&app, move || {
+            let tag = platform::tag_for_document(document_id.as_deref());
+            platform::suggestions_for_word_with_tag(&word, lang.as_deref(), tag)
+        })
+        .await
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, word, language, document_id);
+        Ok(Vec::new())
+    }
+}
+
+#[tauri::command]
 pub async fn spellcheck_learn_word(app: AppHandle, word: String) -> Result<(), String> {
     let word = sanitize_word(&word)?;
     #[cfg(target_os = "macos")]
@@ -409,7 +452,18 @@ mod tests {
             .iter()
             .find(|item| item.start == 7 && item.end == 11)
             .expect("expected 'quik' misspelling at UTF-16 range 7..11");
-        assert!(!hit.suggestions.is_empty());
+        assert_eq!(
+            hit,
+            &SpellcheckMisspelling {
+                start: 7,
+                end: 11
+            }
+        );
+
+        let suggestions = platform::suggestions_for_word_with_tag("quik", Some("en_US"), tag_a);
+        assert!(!suggestions.is_empty());
+        assert!(suggestions.len() <= MAX_SUGGESTIONS_PER_WORD);
+        assert!(suggestions.iter().any(|item| item == "quick"));
 
         platform::ignore_word_with_tag("quik", tag_a);
         let after_ignore_a =

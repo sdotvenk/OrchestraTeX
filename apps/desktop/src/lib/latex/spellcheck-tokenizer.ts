@@ -8,6 +8,7 @@ export interface ProseMappedSegment {
 export interface SpellcheckPayload {
   text: string;
   segments: ProseMappedSegment[];
+  truncated?: boolean;
 }
 
 export interface ExtractProseOptions {
@@ -17,9 +18,252 @@ export interface ExtractProseOptions {
   endOffset?: number;
   /** Maximum characters to emit in the spellcheck payload. */
   maxChars?: number;
+  /** Optional checkpoint cache to resume scanning from the nearest checkpoint before the viewport. */
+  cache?: SpellcheckTokenizerCache;
+  /** Model version associated with `source` when using `cache`. */
+  version?: number;
+  /** First 1-based line modified since the cached version (invalidates checkpoints at/after this line). */
+  firstEditedLine?: number;
 }
 
 const DEFAULT_MAX_CHARS = 16_000;
+const CHECKPOINT_LINE_INTERVAL = 200;
+
+export interface TokenizerCheckpointInfo {
+  version: number;
+  line: number;
+  offset: number;
+}
+
+type CachedCheckpoint =
+  | { kind: "latex"; version: number; line: number; offset: number }
+  | { kind: "plain"; version: number; line: number; offset: number; inFence: boolean };
+
+function countNewlines(source: string, from: number, to: number): number {
+  let count = 0;
+  let pos = from;
+  while (pos < to) {
+    const nl = source.indexOf("\n", pos);
+    if (nl === -1 || nl >= to) break;
+    count++;
+    pos = nl + 1;
+  }
+  return count;
+}
+
+/**
+ * Caches tokenizer parser state at line checkpoints (every ~200 lines) keyed by
+ * model version and line, supporting incremental invalidation from the first edited line.
+ */
+export class SpellcheckTokenizerCache {
+  private mode: "latex" | "plain" | null = null;
+  private version: number | null = null;
+  private lastSource: string | null = null;
+  private invalidatedForPendingVersion = false;
+  private beginDocEnd: number | null = null;
+  private beginDocLine = Number.POSITIVE_INFINITY;
+  private beginDocScanFromOffset = 0;
+  private checkpoints: CachedCheckpoint[] = [];
+  private lastResumedOffset = 0;
+  private lastResumedLine = 1;
+
+  clear(): void {
+    this.mode = null;
+    this.version = null;
+    this.lastSource = null;
+    this.invalidatedForPendingVersion = false;
+    this.beginDocEnd = null;
+    this.beginDocLine = Number.POSITIVE_INFINITY;
+    this.beginDocScanFromOffset = 0;
+    this.checkpoints = [];
+    this.lastResumedOffset = 0;
+    this.lastResumedLine = 1;
+  }
+
+  /** Invalidates cached state from `line` (1-based) onward. */
+  invalidateFromLine(line: number, nextVersion?: number): void {
+    const targetLine = Math.max(1, line);
+    let cut = this.checkpoints.length;
+    for (let i = 0; i < this.checkpoints.length; i++) {
+      const cp = this.checkpoints[i];
+      if (cp && cp.line >= targetLine) {
+        cut = i;
+        break;
+      }
+    }
+    if (cut < this.checkpoints.length) {
+      this.checkpoints.length = cut;
+    }
+
+    if (this.beginDocEnd !== null) {
+      if (this.beginDocEnd === -1) {
+        // Re-scan for `\begin{document}` from a safe checkpoint strictly before `targetLine - 1`
+        // (guards against `\begin` at the end of `targetLine - 1` paired with `{document}` on `targetLine`).
+        let resumeOffset = 0;
+        for (let i = this.checkpoints.length - 1; i >= 0; i--) {
+          const cp = this.checkpoints[i];
+          if (cp && cp.line < targetLine - 1) {
+            resumeOffset = cp.offset;
+            break;
+          }
+        }
+        this.beginDocEnd = null;
+        this.beginDocLine = Number.POSITIVE_INFINITY;
+        this.beginDocScanFromOffset = resumeOffset;
+      } else if (targetLine <= this.beginDocLine) {
+        this.beginDocEnd = null;
+        this.beginDocLine = Number.POSITIVE_INFINITY;
+        this.beginDocScanFromOffset = 0;
+        this.checkpoints = [];
+      }
+    }
+
+    if (nextVersion !== undefined) {
+      this.version = nextVersion;
+      this.invalidatedForPendingVersion = false;
+      for (const cp of this.checkpoints) {
+        cp.version = nextVersion;
+      }
+    } else {
+      this.invalidatedForPendingVersion = true;
+    }
+    this.lastSource = null;
+  }
+
+  getCheckpoints(): readonly TokenizerCheckpointInfo[] {
+    return this.checkpoints.map(({ version, line, offset }) => ({ version, line, offset }));
+  }
+
+  getLastResumeInfo(): { offset: number; line: number } {
+    return { offset: this.lastResumedOffset, line: this.lastResumedLine };
+  }
+
+  /** @internal */
+  prepareForRun(
+    mode: "latex" | "plain",
+    source: string,
+    version?: number,
+    firstEditedLine?: number,
+  ): number {
+    if (this.mode !== null && this.mode !== mode) {
+      this.clear();
+    }
+    this.mode = mode;
+
+    if (version !== undefined) {
+      if (this.version !== null && this.version !== version) {
+        if (firstEditedLine !== undefined) {
+          this.invalidateFromLine(firstEditedLine, version);
+        } else if (this.invalidatedForPendingVersion) {
+          this.version = version;
+          this.invalidatedForPendingVersion = false;
+          for (const cp of this.checkpoints) {
+            cp.version = version;
+          }
+        } else {
+          this.clear();
+          this.mode = mode;
+          this.version = version;
+        }
+      } else if (firstEditedLine !== undefined) {
+        this.invalidateFromLine(firstEditedLine, version);
+      } else {
+        this.version = version;
+        this.invalidatedForPendingVersion = false;
+      }
+      return this.version ?? version;
+    }
+
+    if (this.lastSource !== source) {
+      this.clear();
+      this.mode = mode;
+      this.lastSource = source;
+    }
+    return 0;
+  }
+
+  /** @internal */
+  getBeginDocState(): {
+    known: boolean;
+    end: number;
+    line: number;
+    scanFromOffset: number;
+  } {
+    if (this.beginDocEnd !== null) {
+      return {
+        known: true,
+        end: this.beginDocEnd,
+        line: this.beginDocLine,
+        scanFromOffset: 0,
+      };
+    }
+    return {
+      known: false,
+      end: -1,
+      line: Number.POSITIVE_INFINITY,
+      scanFromOffset: this.beginDocScanFromOffset,
+    };
+  }
+
+  /** @internal */
+  setBeginDocFound(end: number, line: number): void {
+    if (this.beginDocScanFromOffset > 0) {
+      // Previously assumed no `\begin{document}`; lines before it are now preamble.
+      this.checkpoints = [];
+    }
+    this.beginDocEnd = end;
+    this.beginDocLine = line;
+    this.beginDocScanFromOffset = 0;
+  }
+
+  /** @internal */
+  setBeginDocMissing(): void {
+    this.beginDocEnd = -1;
+    this.beginDocLine = Number.POSITIVE_INFINITY;
+    this.beginDocScanFromOffset = 0;
+  }
+
+  /** @internal */
+  findNearestCheckpoint(maxOffset: number, minOffset = 0): CachedCheckpoint | null {
+    let lo = 0;
+    let hi = this.checkpoints.length - 1;
+    let best: CachedCheckpoint | null = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const cp = this.checkpoints[mid];
+      if (!cp) break;
+      if (cp.offset <= maxOffset) {
+        if (cp.offset >= minOffset) {
+          best = cp;
+        }
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
+
+  /** @internal */
+  recordLatexCheckpoint(version: number, line: number, offset: number): void {
+    const last = this.checkpoints[this.checkpoints.length - 1];
+    if (last && (offset <= last.offset || line <= last.line)) return;
+    this.checkpoints.push({ kind: "latex", version, line, offset });
+  }
+
+  /** @internal */
+  recordPlainCheckpoint(version: number, line: number, offset: number, inFence: boolean): void {
+    const last = this.checkpoints[this.checkpoints.length - 1];
+    if (last && (offset <= last.offset || line <= last.line)) return;
+    this.checkpoints.push({ kind: "plain", version, line, offset, inFence });
+  }
+
+  /** @internal */
+  setLastResumeInfo(offset: number, line: number): void {
+    this.lastResumedOffset = offset;
+    this.lastResumedLine = line;
+  }
+}
 
 /** Environments whose entire body is non-prose (math, code, diagrams, comments). */
 const SKIPPED_ENVIRONMENTS = new Set([
@@ -627,9 +871,9 @@ function skipDefCommandArgs(source: string, index: number): number {
   return i;
 }
 
-/** Find unescaped `\begin{document}` outside comments. Returns its end offset, or -1 if absent. */
-function findBeginDocumentEnd(source: string): number {
-  let i = 0;
+/** Find unescaped `\begin{document}` outside comments starting at `from`. Returns its end offset, or -1 if absent. */
+function findBeginDocumentEnd(source: string, from = 0): number {
+  let i = from;
   while (i < source.length) {
     const ch = source[i] ?? "";
     if (ch === "%") {
@@ -795,6 +1039,7 @@ class PayloadBuilder {
   private totalLen = 0;
   private needsSpace = false;
   private lastWasMapped = false;
+  private truncated = false;
 
   constructor(startOffset: number, endOffset: number, maxChars: number) {
     this.startOffset = startOffset;
@@ -831,6 +1076,7 @@ class PayloadBuilder {
     const remaining = this.maxChars - this.totalLen - (this.needsSpace ? 1 : 0);
     if (remaining < replacement.length) {
       this.totalLen = this.maxChars;
+      this.truncated = true;
       return;
     }
 
@@ -865,9 +1111,11 @@ class PayloadBuilder {
     const remaining = this.maxChars - this.totalLen - (this.needsSpace ? 1 : 0);
     if (remaining <= 0) {
       this.totalLen = this.maxChars;
+      this.truncated = true;
       return;
     }
     if (slice.length > remaining) {
+      this.truncated = true;
       // Avoid cutting through the middle of a word
       let cut = remaining;
       while (cut > 0 && isWordChar(slice[cut - 1] ?? "") && isWordChar(slice[cut] ?? "")) {
@@ -912,6 +1160,7 @@ class PayloadBuilder {
     return {
       text: this.parts.join(""),
       segments: this.segments,
+      truncated: this.truncated,
     };
   }
 }
@@ -1002,15 +1251,32 @@ function consumeWordToken(
   return i;
 }
 
+interface LatexCheckpointTracker {
+  nextCheckpointLine: number;
+  lastLinePos: number;
+  currentLine: number;
+  record: (line: number, offset: number) => void;
+}
+
 function scanLatexProseRange(
   source: string,
   from: number,
   to: number,
   builder: PayloadBuilder,
+  tracker?: LatexCheckpointTracker,
 ): void {
   let i = from;
 
   while (i < to && !builder.isFull) {
+    if (tracker && i - tracker.lastLinePos >= 200) {
+      tracker.currentLine += countNewlines(source, tracker.lastLinePos, i);
+      tracker.lastLinePos = i;
+      if (tracker.currentLine >= tracker.nextCheckpointLine) {
+        tracker.record(tracker.currentLine, i);
+        tracker.nextCheckpointLine = tracker.currentLine + CHECKPOINT_LINE_INTERVAL;
+      }
+    }
+
     const ch = source[i] ?? "";
 
     // Comment: % to end of line
@@ -1365,7 +1631,31 @@ export function extractLatexProse(
   }
 
   const builder = new PayloadBuilder(startOffset, endOffset, maxChars);
-  const beginDocEnd = findBeginDocumentEnd(source);
+  const cache = options.cache;
+  const versionKey = cache
+    ? cache.prepareForRun("latex", source, options.version, options.firstEditedLine)
+    : 0;
+
+  let beginDocEnd = -1;
+  let beginDocLine = 1;
+  if (cache) {
+    const beginState = cache.getBeginDocState();
+    if (beginState.known) {
+      beginDocEnd = beginState.end;
+      beginDocLine = beginState.line;
+    } else {
+      const found = findBeginDocumentEnd(source, beginState.scanFromOffset);
+      if (found !== -1) {
+        beginDocEnd = found;
+        beginDocLine = countNewlines(source, 0, found) + 1;
+        cache.setBeginDocFound(found, beginDocLine);
+      } else {
+        cache.setBeginDocMissing();
+      }
+    }
+  } else {
+    beginDocEnd = findBeginDocumentEnd(source);
+  }
 
   if (beginDocEnd !== -1) {
     // Scan preamble only for user-facing prose commands (\title, \subtitle, \thanks)
@@ -1407,11 +1697,49 @@ export function extractLatexProse(
     }
 
     if (endOffset > beginDocEnd && !builder.isFull) {
-      scanLatexProseRange(source, beginDocEnd, endOffset, builder);
+      let scanFrom = beginDocEnd;
+      let scanLine = beginDocLine;
+      let tracker: LatexCheckpointTracker | undefined;
+      if (cache) {
+        const cp = cache.findNearestCheckpoint(startOffset, beginDocEnd);
+        if (cp && cp.kind === "latex") {
+          scanFrom = cp.offset;
+          scanLine = cp.line;
+        } else if (beginDocLine === 1) {
+          scanLine = countNewlines(source, 0, beginDocEnd) + 1;
+        }
+        cache.setLastResumeInfo(scanFrom, scanLine);
+        tracker = {
+          nextCheckpointLine: scanLine + CHECKPOINT_LINE_INTERVAL,
+          lastLinePos: scanFrom,
+          currentLine: scanLine,
+          record: (line, offset) => cache.recordLatexCheckpoint(versionKey, line, offset),
+        };
+      }
+      scanLatexProseRange(source, scanFrom, endOffset, builder, tracker);
+    } else if (cache) {
+      cache.setLastResumeInfo(0, 1);
     }
   } else {
     // No \begin{document}: treat entire file (e.g. \input chapter) as document body
-    scanLatexProseRange(source, 0, endOffset, builder);
+    let scanFrom = 0;
+    let scanLine = 1;
+    let tracker: LatexCheckpointTracker | undefined;
+    if (cache) {
+      const cp = cache.findNearestCheckpoint(startOffset, 0);
+      if (cp && cp.kind === "latex") {
+        scanFrom = cp.offset;
+        scanLine = cp.line;
+      }
+      cache.setLastResumeInfo(scanFrom, scanLine);
+      tracker = {
+        nextCheckpointLine: scanLine + CHECKPOINT_LINE_INTERVAL,
+        lastLinePos: scanFrom,
+        currentLine: scanLine,
+        record: (line, offset) => cache.recordLatexCheckpoint(versionKey, line, offset),
+      };
+    }
+    scanLatexProseRange(source, scanFrom, endOffset, builder, tracker);
   }
 
   return builder.build();
@@ -1434,11 +1762,40 @@ export function extractPlainProse(
   }
 
   const builder = new PayloadBuilder(startOffset, endOffset, maxChars);
+  const cache = options.cache;
+  const versionKey = cache
+    ? cache.prepareForRun("plain", source, options.version, options.firstEditedLine)
+    : 0;
+
   let i = 0;
   let inFence = false;
+  let currentLine = 1;
+  let lastLinePos = 0;
+  let nextCheckpointLine = 1 + CHECKPOINT_LINE_INTERVAL;
+
+  if (cache) {
+    const cp = cache.findNearestCheckpoint(startOffset, 0);
+    if (cp && cp.kind === "plain") {
+      i = cp.offset;
+      inFence = cp.inFence;
+      currentLine = cp.line;
+      lastLinePos = cp.offset;
+      nextCheckpointLine = cp.line + CHECKPOINT_LINE_INTERVAL;
+    }
+    cache.setLastResumeInfo(i, currentLine);
+  }
 
   while (i < endOffset && !builder.isFull) {
     const atLineStart = i === 0 || source[i - 1] === "\n";
+    if (atLineStart && cache && i - lastLinePos >= 200) {
+      currentLine += countNewlines(source, lastLinePos, i);
+      lastLinePos = i;
+      if (currentLine >= nextCheckpointLine) {
+        cache.recordPlainCheckpoint(versionKey, currentLine, i, inFence);
+        nextCheckpointLine = currentLine + CHECKPOINT_LINE_INTERVAL;
+      }
+    }
+
     if (atLineStart && source.startsWith("```", i)) {
       inFence = !inFence;
       builder.markBreak();

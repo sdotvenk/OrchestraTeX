@@ -8,12 +8,12 @@ import {
   extractPlainProse,
   mapCheckRangeToSource,
   type SpellcheckPayload,
+  SpellcheckTokenizerCache,
 } from "@/lib/latex/spellcheck-tokenizer";
 
 export interface SpellcheckMisspelling {
   start: number;
   end: number;
-  suggestions: string[];
 }
 
 export interface SpellcheckResponse {
@@ -32,7 +32,8 @@ const MAX_CHECK_CHARS = 16_000;
 
 export interface StoredMisspelling {
   word: string;
-  suggestions: string[];
+  queryWord?: string;
+  suggestions?: string[];
 }
 
 function rangesOverlap(a: IRange, b: IRange): boolean {
@@ -85,6 +86,26 @@ export async function spellcheckText(
   }
 }
 
+export async function spellcheckSuggestions(
+  word: string,
+  language: string | null = null,
+  documentId: string | null = null,
+): Promise<string[]> {
+  if (!isTauriRuntime() || backendSupported === false) {
+    return [];
+  }
+  try {
+    const suggestions = await invoke<string[]>("spellcheck_suggestions", {
+      word,
+      language,
+      documentId,
+    });
+    return Array.isArray(suggestions) ? suggestions : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function spellcheckLearnWord(word: string): Promise<void> {
   if (!isTauriRuntime() || backendSupported === false) return;
   try {
@@ -134,7 +155,7 @@ export function buildSpellcheckCodeActions(
 
     if (model.getValueInRange(markerRange) !== entry.word) continue;
 
-    entry.suggestions.forEach((suggestion, index) => {
+    (entry.suggestions ?? []).forEach((suggestion, index) => {
       actions.push({
         title: `Replace with "${suggestion}"`,
         kind: "quickfix",
@@ -180,6 +201,69 @@ export function buildSpellcheckCodeActions(
   return actions;
 }
 
+export type FetchSpellcheckSuggestions = (
+  word: string,
+  language: string | null,
+  documentId: string | null,
+) => Promise<string[]>;
+
+export async function resolveSpellcheckCodeActions(
+  model: Pick<editor.ITextModel, "uri" | "getVersionId" | "getValueInRange">,
+  matchingMarkers: readonly editor.IMarkerData[],
+  stored: ReadonlyMap<string, StoredMisspelling>,
+  documentId: string | null,
+  fetchSuggestions: FetchSpellcheckSuggestions = spellcheckSuggestions,
+  isCancelled?: () => boolean,
+): Promise<languages.CodeAction[]> {
+  const missingByLookup = new Map<string, StoredMisspelling[]>();
+  let hasValidMarker = false;
+
+  for (const marker of matchingMarkers) {
+    const entry = stored.get(marker.message);
+    if (!entry) continue;
+
+    const markerRange: IRange = {
+      startLineNumber: marker.startLineNumber,
+      startColumn: marker.startColumn,
+      endLineNumber: marker.endLineNumber,
+      endColumn: marker.endColumn,
+    };
+    if (model.getValueInRange(markerRange) !== entry.word) continue;
+
+    hasValidMarker = true;
+    if (entry.suggestions !== undefined) continue;
+
+    const lookupWord = entry.queryWord ?? entry.word;
+    const list = missingByLookup.get(lookupWord);
+    if (list) {
+      list.push(entry);
+    } else {
+      missingByLookup.set(lookupWord, [entry]);
+    }
+  }
+
+  if (!hasValidMarker || isCancelled?.()) {
+    return [];
+  }
+
+  if (missingByLookup.size > 0) {
+    await Promise.all(
+      Array.from(missingByLookup.entries(), async ([lookupWord, entries]) => {
+        const suggestions = await fetchSuggestions(lookupWord, null, documentId);
+        if (isCancelled?.()) return;
+        for (const entry of entries) {
+          entry.suggestions = suggestions;
+        }
+      }),
+    );
+    if (isCancelled?.()) {
+      return [];
+    }
+  }
+
+  return buildSpellcheckCodeActions(model, matchingMarkers, stored, documentId);
+}
+
 function ensureSpellcheckProviders(monaco: Monaco) {
   if (providersRegistered) return;
   providersRegistered = true;
@@ -209,10 +293,11 @@ function ensureSpellcheckProviders(monaco: Monaco) {
     },
   );
 
-  const provideCodeActions: languages.CodeActionProvider["provideCodeActions"] = (
+  const provideCodeActions: languages.CodeActionProvider["provideCodeActions"] = async (
     model,
     range,
     context,
+    token,
   ) => {
     const uriKey = model.uri.toString();
     const stored = modelMisspellings.get(uriKey);
@@ -228,8 +313,19 @@ function ensureSpellcheckProviders(monaco: Monaco) {
             .getModelMarkers({ owner: SPELLCHECK_OWNER, resource: model.uri })
             .filter((m: editor.IMarker) => rangesOverlap(m, range));
 
+    if (matchingMarkers.length === 0) {
+      return { actions: [], dispose: () => {} };
+    }
+
     const documentId = modelDocumentIds.get(uriKey) ?? uriKey;
-    const actions = buildSpellcheckCodeActions(model, matchingMarkers, stored, documentId);
+    const actions = await resolveSpellcheckCodeActions(
+      model,
+      matchingMarkers,
+      stored,
+      documentId,
+      spellcheckSuggestions,
+      () => token.isCancellationRequested || model.isDisposed(),
+    );
 
     return { actions, dispose: () => {} };
   };
@@ -244,6 +340,46 @@ function ensureSpellcheckProviders(monaco: Monaco) {
 
 export function isSpellcheckLanguage(language: string): boolean {
   return language === "latex" || language === "markdown" || language === "plaintext";
+}
+
+export function computeCheckedEndLine(
+  payload: Pick<SpellcheckPayload, "segments" | "truncated">,
+  bufferedEnd: number,
+  lineCount: number,
+  fallbackLine: number,
+  getLineAtOffset: (offset: number) => number,
+): number {
+  const maxCoverageLine = Math.min(bufferedEnd, lineCount);
+  if (!payload.truncated) {
+    return maxCoverageLine;
+  }
+  const lastOrigEnd = payload.segments.at(-1)?.origEnd;
+  return lastOrigEnd !== undefined ? getLineAtOffset(lastOrigEnd) : fallbackLine;
+}
+
+export function filterMarkersOutsideEditedChanges<
+  T extends Pick<editor.IMarkerData, "startLineNumber" | "endLineNumber">,
+>(
+  markers: readonly T[],
+  changes: readonly Pick<editor.IModelContentChange, "range" | "text">[],
+): T[] {
+  const editedSpans = changes.map((change) => {
+    let newlines = 0;
+    for (let i = 0; i < change.text.length; i++) {
+      if (change.text.charCodeAt(i) === 10) newlines++;
+    }
+    return {
+      startLine: change.range.startLineNumber,
+      endLine: change.range.startLineNumber + newlines,
+    };
+  });
+
+  return markers.filter(
+    (marker) =>
+      !editedSpans.some(
+        (span) => marker.endLineNumber >= span.startLine && marker.startLineNumber <= span.endLine,
+      ),
+  );
 }
 
 export function clearModelSpellcheckMarkers(monaco: Monaco, model: editor.ITextModel | null) {
@@ -270,9 +406,11 @@ export function attachMonacoSpellcheck(
   let lastCheckedEndLine = -1;
   let cachedSourceVersion = -1;
   let cachedSource = "";
+  const tokenizerCache = new SpellcheckTokenizerCache();
 
   const resolveDocumentId = (model: editor.ITextModel) => documentId || model.uri.toString();
   const initialModel = ed.getModel();
+  let lastModelUri = initialModel ? initialModel.uri.toString() : "";
   const controllerDocId = documentId || (initialModel ? initialModel.uri.toString() : "default");
 
   const cancelTimer = () => {
@@ -304,6 +442,12 @@ export function attachMonacoSpellcheck(
     const model = ed.getModel();
     if (!model || model.isDisposed()) return;
 
+    const uriKey = model.uri.toString();
+    if (uriKey !== lastModelUri) {
+      tokenizerCache.clear();
+      lastModelUri = uriKey;
+    }
+
     const version = model.getVersionId();
     const band = getVisibleBand(model);
 
@@ -329,8 +473,20 @@ export function attachMonacoSpellcheck(
     const source = cachedSource;
     const payload: SpellcheckPayload =
       language === "latex"
-        ? extractLatexProse(source, { startOffset, endOffset, maxChars: MAX_CHECK_CHARS })
-        : extractPlainProse(source, { startOffset, endOffset, maxChars: MAX_CHECK_CHARS });
+        ? extractLatexProse(source, {
+            startOffset,
+            endOffset,
+            maxChars: MAX_CHECK_CHARS,
+            cache: tokenizerCache,
+            version,
+          })
+        : extractPlainProse(source, {
+            startOffset,
+            endOffset,
+            maxChars: MAX_CHECK_CHARS,
+            cache: tokenizerCache,
+            version,
+          });
 
     const seq = ++requestSeq;
     const docId = resolveDocumentId(model);
@@ -338,7 +494,13 @@ export function attachMonacoSpellcheck(
     if (!payload.text.trim()) {
       lastCheckedVersion = version;
       lastCheckedStartLine = band.visibleStart;
-      lastCheckedEndLine = band.visibleStart;
+      lastCheckedEndLine = computeCheckedEndLine(
+        payload,
+        band.bufferedEnd,
+        model.getLineCount(),
+        band.visibleStart,
+        (offset) => model.getPositionAt(offset).lineNumber,
+      );
       clearModelSpellcheckMarkers(monaco, model);
       return;
     }
@@ -354,13 +516,14 @@ export function attachMonacoSpellcheck(
 
     lastCheckedVersion = version;
     lastCheckedStartLine = band.visibleStart;
-    // Only claim coverage through the last emitted span. A payload may stop
-    // short of the character limit when the next word does not fit.
-    lastCheckedEndLine = model.getPositionAt(
-      payload.segments.at(-1)?.origEnd ?? startOffset,
-    ).lineNumber;
+    lastCheckedEndLine = computeCheckedEndLine(
+      payload,
+      band.bufferedEnd,
+      model.getLineCount(),
+      band.visibleStart,
+      (offset) => model.getPositionAt(offset).lineNumber,
+    );
 
-    const uriKey = model.uri.toString();
     const entries = new Map<string, StoredMisspelling>();
     const markers: editor.IMarkerData[] = [];
 
@@ -370,13 +533,11 @@ export function attachMonacoSpellcheck(
 
       const word = source.slice(mapped.start, mapped.end);
       if (!word.trim()) continue;
+      const queryWord = payload.text.slice(item.start, item.end).trim() || word;
 
       const startPos = model.getPositionAt(mapped.start);
       const endPos = model.getPositionAt(mapped.end);
-      const message =
-        item.suggestions.length > 0
-          ? `"${word}" may be misspelled. Suggestions: ${item.suggestions.slice(0, 3).join(", ")}`
-          : `"${word}" may be misspelled`;
+      const message = `"${word}" may be misspelled`;
       const marker: editor.IMarkerData = {
         startLineNumber: startPos.lineNumber,
         startColumn: startPos.column,
@@ -390,7 +551,7 @@ export function attachMonacoSpellcheck(
       markers.push(marker);
       entries.set(message, {
         word,
-        suggestions: item.suggestions,
+        queryWord: queryWord !== word ? queryWord : undefined,
       });
     }
 
@@ -439,10 +600,33 @@ export function attachMonacoSpellcheck(
 
   activeControllers.add(controller);
 
-  const contentSub = ed.onDidChangeModelContent(() => {
+  const contentSub = ed.onDidChangeModelContent((event) => {
     lastCheckedVersion = -1;
     requestSeq++;
-    clearModelSpellcheckMarkers(monaco, ed.getModel());
+    const model = ed.getModel();
+    if (event.isFlush || event.changes.length === 0) {
+      tokenizerCache.clear();
+      clearModelSpellcheckMarkers(monaco, model);
+    } else {
+      const firstEditedLine = event.changes.reduce(
+        (minLine, change) => Math.min(minLine, change.range.startLineNumber),
+        Number.POSITIVE_INFINITY,
+      );
+      tokenizerCache.invalidateFromLine(firstEditedLine, model?.getVersionId());
+
+      if (model && !model.isDisposed()) {
+        const existing = monaco.editor.getModelMarkers({
+          owner: SPELLCHECK_OWNER,
+          resource: model.uri,
+        });
+        if (existing.length > 0) {
+          const remaining = filterMarkersOutsideEditedChanges(existing, event.changes);
+          if (remaining.length !== existing.length) {
+            monaco.editor.setModelMarkers(model, SPELLCHECK_OWNER, remaining);
+          }
+        }
+      }
+    }
     scheduleCheck(EDIT_DEBOUNCE_MS, true);
   });
 
@@ -460,6 +644,8 @@ export function attachMonacoSpellcheck(
       contentSub.dispose();
       scrollSub.dispose();
       activeControllers.delete(controller);
+      tokenizerCache.clear();
+      cachedSource = "";
       clearModelSpellcheckMarkers(monaco, ed.getModel());
     },
   };

@@ -3,6 +3,7 @@ import {
   extractLatexProse,
   extractPlainProse,
   mapCheckRangeToSource,
+  SpellcheckTokenizerCache,
 } from "./spellcheck-tokenizer";
 
 function findMappedWord(
@@ -374,5 +375,299 @@ describe("extractPlainProse", () => {
     const idx = payload.text.indexOf("mispelling");
     const mapped = mapCheckRangeToSource(payload, idx, idx + "mispelling".length);
     expect(source.slice(mapped?.start, mapped?.end)).toBe("mispelling");
+  });
+});
+
+function buildLineOffsets(text: string): number[] {
+  const offsets = [0];
+  let pos = 0;
+  while (pos < text.length) {
+    const nl = text.indexOf("\n", pos);
+    if (nl === -1) break;
+    offsets.push(nl + 1);
+    pos = nl + 1;
+  }
+  return offsets;
+}
+
+function makeLargeLatexDoc(bodyLines: number): string {
+  const lines: string[] = [
+    "\\documentclass{article}",
+    "\\usepackage{amsmath}",
+    "\\title{A Large Mispelled Document}",
+    "\\begin{document}",
+  ];
+  for (let i = 1; i <= bodyLines; i++) {
+    if (i % 50 === 0) {
+      lines.push("\\begin{align}");
+      lines.push(`  x_${i} &= \\mathrm{badmath}_${i} \\\\`);
+      lines.push("\\end{align}");
+    } else if (i % 35 === 0) {
+      lines.push(`% comment badcmt_${i}`);
+    } else if (i % 25 === 0) {
+      lines.push(`Inline math $a_${i} + \\text{skipmath}$ and \\textbf{wrngbold_${i}} at caf\\'e.`);
+    } else {
+      lines.push(`Line ${i} has regular prose and a typo wrngline${i} with \\cite{ref_${i}}.`);
+    }
+  }
+  lines.push("\\end{document}");
+  return lines.join("\n");
+}
+
+describe("SpellcheckTokenizerCache", () => {
+  it("produces identical LaTeX output with and without checkpoints and resumes near viewport", () => {
+    const source = makeLargeLatexDoc(900);
+    const lineOffsets = buildLineOffsets(source);
+    const cache = new SpellcheckTokenizerCache();
+
+    // Jump directly to a deep viewport to populate checkpoints along the way.
+    const deepStart = lineOffsets[760] ?? 0;
+    const deepEnd = lineOffsets[840] ?? source.length;
+    const firstCached = extractLatexProse(source, {
+      startOffset: deepStart,
+      endOffset: deepEnd,
+      cache,
+      version: 1,
+    });
+    const firstUncached = extractLatexProse(source, {
+      startOffset: deepStart,
+      endOffset: deepEnd,
+    });
+    expect(firstCached).toEqual(firstUncached);
+
+    const checkpoints = cache.getCheckpoints();
+    expect(checkpoints.length).toBeGreaterThanOrEqual(3);
+    expect(checkpoints.every((cp) => cp.version === 1)).toBe(true);
+    for (let i = 1; i < checkpoints.length; i++) {
+      const prev = checkpoints[i - 1];
+      const curr = checkpoints[i];
+      expect(curr && prev ? curr.line - prev.line : 0).toBeGreaterThanOrEqual(200);
+    }
+
+    // Subsequent viewport checks at various positions must resume from a checkpoint <= startOffset
+    // and match uncached output identically.
+    for (const startLine of [250, 450, 650, 810]) {
+      const startOffset = lineOffsets[startLine] ?? 0;
+      const endOffset =
+        lineOffsets[Math.min(startLine + 80, lineOffsets.length - 1)] ?? source.length;
+
+      const cached = extractLatexProse(source, {
+        startOffset,
+        endOffset,
+        cache,
+        version: 1,
+      });
+      const uncached = extractLatexProse(source, {
+        startOffset,
+        endOffset,
+      });
+
+      expect(cached).toEqual(uncached);
+      const resume = cache.getLastResumeInfo();
+      expect(resume.offset).toBeGreaterThan(0);
+      expect(resume.offset).toBeLessThanOrEqual(startOffset);
+      expect(resume.line).toBeLessThanOrEqual(startLine + 1);
+    }
+  });
+
+  it("invalidates checkpoints from the first edited line onward when an edit occurs above", () => {
+    const sourceV1 = makeLargeLatexDoc(900);
+    const linesV1 = sourceV1.split("\n");
+    const lineOffsetsV1 = buildLineOffsets(sourceV1);
+    const cache = new SpellcheckTokenizerCache();
+
+    // Populate checkpoints up to line ~800 at version 1.
+    extractLatexProse(sourceV1, {
+      startOffset: lineOffsetsV1[780] ?? 0,
+      endOffset: lineOffsetsV1[860] ?? sourceV1.length,
+      cache,
+      version: 1,
+    });
+    const beforeLines = cache.getCheckpoints().map((cp) => cp.line);
+    expect(beforeLines.some((line) => line < 350)).toBe(true);
+    expect(beforeLines.some((line) => line >= 350)).toBe(true);
+
+    // Edit at line 350: inject a multi-line align block and extra lines, shifting offsets
+    // and changing parser state for all lines below 350.
+    const editLine = 350;
+    const linesV2 = [...linesV1];
+    linesV2.splice(
+      editLine - 1,
+      1,
+      "\\begin{align}",
+      "  inserted &= badmath_edit \\\\",
+      "  extra &= stillmath \\\\",
+      "\\end{align}",
+      "After edit wrngafteredit.",
+    );
+    const sourceV2 = linesV2.join("\n");
+    const lineOffsetsV2 = buildLineOffsets(sourceV2);
+
+    cache.invalidateFromLine(editLine, 2);
+    const survivingAfterInvalidation = cache.getCheckpoints();
+    expect(survivingAfterInvalidation.length).toBeGreaterThan(0);
+    expect(survivingAfterInvalidation.every((cp) => cp.line < editLine)).toBe(true);
+    expect(survivingAfterInvalidation.every((cp) => cp.version === 2)).toBe(true);
+
+    // Check right at the edited region and further below.
+    for (const startLine of [348, 520, 790]) {
+      const startOffset = lineOffsetsV2[startLine] ?? 0;
+      const endOffset =
+        lineOffsetsV2[Math.min(startLine + 80, lineOffsetsV2.length - 1)] ?? sourceV2.length;
+
+      const cached = extractLatexProse(sourceV2, {
+        startOffset,
+        endOffset,
+        cache,
+        version: 2,
+      });
+      const uncached = extractLatexProse(sourceV2, {
+        startOffset,
+        endOffset,
+      });
+
+      expect(cached).toEqual(uncached);
+    }
+
+    // Now simulate an edit that leaves an unclosed `$$` above the checkpoint/viewport.
+    const linesV3 = [...linesV2];
+    linesV3[348] = "$$ unclosed_display_math";
+    const sourceV3 = linesV3.join("\n");
+    const lineOffsetsV3 = buildLineOffsets(sourceV3);
+
+    const v3Cached = extractLatexProse(sourceV3, {
+      startOffset: lineOffsetsV3[700] ?? 0,
+      endOffset: lineOffsetsV3[780] ?? sourceV3.length,
+      cache,
+      version: 3,
+      firstEditedLine: 349,
+    });
+    const v3Uncached = extractLatexProse(sourceV3, {
+      startOffset: lineOffsetsV3[700] ?? 0,
+      endOffset: lineOffsetsV3[780] ?? sourceV3.length,
+    });
+    expect(v3Cached).toEqual(v3Uncached);
+    expect(v3Cached.text).toBe("");
+  });
+
+  it("handles edits introducing \\begin{document} and unannounced version jumps safely", () => {
+    const chapterLines = Array.from(
+      { length: 700 },
+      (_, idx) => `Chapter line ${idx + 1} with wrngch${idx + 1}.`,
+    );
+    const v1 = chapterLines.join("\n");
+    const offsetsV1 = buildLineOffsets(v1);
+    const cache = new SpellcheckTokenizerCache();
+
+    const p1 = extractLatexProse(v1, {
+      startOffset: offsetsV1[600] ?? 0,
+      endOffset: offsetsV1[650] ?? v1.length,
+      cache,
+      version: 1,
+    });
+    expect(p1).toEqual(
+      extractLatexProse(v1, {
+        startOffset: offsetsV1[600] ?? 0,
+        endOffset: offsetsV1[650] ?? v1.length,
+      }),
+    );
+
+    // Edit at line 500 adds `\begin{document}`, making lines 1..499 preamble.
+    const v2Lines = [...chapterLines];
+    v2Lines[499] = "\\begin{document}";
+    const v2 = v2Lines.join("\n");
+    const offsetsV2 = buildLineOffsets(v2);
+
+    const p2Cached = extractLatexProse(v2, {
+      startOffset: offsetsV2[100] ?? 0,
+      endOffset: offsetsV2[160] ?? v2.length,
+      cache,
+      version: 2,
+      firstEditedLine: 500,
+    });
+    const p2Uncached = extractLatexProse(v2, {
+      startOffset: offsetsV2[100] ?? 0,
+      endOffset: offsetsV2[160] ?? v2.length,
+    });
+    expect(p2Cached).toEqual(p2Uncached);
+    expect(p2Cached.text).toBe("");
+
+    // Version jump without `firstEditedLine` or `invalidateFromLine` must clear defensively.
+    const v3 = v1.replace("wrngch1", "replaced_word_longer");
+    const offsetsV3 = buildLineOffsets(v3);
+    const p3Cached = extractLatexProse(v3, {
+      startOffset: offsetsV3[600] ?? 0,
+      endOffset: offsetsV3[650] ?? v3.length,
+      cache,
+      version: 99,
+    });
+    const p3Uncached = extractLatexProse(v3, {
+      startOffset: offsetsV3[600] ?? 0,
+      endOffset: offsetsV3[650] ?? v3.length,
+    });
+    expect(p3Cached).toEqual(p3Uncached);
+  });
+
+  it("caches and invalidates Markdown fenced-code checkpoints identically to uncached scans", () => {
+    const mdLines: string[] = [];
+    for (let i = 1; i <= 750; i++) {
+      if (i === 150 || i === 350) {
+        mdLines.push("```ts");
+      } else if (i === 250 || i === 450) {
+        mdLines.push("```");
+      } else {
+        mdLines.push(`Markdown line ${i} has wrngmd${i} and \`inline_${i}\`.`);
+      }
+    }
+    const mdV1 = mdLines.join("\n");
+    const offsetsV1 = buildLineOffsets(mdV1);
+    const cache = new SpellcheckTokenizerCache();
+
+    // Check inside the second fenced code block (lines 380..420) after building checkpoints.
+    const insideFenceCached = extractPlainProse(mdV1, {
+      startOffset: offsetsV1[380] ?? 0,
+      endOffset: offsetsV1[420] ?? mdV1.length,
+      cache,
+      version: 1,
+    });
+    const insideFenceUncached = extractPlainProse(mdV1, {
+      startOffset: offsetsV1[380] ?? 0,
+      endOffset: offsetsV1[420] ?? mdV1.length,
+    });
+    expect(insideFenceCached).toEqual(insideFenceUncached);
+    expect(insideFenceCached.text).toBe("");
+
+    // Now check after the fence closes (lines 500..560); resumes from checkpoint around line ~401.
+    const afterFenceCached = extractPlainProse(mdV1, {
+      startOffset: offsetsV1[500] ?? 0,
+      endOffset: offsetsV1[560] ?? mdV1.length,
+      cache,
+      version: 1,
+    });
+    const afterFenceUncached = extractPlainProse(mdV1, {
+      startOffset: offsetsV1[500] ?? 0,
+      endOffset: offsetsV1[560] ?? mdV1.length,
+    });
+    expect(afterFenceCached).toEqual(afterFenceUncached);
+    expect(cache.getLastResumeInfo().offset).toBeGreaterThan(0);
+
+    // Edit line 349 to remove the opening fence at line 350 -> lines 380..420 become prose!
+    const mdV2Lines = [...mdLines];
+    mdV2Lines[349] = "Removed fence here.";
+    const mdV2 = mdV2Lines.join("\n");
+    const offsetsV2 = buildLineOffsets(mdV2);
+
+    const toggledCached = extractPlainProse(mdV2, {
+      startOffset: offsetsV2[500] ?? 0,
+      endOffset: offsetsV2[560] ?? mdV2.length,
+      cache,
+      version: 2,
+      firstEditedLine: 350,
+    });
+    const toggledUncached = extractPlainProse(mdV2, {
+      startOffset: offsetsV2[500] ?? 0,
+      endOffset: offsetsV2[560] ?? mdV2.length,
+    });
+    expect(toggledCached).toEqual(toggledUncached);
   });
 });

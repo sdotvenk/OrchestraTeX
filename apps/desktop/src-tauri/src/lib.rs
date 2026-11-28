@@ -136,6 +136,7 @@ pub fn run() {
             commands::latex::latex_install,
             commands::latex::latex_open_download_page,
             commands::spellcheck::spellcheck_text,
+            commands::spellcheck::spellcheck_suggestions,
             commands::spellcheck::spellcheck_learn_word,
             commands::spellcheck::spellcheck_ignore_word,
             commands::update::check_for_update,
