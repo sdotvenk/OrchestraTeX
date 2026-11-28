@@ -40,10 +40,12 @@ describe("comment turn completion", () => {
       { ...sent, id: "unlisted" },
     ];
     const comments = [sent, ...other];
-    expect(applyCommentTurnCompletion(comments, completion, ids)).toEqual([
+    const finalText = marker([{ id: "a", status: "resolved", note: "Updated." }]);
+    expect(applyCommentTurnCompletion(comments, { ...completion, finalText }, ids)).toEqual([
       expect.objectContaining({ id: "a", status: "resolved", resolvedByAgent: true }),
       ...other,
     ]);
+    expect(applyCommentTurnCompletion(comments, completion, ids)[0]?.status).toBe("open");
     const reopened: ReviewComment[] = [{ ...sent, status: "open" }];
     expect(applyCommentTurnCompletion(reopened, completion, ids)).toBe(reopened);
   });
@@ -61,7 +63,7 @@ describe("comment turn completion", () => {
     });
   });
 
-  it("gives explicit results precedence and defaults omitted comments to resolved", () => {
+  it("gives explicit results precedence and leaves omitted comments open", () => {
     const finalText = marker([
       { id: "a", status: "open", note: "The source is missing." },
       { id: "b", status: "resolved", note: "Expanded the definition." },
@@ -74,7 +76,7 @@ describe("comment turn completion", () => {
       agentNote: "Expanded the definition.",
       resolvedByAgent: true,
     });
-    expect(results[2]).toMatchObject({ status: "resolved", resolvedByAgent: true });
+    expect(results[2]?.status).toBe("open");
   });
 });
 
@@ -130,7 +132,6 @@ it("merges completion with disk changes and respects manual reopen and deletion"
       if (disk !== expected) throw new Error("The file has changed since this edit was recorded");
       disk = value;
     },
-    createDirectory: async () => {},
   });
   await registry.load();
   await registry.beginDispatch([...ids], completion.threadId, completion.messageId);
@@ -146,7 +147,8 @@ it("merges completion with disk changes and respects manual reopen and deletion"
     { ...original, id: "external" },
   ]);
   conflict = true;
-  await registry.completeDispatch(completion, ids);
+  const finalText = marker([{ id: "a", status: "resolved", note: "Updated." }]);
+  await registry.completeDispatch({ ...completion, finalText }, ids);
   expect(parseComments(disk)).toMatchObject([
     { id: "a", body: "Edited during completion", status: "resolved", resolvedByAgent: true },
     { id: "b", status: "open" },

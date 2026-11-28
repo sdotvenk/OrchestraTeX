@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { appendMemory, memoryPrompt, parseMemoryProposals } from "./index";
+import { invoke } from "@tauri-apps/api/core";
+import { describe, expect, it, vi } from "vitest";
+import {
+  acceptReviewedMemory,
+  appendMemory,
+  memoryPrompt,
+  parseMemoryProposals,
+  readApprovedMemory,
+  saveMemoryProposal,
+} from "./index";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 describe("project memory", () => {
   it("injects only for a new thread with memory enabled", () => {
@@ -32,4 +42,48 @@ describe("project memory", () => {
       "# Notes\n\n- 2026-11-28: First\n  Second\n",
     );
   });
+});
+
+it("excludes external memory across reads and never trusts it through a proposal", async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+  });
+  let disk: string | null = "original project notes";
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "read_review_file") return Promise.resolve(disk) as ReturnType<typeof invoke>;
+    expect(command).toBe("write_review_file");
+    if (!args || !("expected" in args) || !("content" in args)) throw new Error("Invalid write");
+    expect(args.expected).toBe(disk);
+    disk = String(args.content);
+    return undefined;
+  });
+  try {
+    await expect(readApprovedMemory("/paper")).resolves.toEqual({
+      memory: null,
+      needsReview: true,
+    });
+    await acceptReviewedMemory("/paper", disk);
+    await expect(readApprovedMemory("/paper")).resolves.toEqual({
+      memory: disk,
+      needsReview: false,
+    });
+    disk = "injected notes";
+    await expect(saveMemoryProposal("/paper", "accepted addition")).rejects.toThrow("Review");
+    await expect(readApprovedMemory("/paper")).resolves.toEqual({
+      memory: null,
+      needsReview: true,
+    });
+    await expect(acceptReviewedMemory("/paper", "outdated preview")).rejects.toThrow("changed");
+    await acceptReviewedMemory("/paper", disk);
+    await saveMemoryProposal("/paper", "accepted addition");
+    await expect(readApprovedMemory("/paper")).resolves.toEqual({
+      memory: disk,
+      needsReview: false,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

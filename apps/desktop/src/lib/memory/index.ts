@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { projectDataTrust, readReviewFile, writeReviewFile } from "@/lib/project-data/trust";
 
 export const MEMORY_PATH = ".orchestratex/memory.md";
 export const MEMORY_HEADER =
@@ -40,46 +40,38 @@ export function appendMemory(current: string, proposal: string, date = new Date(
   const body = proposal.trim().replace(/\r?\n/g, "\n  ");
   return `${current.trimEnd()}\n\n- ${date.toISOString().slice(0, 10)}: ${body}\n`;
 }
-const fullPath = (project: string, path: string) => `${project.replace(/[\\/]+$/, "")}/${path}`;
-function missing(error: unknown) {
-  return /os error 2|No such file|not found/i.test(String(error));
+export function readMemory(project: string): Promise<string | null> {
+  return readReviewFile(project, MEMORY_PATH);
 }
-export async function readMemory(project: string): Promise<string | null> {
-  try {
-    return await invoke<string>("read_file", { path: fullPath(project, MEMORY_PATH) });
-  } catch (error) {
-    if (missing(error)) return null;
-    throw error;
-  }
+
+export async function readApprovedMemory(project: string) {
+  const memory = await readMemory(project);
+  return (await projectDataTrust(project, MEMORY_PATH).matches(memory))
+    ? { memory, needsReview: false }
+    : { memory: null, needsReview: true };
 }
+
+export async function acceptReviewedMemory(project: string, reviewed: string | null) {
+  if ((await readMemory(project)) !== reviewed)
+    throw new Error("Project memory changed during review. Review it again.");
+  await projectDataTrust(project, MEMORY_PATH).accept(reviewed);
+}
+
+async function saveMemory(project: string, expected: string | null, content: string) {
+  await writeReviewFile(project, MEMORY_PATH, expected, content);
+  await projectDataTrust(project, MEMORY_PATH).accept(content);
+}
+
 export async function ensureMemory(project: string): Promise<string> {
   const existing = await readMemory(project);
   if (existing !== null) return existing;
-  try {
-    await invoke("create_directory", { path: fullPath(project, ".orchestratex") });
-  } catch (error) {
-    if (!String(error).includes("already exists")) throw error;
-  }
-  // create_file refuses to overwrite a file created concurrently.
-  try {
-    await invoke("create_file", { path: fullPath(project, MEMORY_PATH), encoding: "utf-8" });
-  } catch (error) {
-    const raced = await readMemory(project);
-    if (raced !== null) return raced;
-    throw error;
-  }
-  await invoke("write_file", {
-    path: fullPath(project, MEMORY_PATH),
-    content: MEMORY_HEADER,
-    expectedContent: "",
-  });
+  await saveMemory(project, null, MEMORY_HEADER);
   return MEMORY_HEADER;
 }
+
 export async function saveMemoryProposal(project: string, proposal: string) {
-  const current = await ensureMemory(project);
-  await invoke("write_file", {
-    path: fullPath(project, MEMORY_PATH),
-    content: appendMemory(current, proposal),
-    expectedContent: current,
-  });
+  const { memory, needsReview } = await readApprovedMemory(project);
+  if (needsReview)
+    throw new Error("Review the current project memory before accepting suggestions.");
+  await saveMemory(project, memory, appendMemory(memory ?? MEMORY_HEADER, proposal));
 }

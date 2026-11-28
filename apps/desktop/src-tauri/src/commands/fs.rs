@@ -435,14 +435,140 @@ fn open_regular_file(dir: &Dir, name: &OsStr, options: &mut OpenOptions) -> io::
     Ok(file)
 }
 
+fn public_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.'))
+}
+
+fn is_comment_source(path: &str) -> bool {
+    public_relative_path(path)
+        && Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "tex" | "ltx" | "sty" | "cls" | "bib" | "dtx" | "ins"
+                )
+            })
+}
+
+#[tauri::command]
+pub async fn read_review_file(
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    project_path: String,
+    path: String,
+) -> Result<Option<String>, String> {
+    let limit = match path.as_str() {
+        ".orchestratex/comments.json" | ".orchestratex/memory.md" => 1024 * 1024,
+        path if is_comment_source(path) => 2 * 1024 * 1024,
+        _ => return Err("Invalid review file path".into()),
+    };
+    let project = require_open_project(&state, &project_path)?;
+    tokio::task::spawn_blocking(move || {
+        match read_bounded_project_file_inner(Path::new(&project), Path::new(&path), limit) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|e| e.to_string()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn write_review_file(
+    state: tauri::State<'_, Mutex<ProjectState>>,
+    project_path: String,
+    path: String,
+    expected: Option<String>,
+    content: String,
+) -> Result<(), String> {
+    const LIMIT: u64 = 1024 * 1024;
+    if !matches!(
+        path.as_str(),
+        ".orchestratex/comments.json" | ".orchestratex/memory.md"
+    ) || content.len() as u64 > LIMIT
+    {
+        return Err("Invalid review file path or size".into());
+    }
+    let _guard = PROJECT_WRITES.lock().await;
+    let project = require_open_project(&state, &project_path)?;
+    tokio::task::spawn_blocking(move || {
+        let root = open_absolute_directory(Path::new(&project)).map_err(|e| e.to_string())?;
+        let (parent, name) =
+            open_file_parent(&root, Path::new(&path), true).map_err(|e| e.to_string())?;
+        let pending = format!(".review-{}.tmp", uuid::Uuid::new_v4());
+        let mut file = open_regular_file(
+            &parent,
+            OsStr::new(&pending),
+            OpenOptions::new().write(true).create_new(true),
+        )
+        .map_err(|e| e.to_string())?;
+        let result = (|| {
+            file.write_all(content.as_bytes())
+                .map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            let changed = "The file has changed since this edit was recorded";
+            if let Some(expected) = expected {
+                let current_file = open_regular_file(&parent, name, OpenOptions::new().read(true))
+                    .map_err(|e| e.to_string())?;
+                let mut current = Vec::new();
+                current_file
+                    .take(LIMIT + 1)
+                    .read_to_end(&mut current)
+                    .map_err(|e| e.to_string())?;
+                if current != expected.as_bytes() {
+                    return Err(changed.into());
+                }
+                parent
+                    .rename(&pending, &parent, name)
+                    .map_err(|e| e.to_string())
+            } else {
+                parent.hard_link(&pending, &parent, name).map_err(|e| {
+                    if e.kind() == io::ErrorKind::AlreadyExists {
+                        changed.into()
+                    } else {
+                        e.to_string()
+                    }
+                })
+            }
+        })();
+        let _ = parent.remove_file(&pending);
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn require_open_project(
+    state: &Mutex<ProjectState>,
+    requested: &str,
+) -> Result<String, String> {
+    let root = open_project_path(state)?;
+    if dunce::canonicalize(requested).ok().as_deref() != Some(Path::new(&root)) {
+        return Err("The requested project is not open".into());
+    }
+    Ok(root)
+}
+
 /// Read a project-relative attachment without following symlinks in any component.
 pub(crate) fn read_project_attachment(
     project: &Path,
     relative: &Path,
     limit: u64,
 ) -> Result<Vec<u8>, String> {
-    let project = dunce::canonicalize(project).map_err(|e| e.to_string())?;
-    read_bounded_project_file(&project, relative, limit)
+    if !relative.to_str().is_some_and(public_relative_path) {
+        return Err("Attachment path must be a visible project-relative file".into());
+    }
+    read_bounded_project_file(project, relative, limit)
 }
 
 /// The selected project is already canonical. Walk it without following links
@@ -452,23 +578,30 @@ pub(crate) fn read_bounded_project_file(
     relative: &Path,
     limit: u64,
 ) -> Result<Vec<u8>, String> {
+    read_bounded_project_file_inner(project, relative, limit).map_err(|e| e.to_string())
+}
+
+fn read_bounded_project_file_inner(
+    project: &Path,
+    relative: &Path,
+    limit: u64,
+) -> io::Result<Vec<u8>> {
     if relative.as_os_str().is_empty()
         || relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
     {
-        return Err("Attachment path must be project-relative".into());
+        return Err(io::Error::other("Path must be project-relative"));
     }
-    let root = open_absolute_directory(project).map_err(|e| e.to_string())?;
-    let (parent, name) = open_file_parent(&root, relative, false).map_err(|e| e.to_string())?;
-    let file = open_regular_file(&parent, name, OpenOptions::new().read(true))
-        .map_err(|e| e.to_string())?;
+    let root = open_absolute_directory(project)?;
+    let (parent, name) = open_file_parent(&root, relative, false)?;
+    let file = open_regular_file(&parent, name, OpenOptions::new().read(true))?;
     let mut bytes = Vec::new();
-    file.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(format!("File exceeds the {limit}-byte limit"));
+        return Err(io::Error::other(format!(
+            "File exceeds the {limit}-byte limit"
+        )));
     }
     Ok(bytes)
 }
@@ -1370,21 +1503,41 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn review_source_paths_reject_secrets_and_non_source_files() {
+        assert!(is_comment_source("chapters/Main.TEX"));
+        for path in [
+            ".env",
+            ".git/config.tex",
+            "a/.env.tex",
+            "../out.tex",
+            "C:/paper.tex",
+            "notes.md",
+            "/tmp/main.tex",
+            "chapters//main.tex",
+            "main.tex:secret",
+        ] {
+            assert!(!is_comment_source(path), "{path}");
+        }
+    }
+
+    #[test]
     fn attachment_reader_rejects_unsafe_paths_and_large_files() {
         let root = TempDir::new().unwrap();
-        std::fs::write(root.path().join("ok.txt"), b"hello").unwrap();
+        let root_path = dunce::canonicalize(root.path()).unwrap();
+        std::fs::write(root_path.join("ok.txt"), b"hello").unwrap();
+        assert!(read_project_attachment(&root_path, Path::new(".git/config"), 128).is_err());
         assert_eq!(
-            read_project_attachment(root.path(), Path::new("ok.txt"), 5).unwrap(),
+            read_project_attachment(&root_path, Path::new("ok.txt"), 5).unwrap(),
             b"hello"
         );
-        assert!(read_project_attachment(root.path(), Path::new("ok.txt"), 4).is_err());
-        assert!(read_project_attachment(root.path(), Path::new("../ok.txt"), 10).is_err());
-        assert!(read_project_attachment(root.path(), &root.path().join("ok.txt"), 10).is_err());
+        assert!(read_project_attachment(&root_path, Path::new("ok.txt"), 4).is_err());
+        assert!(read_project_attachment(&root_path, Path::new("../ok.txt"), 10).is_err());
+        assert!(read_project_attachment(&root_path, &root.path().join("ok.txt"), 10).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(root.path().join("ok.txt"), root.path().join("link"))
                 .unwrap();
-            assert!(read_project_attachment(root.path(), Path::new("link"), 10).is_err());
+            assert!(read_project_attachment(&root_path, Path::new("link"), 10).is_err());
         }
     }
 

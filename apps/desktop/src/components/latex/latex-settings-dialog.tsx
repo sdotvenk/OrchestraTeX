@@ -414,9 +414,9 @@ export function LaTeXSettingsDialog({
   const [isMacOS, setIsMacOS] = useState(false);
   const [texpressoStatus, setTexpressoStatus] = useState<TexpressoStatus | null>(null);
   useEffect(() => {
-    if (!open || !isMacOS) return;
-    let active = true;
     setTexpressoStatus(null);
+    if (!open || !isMacOS || !settings.experimentalTexpresso) return;
+    let active = true;
     void invoke<TexpressoStatus>("latex_detect_texpresso")
       .then((status) => {
         if (active) setTexpressoStatus(status);
@@ -428,7 +428,7 @@ export function LaTeXSettingsDialog({
     return () => {
       active = false;
     };
-  }, [open, isMacOS]);
+  }, [open, isMacOS, settings.experimentalTexpresso]);
   const canResetActiveTab = activeTab === "build" || activeTab === "editor";
 
   useEffect(() => {
@@ -1244,20 +1244,32 @@ export function LaTeXSettingsDialog({
                   <div>
                     <span className={ROW_LABEL}>Experimental: TeXpresso live preview</span>
                     <p className={ROW_HINT}>
-                      TeXpresso is a separate install and uses TeX Live.{" "}
+                      TeXpresso is a separate install and uses Tectonic.{" "}
                       {texpressoStatus
                         ? texpressoStatus.available
                           ? `Found${texpressoStatus.version ? ` · ${texpressoStatus.version}` : " · version unavailable"}`
                           : `Missing or incompatible${texpressoStatus.reason ? ` · ${texpressoStatus.reason}` : ""}`
-                        : "Checking…"}
+                        : settings.experimentalTexpresso
+                          ? "Checking…"
+                          : ""}
                     </p>
                   </div>
                   <Switch
                     aria-label="Experimental: TeXpresso live preview"
                     checked={settings.experimentalTexpresso}
-                    onCheckedChange={(experimentalTexpresso) =>
-                      onUpdateSettings({ experimentalTexpresso })
-                    }
+                    onCheckedChange={(enabled) => {
+                      void invoke<boolean>("latex_set_texpresso_opt_in", { enabled })
+                        .then((experimentalTexpresso) =>
+                          onUpdateSettings({ experimentalTexpresso }),
+                        )
+                        .catch((error: unknown) =>
+                          setTexpressoStatus({
+                            available: false,
+                            version: null,
+                            reason: String(error),
+                          }),
+                        );
+                    }}
                   />
                 </div>
               )}

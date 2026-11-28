@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { memoryEnabled, memoryPrompt, readMemory } from "@/lib/memory";
+import { memoryEnabled, memoryPrompt, readApprovedMemory } from "@/lib/memory";
 import type {
   AgentProviderId,
   AgentSettings,
@@ -421,7 +421,6 @@ export function useAgent({
     [],
   );
 
-  const freshThreads = useRef(new Set<string>());
   const createThread = useCallback(
     async (opts?: CreateThreadOptions): Promise<AgentThread | null> => {
       const targetProject = projectPathRef.current;
@@ -447,7 +446,6 @@ export function useAgent({
           mode: workspaceModeRef.current,
         }),
       );
-      freshThreads.current.add(thread.summary.id);
       setState((prev) => ({
         ...prev,
         activeThread: thread,
@@ -787,13 +785,11 @@ export function useAgent({
 
       let outgoing = finalText;
       let memoryWasTruncated = false;
-      if (
-        freshThreads.current.has(thread.summary.id) &&
-        thread.messages.length === 0 &&
-        memoryEnabled(targetProject)
-      ) {
+      let memoryNeedsReview = false;
+      if (thread.messages.length === 0 && memoryEnabled(targetProject)) {
         try {
-          const memory = await readMemory(targetProject);
+          const { memory, needsReview } = await readApprovedMemory(targetProject);
+          memoryNeedsReview = needsReview;
           if (memory !== null) {
             const result = memoryPrompt(finalText, memory, true, true);
             outgoing = result.text;
@@ -808,15 +804,16 @@ export function useAgent({
           return;
         }
       }
-      if (opts?.requireIdle && targetProject !== projectPathRef.current) {
+      if (targetProject !== projectPathRef.current) {
         throw new Error("The project changed before the message was sent");
       }
       await dispatchMessageToThread(thread.summary.id, outgoing, attachments, opts);
-      freshThreads.current.delete(thread.summary.id);
-      if (memoryWasTruncated)
+      if (memoryNeedsReview || memoryWasTruncated)
         setState((prev) => ({
           ...prev,
-          error: "Project memory was truncated to 8 KB for this thread.",
+          error: memoryNeedsReview
+            ? "Project memory was skipped. Review and accept the memory file in Project Memory."
+            : "Project memory was truncated to 8 KB for this thread.",
         }));
     },
     [

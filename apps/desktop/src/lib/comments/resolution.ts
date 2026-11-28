@@ -21,7 +21,7 @@ export function commentResolutionInstructions(): string {
     "Use the comment IDs below to report what you addressed.",
     "End your final reply with one plain-text line in this format:",
     `${RESULTS_PREFIX}[{"id":"COMMENT_ID","status":"resolved","note":"Short description of the change"}]`,
-    `Use only the listed IDs, with each ID appearing at most once. Use status "open" for anything you could not address and explain why. Notes must be plain text on one line, up to ${MAX_NOTE_LENGTH} characters. Omitted comments are resolved automatically when the turn succeeds. Leave .orchestratex/comments.json to the app.`,
+    `Use only the listed IDs, with each ID appearing at most once. Use status "open" for anything you could not address and explain why. Notes must be plain text on one line, up to ${MAX_NOTE_LENGTH} characters. Only a valid, explicit result can resolve a comment. Omitted comments stay open. Leave .orchestratex/comments.json to the app.`,
   ].join("\n");
 }
 
@@ -36,14 +36,13 @@ export function isCommentResultNote(value: unknown): value is string {
   );
 }
 
-/** An absent marker uses the completion default. A malformed marker leaves the batch open. */
+/** An absent or malformed marker leaves the batch open. */
 export function parseCommentResults(
   finalText: string,
   ids: ReadonlySet<string>,
 ): Map<string, CommentResult> | null {
   const text = finalText.trimEnd();
   const markers = text.split(/\r?\n/).filter((line) => line.startsWith(RESULTS_PREFIX.trimEnd()));
-  if (markers.length === 0) return new Map();
   const line = markers[0];
   if (
     markers.length !== 1 ||
@@ -101,7 +100,7 @@ export function applyCommentTurnCompletion(
   return comments.map((comment) => {
     if (!matches(comment)) return comment;
     const result = results?.get(comment.id);
-    const status = results ? (result?.status ?? "resolved") : "open";
+    const status = result?.status ?? "open";
     return {
       ...comment,
       status,

@@ -3,6 +3,7 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tauri::{AppHandle, Manager};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,11 +37,7 @@ async fn probe(path: &Path, arg: &str, env_path: &str) -> Result<Vec<u8>, String
     Ok(result.stdout)
 }
 
-async fn candidate(configured_path: Option<String>, env_path: &str) -> Option<PathBuf> {
-    if let Some(path) = configured_path.filter(|p| !p.trim().is_empty()) {
-        let path = PathBuf::from(path);
-        return (path.is_absolute() && super::is_executable(&path).await).then_some(path);
-    }
+async fn candidate(env_path: &str) -> Option<PathBuf> {
     for directory in std::env::split_paths(env_path).filter(|p| p.is_absolute()) {
         let path = directory.join("texpresso");
         if super::is_executable(&path).await {
@@ -51,7 +48,7 @@ async fn candidate(configured_path: Option<String>, env_path: &str) -> Option<Pa
 }
 
 #[tauri::command]
-pub async fn latex_detect_texpresso(configured_path: Option<String>) -> TexpressoStatus {
+pub async fn latex_detect_texpresso(app: AppHandle) -> TexpressoStatus {
     let mut status = TexpressoStatus {
         available: false,
         path: None,
@@ -65,10 +62,12 @@ pub async fn latex_detect_texpresso(configured_path: Option<String>) -> Texpress
         return status;
     }
     let env_path = super::build_tex_env_path();
-    let Some(path) = candidate(configured_path, &env_path).await else {
-        status.reason =
-            Some("No executable TeXpresso found at the configured path or on PATH".into());
-        return status;
+    let path = match approved_executable(&app).await {
+        Ok(path) => path,
+        Err(error) => {
+            status.reason = Some(error);
+            return status;
+        }
     };
     status.path = Some(path.to_string_lossy().into_owned());
     let capabilities = match probe(&path, "-capabilities", &env_path).await {
@@ -120,8 +119,139 @@ impl Supervisor {
     pub async fn shutdown(&self) {}
 }
 
+static OPT_IN_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn opt_in_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?
+        .join("texpresso-opt-in.json"))
+}
+
+fn workspace_contains(app: &AppHandle, path: &Path) -> bool {
+    let state = app.state::<std::sync::Mutex<super::super::fs::ProjectState>>();
+    super::super::fs::open_project_path(&state).is_ok_and(|root| path.starts_with(root))
+}
+
+async fn read_approved_executable(settings: &Path) -> Result<PathBuf, String> {
+    let bytes = tokio::fs::read(settings).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            "Enable TeXpresso in OrchestraTeX settings and approve the native prompt".to_string()
+        } else {
+            error.to_string()
+        }
+    })?;
+    let path: PathBuf = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if !path.is_absolute()
+        || dunce::canonicalize(&path).ok().as_deref() != Some(&path)
+        || !super::is_executable(&path).await
+    {
+        return Err(
+            "The approved TeXpresso executable changed. Enable it again in settings.".into(),
+        );
+    }
+    Ok(path)
+}
+
+async fn approved_executable(app: &AppHandle) -> Result<PathBuf, String> {
+    let settings = opt_in_path(app)?;
+    if workspace_contains(app, &settings) {
+        return Err("TeXpresso settings must be outside the open project".into());
+    }
+    let path = read_approved_executable(&settings).await?;
+    if workspace_contains(app, &path) {
+        return Err("Install TeXpresso outside the open project before enabling it".into());
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+pub async fn latex_set_texpresso_opt_in(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("TeXpresso preview is supported only on macOS".into());
+    }
+    let _guard = OPT_IN_WRITES.lock().await;
+    let settings = opt_in_path(&app)?;
+    if workspace_contains(&app, &settings) {
+        return Err("TeXpresso settings must be outside the open project".into());
+    }
+    if !enabled {
+        match tokio::fs::remove_file(settings).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        app.state::<Supervisor>().shutdown().await;
+        return Ok(false);
+    }
+    let path = candidate(&super::build_tex_env_path())
+        .await
+        .ok_or("No executable TeXpresso found on PATH")?;
+    let path = dunce::canonicalize(path).map_err(|e| e.to_string())?;
+    if workspace_contains(&app, &path) {
+        return Err("Install TeXpresso outside the open project before enabling it".into());
+    }
+    if read_approved_executable(&settings).await.as_ref().ok() == Some(&path) {
+        return Ok(true);
+    }
+    let dialog = super::super::util::approval_dialog(
+        &app,
+        "Allow OrchestraTeX to run this TeXpresso preview helper?",
+        &[&format!("{path:?}")],
+    )?
+    .title("Enable TeXpresso preview")
+    .buttons(tauri_plugin_dialog::MessageDialogButtons::YesNo);
+    if !tokio::task::spawn_blocking(move || dialog.blocking_show())
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(false);
+    }
+    let parent = settings
+        .parent()
+        .ok_or("Missing TeXpresso settings directory")?;
+    tokio::fs::create_dir_all(parent)
+        .await
+        .map_err(|e| e.to_string())?;
+    let pending = parent.join(format!("texpresso-approval-{}.tmp", uuid::Uuid::new_v4()));
+    let bytes = serde_json::to_vec(&path).map_err(|e| e.to_string())?;
+    let saved = async {
+        tokio::fs::write(&pending, bytes).await?;
+        tokio::fs::rename(&pending, settings).await
+    }
+    .await;
+    if let Err(error) = saved {
+        let _ = tokio::fs::remove_file(pending).await;
+        return Err(error.to_string());
+    }
+    Ok(true)
+}
+
 #[cfg(not(target_os = "macos"))]
 #[tauri::command]
 pub fn latex_texpresso_update() -> Result<(), String> {
     Err("TeXpresso preview is supported only on macOS".into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::read_approved_executable;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[tokio::test]
+    async fn texpresso_requires_a_persisted_canonical_executable() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temporary.path()).unwrap();
+        let settings = root.join("texpresso-opt-in.json");
+        let binary = root.join("texpresso");
+        fs::write(&binary, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(read_approved_executable(&settings).await.is_err());
+        fs::write(&settings, serde_json::to_vec(&binary).unwrap()).unwrap();
+        assert_eq!(read_approved_executable(&settings).await.unwrap(), binary);
+        fs::remove_file(&binary).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", &binary).unwrap();
+        assert!(read_approved_executable(&settings).await.is_err());
+    }
 }

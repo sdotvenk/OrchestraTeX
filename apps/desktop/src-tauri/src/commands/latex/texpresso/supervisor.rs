@@ -140,6 +140,10 @@ pub async fn latex_texpresso_update(
     enabled: bool,
     request: Option<RenderRequest>,
 ) -> Result<(), String> {
+    let _approval = super::OPT_IN_WRITES.lock().await;
+    if enabled {
+        super::approved_executable(&app).await?;
+    }
     let mut control = supervisor.0.lock().map_err(|e| e.to_string())?;
     if generation <= control.generation {
         return Ok(());
@@ -292,8 +296,8 @@ impl Session {
         })
     }
 
-    async fn start(document: &Document) -> Result<Self, String> {
-        let status = super::latex_detect_texpresso(None).await;
+    async fn start(app: &AppHandle, document: &Document) -> Result<Self, String> {
+        let status = super::latex_detect_texpresso(app.clone()).await;
         if !status.available {
             return Err(status
                 .reason
@@ -661,7 +665,7 @@ impl PreviewWorker {
             self.stop_session().await;
         }
         if self.session.is_none() {
-            self.session = Some(Session::start(&document).await?);
+            self.session = Some(Session::start(app, &document).await?);
         }
         let session = self.session.as_mut().ok_or("Missing TeXpresso session")?;
         session.sequence += 1;

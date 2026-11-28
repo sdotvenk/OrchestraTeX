@@ -34,7 +34,7 @@ pub struct AgentManagerState {
     worktree_locks: worktree::WorktreeLockMap,
     review_turns: Mutex<HashMap<String, ReviewTurn>>,
     provider_probe: Mutex<Option<(String, oneshot::Sender<()>)>>,
-    approved_probe_commands: Mutex<HashSet<(String, Vec<String>)>>,
+    custom_command_approval: Mutex<()>,
 }
 
 /// The local user message identifies a review turn across provider protocols.
@@ -107,7 +107,7 @@ impl Default for AgentManagerState {
             worktree_locks: Arc::new(Mutex::new(HashMap::new())),
             review_turns: Mutex::new(HashMap::new()),
             provider_probe: Mutex::new(None),
-            approved_probe_commands: Mutex::new(HashSet::new()),
+            custom_command_approval: Mutex::new(()),
         }
     }
 }
@@ -226,55 +226,104 @@ pub async fn agent_list_providers(
     result
 }
 
+type ApprovedCommands = HashSet<(String, Vec<String>)>;
+
+fn has_command_approval(
+    approved: &ApprovedCommands,
+    identity: &(String, Vec<String>),
+    in_project: bool,
+) -> bool {
+    !in_project && approved.contains(identity)
+}
+
 async fn approve_probe_command(
     app: &AppHandle,
     state: &AgentManagerState,
     program: &str,
     args: &[String],
-) -> Result<Option<String>, String> {
-    let Some(binary) = find_cli_binary(&[], Some(program)).await else {
-        return Ok(None);
-    };
+) -> Result<String, String> {
+    let binary = find_cli_binary(&[], Some(program))
+        .await
+        .ok_or("Custom agent executable not found")?;
     let binary = dunce::canonicalize(binary).map_err(|e| e.to_string())?;
     let program = binary
         .to_str()
         .ok_or("The agent executable path must be valid Unicode")?;
     let identity = (program.to_owned(), args.to_vec());
     let project = app.state::<std::sync::Mutex<super::fs::ProjectState>>();
-    let in_project =
-        super::fs::open_project_path(&project).is_ok_and(|root| binary.starts_with(root));
-    if !in_project
-        && state
-            .approved_probe_commands
-            .lock()
-            .await
-            .contains(&identity)
-    {
-        return Ok(Some(identity.0));
+    let project = super::fs::open_project_path(&project).ok();
+    let config_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let worktree_storage = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("agent_threads");
+    let in_project = project
+        .as_ref()
+        .is_some_and(|root| binary.starts_with(root))
+        || binary.starts_with(worktree_storage);
+    let persist_approval = !in_project
+        && !project
+            .as_ref()
+            .is_some_and(|root| config_dir.starts_with(root));
+    let _guard = state.custom_command_approval.lock().await;
+    let path = config_dir.join("approved-agent-commands.json");
+    let mut approved_commands: ApprovedCommands = if persist_approval {
+        match tokio::fs::read(&path).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
+            Err(error) => return Err(error.to_string()),
+        }
+    } else {
+        HashSet::new()
+    };
+    if has_command_approval(&approved_commands, &identity, !persist_approval) {
+        return Ok(identity.0);
     }
 
     let args = serde_json::to_string(args).map_err(|e| e.to_string())?;
     let dialog = super::util::approval_dialog(
         app,
-        "Allow OrchestraTeX to run this custom agent during detection?",
+        "Allow OrchestraTeX to run this custom agent?",
         &[&format!("{program:?}"), &format!("Arguments: {args}")],
     )?
-    .title("Detect custom agent")
+    .title("Run custom agent")
     .buttons(MessageDialogButtons::YesNo);
     let approved = tokio::task::spawn_blocking(move || dialog.blocking_show())
         .await
         .map_err(|e| e.to_string())?;
     if !approved {
-        return Err("Custom agent detection was declined".into());
+        return Err("Custom agent execution was declined".into());
     }
-    if !in_project {
-        state
-            .approved_probe_commands
-            .lock()
+    if persist_approval {
+        approved_commands.insert(identity.clone());
+        let bytes = serde_json::to_vec(&approved_commands).map_err(|e| e.to_string())?;
+        tokio::fs::create_dir_all(&config_dir)
             .await
-            .insert(identity.clone());
+            .map_err(|e| e.to_string())?;
+        let pending = config_dir.join(format!("agent-approval-{}.tmp", uuid::Uuid::new_v4()));
+        let saved = async {
+            tokio::fs::write(&pending, bytes).await?;
+            tokio::fs::rename(&pending, path).await
+        }
+        .await;
+        if let Err(error) = saved {
+            let _ = tokio::fs::remove_file(pending).await;
+            return Err(error.to_string());
+        }
     }
-    Ok(Some(identity.0))
+    Ok(identity.0)
+}
+
+async fn approved_custom_binary(
+    app: &AppHandle,
+    state: &AgentManagerState,
+    path: Option<&str>,
+) -> Result<Option<String>, String> {
+    match path.filter(|path| !path.trim().is_empty()) {
+        Some(path) => approve_probe_command(app, state, path, &[]).await.map(Some),
+        None => Ok(None),
+    }
 }
 
 async fn list_providers(
@@ -307,7 +356,11 @@ async fn list_providers(
         };
         if let Some(path) = program.as_deref().filter(|path| !path.trim().is_empty()) {
             custom_acp_configured |= provider == AgentProviderId::CustomAcp;
-            *program = approve_probe_command(app, state, path, args).await?;
+            match approve_probe_command(app, state, path, args).await {
+                Ok(approved) => *program = Some(approved),
+                Err(error) if error == "Custom agent executable not found" => *program = None,
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -355,6 +408,8 @@ pub async fn agent_refresh_rate_limits(
     match provider_id {
         AgentProviderId::Codex => {
             let store = state.get_store(&app).await?;
+            let custom_binary_path =
+                approved_custom_binary(&app, &state, custom_binary_path.as_deref()).await?;
             let bin = find_cli_binary(&["codex"], custom_binary_path.as_deref())
                 .await
                 .ok_or_else(|| "Codex CLI not found.".to_string())?;
@@ -713,6 +768,16 @@ pub async fn agent_fork_thread(
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
 
+    let custom_binary_path = if source.summary.provider_session_id.is_some()
+        && matches!(
+            source.summary.provider_id,
+            AgentProviderId::Claude | AgentProviderId::Codex
+        ) {
+        approved_custom_binary(&app, &state, custom_binary_path.as_deref()).await?
+    } else {
+        None
+    };
+
     let now = now_millis();
     let new_id = uuid::Uuid::new_v4().to_string();
     let mut forked_provider_sid = None;
@@ -848,13 +913,21 @@ pub(crate) async fn capture_turn_checkpoint(
 const MAX_ATTACHMENT_SIZE: usize = 20 * 1024 * 1024;
 
 async fn resolve_attachments(
+    project: &std::sync::Mutex<super::fs::ProjectState>,
     project_path: &str,
     attachments: Vec<AttachmentInput>,
 ) -> Result<Vec<AttachmentInput>, String> {
     if attachments.len() > 10 {
         return Err("At most 10 attachments are allowed".into());
     }
-    let project = std::path::PathBuf::from(project_path);
+    let project = if attachments
+        .iter()
+        .any(|attachment| attachment.file_path.is_some())
+    {
+        std::path::PathBuf::from(super::fs::require_open_project(project, project_path)?)
+    } else {
+        std::path::PathBuf::new()
+    };
     tokio::task::spawn_blocking(move || {
         attachments
             .into_iter()
@@ -913,7 +986,8 @@ pub async fn agent_send_message(
     display_label: Option<String>,
 ) -> Result<(), String> {
     let store = state.get_store(&app).await?;
-    let atts = resolve_attachments(&project_path, attachments.unwrap_or_default()).await?;
+    let atts =
+        resolve_attachments(&app.state(), &project_path, attachments.unwrap_or_default()).await?;
     let configs = custom_configs.unwrap_or_default();
     let display_text = normalize_optional_text(display_text);
     let display_label = normalize_optional_text(display_label);
@@ -1040,13 +1114,14 @@ pub async fn agent_send_message(
                 let handle = if let Some(h) = compatible_existing {
                     h
                 } else {
+                    let custom_bin = approved_custom_binary(&app, &state, custom_bin).await?;
                     let spawned = spawn_claude_session(
                         app.clone(),
                         store.clone(),
                         state.rate_limit_cache.clone(),
                         state.claude_sessions.clone(),
                         &thread,
-                        custom_bin,
+                        custom_bin.as_deref(),
                         None,
                     )
                     .await?;
@@ -1062,7 +1137,8 @@ pub async fn agent_send_message(
             AgentProviderId::Codex => {
                 let custom_bin = find_custom_config(&configs, AgentProviderId::Codex)
                     .and_then(|c| c.binary_path.as_deref());
-                let bin = find_cli_binary(&["codex"], custom_bin)
+                let custom_bin = approved_custom_binary(&app, &state, custom_bin).await?;
+                let bin = find_cli_binary(&["codex"], custom_bin.as_deref())
                     .await
                     .ok_or_else(|| "Codex CLI ('codex') not found.".to_string())?;
                 let client = ensure_codex_client(
@@ -1134,7 +1210,8 @@ async fn ensure_acp_client_for_thread(
     let (bin_path, args) = match thread.summary.provider_id {
         AgentProviderId::Antigravity => {
             let custom_bin = cfg.and_then(|c| c.binary_path.as_deref());
-            let bin = find_cli_binary(&["agy"], custom_bin)
+            let custom_bin = approved_custom_binary(app, state, custom_bin).await?;
+            let bin = find_cli_binary(&["agy"], custom_bin.as_deref())
                 .await
                 .ok_or_else(|| "Antigravity CLI ('agy') not found.".to_string())?;
             let mut args = vec!["acp".to_string(), "--stdio".to_string()];
@@ -1147,10 +1224,8 @@ async fn ensure_acp_client_for_thread(
             let cmd = cfg
                 .and_then(|c| c.custom_command.as_deref())
                 .ok_or_else(|| "Custom ACP command is not configured.".to_string())?;
-            let bin = find_cli_binary(&[], Some(cmd))
-                .await
-                .ok_or_else(|| format!("Custom ACP binary '{}' not found.", cmd))?;
             let args = cfg.and_then(|c| c.custom_args.clone()).unwrap_or_default();
+            let bin = approve_probe_command(app, state, cmd, &args).await?;
             (bin, args)
         }
         _ => return Err("Unsupported ACP provider".to_string()),
@@ -1186,7 +1261,8 @@ pub async fn agent_steer_turn(
         .get_thread(&project_path, &thread_id)
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
-    let atts = resolve_attachments(&project_path, attachments.unwrap_or_default()).await?;
+    let atts =
+        resolve_attachments(&app.state(), &project_path, attachments.unwrap_or_default()).await?;
     let configs = custom_configs.unwrap_or_default();
     let display_text = normalize_optional_text(display_text);
     let display_label = normalize_optional_text(display_label);
@@ -1194,7 +1270,8 @@ pub async fn agent_steer_turn(
     if thread.summary.provider_id == AgentProviderId::Codex {
         let custom_bin = find_custom_config(&configs, AgentProviderId::Codex)
             .and_then(|c| c.binary_path.as_deref());
-        let bin = find_cli_binary(&["codex"], custom_bin)
+        let custom_bin = approved_custom_binary(&app, &state, custom_bin).await?;
+        let bin = find_cli_binary(&["codex"], custom_bin.as_deref())
             .await
             .ok_or_else(|| "Codex CLI not found".to_string())?;
         let client = ensure_codex_client(
@@ -1366,7 +1443,8 @@ pub async fn agent_compact_thread(
             };
             let custom_bin = find_custom_config(&configs, AgentProviderId::Codex)
                 .and_then(|c| c.binary_path.as_deref());
-            let bin = find_cli_binary(&["codex"], custom_bin)
+            let custom_bin = approved_custom_binary(&app, &state, custom_bin).await?;
+            let bin = find_cli_binary(&["codex"], custom_bin.as_deref())
                 .await
                 .ok_or_else(|| "Codex CLI not found".to_string())?;
             let client = ensure_codex_client(
@@ -1466,12 +1544,18 @@ pub async fn agent_respond_interaction(
 
 #[tauri::command]
 pub async fn agent_one_shot_prompt(
+    app: AppHandle,
+    state: State<'_, AgentManagerState>,
     project_path: String,
     provider_id: AgentProviderId,
     model: Option<String>,
     prompt: String,
     custom_binary_path: Option<String>,
 ) -> Result<String, String> {
+    let project = app.state::<std::sync::Mutex<super::fs::ProjectState>>();
+    let project_path = super::fs::require_open_project(&project, &project_path)?;
+    let custom_binary_path =
+        approved_custom_binary(&app, &state, custom_binary_path.as_deref()).await?;
     match provider_id {
         AgentProviderId::Claude => {
             run_claude_one_shot(
@@ -1754,6 +1838,26 @@ pub async fn agent_query_usage_log(
 mod attachment_limit_tests {
     use super::*;
 
+    #[test]
+    fn custom_command_approval_requires_the_exact_arguments_and_an_external_binary() {
+        let identity = ("/tools/agent".into(), vec!["--stdio".into()]);
+        let saved = ApprovedCommands::from([identity.clone()]);
+        let serialized = serde_json::to_vec(&saved).unwrap();
+        let restored = serde_json::from_slice(&serialized).unwrap();
+        assert!(has_command_approval(&restored, &identity, false));
+        assert!(!has_command_approval(&restored, &identity, true));
+        assert!(!has_command_approval(
+            &restored,
+            &(identity.0, vec![]),
+            false
+        ));
+        assert!(!has_command_approval(
+            &restored,
+            &("/other/agent".into(), identity.1),
+            false
+        ));
+    }
+
     #[tokio::test]
     async fn rejects_too_many_attachments() {
         let attachment = AttachmentInput {
@@ -1762,8 +1866,10 @@ mod attachment_limit_tests {
             mime: "text/plain".into(),
             filename: "a.txt".into(),
         };
-        assert!(resolve_attachments(".", vec![attachment; 11])
-            .await
-            .is_err());
+        assert!(
+            resolve_attachments(&Default::default(), ".", vec![attachment; 11])
+                .await
+                .is_err()
+        );
     }
 }

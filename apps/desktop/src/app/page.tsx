@@ -75,6 +75,7 @@ import {
   type CommentRange,
   CommentRegistry,
   createAnchor,
+  isCommentSource,
   loadCommentSources,
   type ReviewComment,
   reanchor,
@@ -106,6 +107,7 @@ import { documentStart, filterFigureFiles } from "@/lib/latex/quick-insert";
 import { planRenameReferences } from "@/lib/latex/rename-references";
 import type { LatexDiagnostic, MainFileDetectionResult, SynctexResult } from "@/lib/latex/types";
 import { pathSync, pathsEqual } from "@/lib/path";
+import { projectDataTrust, readReviewFile, writeReviewFile } from "@/lib/project-data/trust";
 import { useRecentProjects } from "@/lib/recent-projects";
 import { useTauriDaemon } from "@/lib/tauri";
 import type { RenameReferenceUpdate } from "@/lib/tauri/use-tauri-daemon";
@@ -376,26 +378,19 @@ export default function EditorPage() {
     range: CommentRange;
   } | null>(null);
   const [commentBody, setCommentBody] = useState("");
-  const commentRegistry = useMemo(
-    () =>
-      daemon.projectPath
-        ? new CommentRegistry({
-            read: daemon.readFile,
-            write: daemon.writeFile,
-            writeIfUnchanged: daemon.writeFileIfUnchanged,
-            createDirectory: async () => {
-              try {
-                await invoke("create_directory", {
-                  path: pathSync.join(daemon.projectPath ?? "", ".orchestratex"),
-                });
-              } catch (error) {
-                if (!String(error).includes("Directory already exists:")) throw error;
-              }
-            },
-          })
-        : null,
-    [daemon.projectPath, daemon.readFile, daemon.writeFile, daemon.writeFileIfUnchanged],
-  );
+  const [commentReview, setCommentReview] = useState<{
+    registry: CommentRegistry;
+    raw: string | null;
+  } | null>(null);
+  const commentRegistry = useMemo(() => {
+    const project = daemon.projectPath;
+    if (!project) return null;
+    return new CommentRegistry({
+      read: (path) => readReviewFile(project, path),
+      save: (expected, value) => writeReviewFile(project, COMMENTS_FILE_PATH, expected, value),
+      trust: projectDataTrust(project, COMMENTS_FILE_PATH),
+    });
+  }, [daemon.projectPath]);
   const commentRegistryRef = useRef<CommentRegistry | null>(null);
   commentRegistryRef.current = commentRegistry;
   const commentReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1788,7 +1783,8 @@ export default function EditorPage() {
 
         if (addComment && commentRegistry) {
           const relative = projectRelativePath(daemon.projectPath, resolvedFile);
-          if (!relative) throw new Error("SyncTeX source is outside the project");
+          if (!relative || !isCommentSource(relative))
+            throw new Error("SyncTeX source is not a supported project source file");
           const text = result.source_text;
           if (
             !artifact ||
@@ -4182,7 +4178,7 @@ export default function EditorPage() {
     .filter((comment) => comment.file === currentCommentFile)
     .map((comment) => ({ comment, range: reanchor(comment, fileContent) }));
   const addEditorComment = (range: CommentRange) => {
-    if (!commentRegistry || !currentCommentFile) return;
+    if (!commentRegistry || !currentCommentFile || !isCommentSource(currentCommentFile)) return;
     setCommentBody("");
     setCommentDraft({ file: currentCommentFile, text: fileContent, range });
   };
@@ -4211,10 +4207,13 @@ export default function EditorPage() {
         if (items.length) toast("Selected comments are no longer available.", "info");
         return;
       }
-      const { sources, missing } = await loadCommentSources(activeItems, daemon.readFile);
+      const { sources, missing } = await loadCommentSources(activeItems, (file) =>
+        readReviewFile(projectPath, file),
+      );
       if (missing.length)
         toast(`Warning: skipped comments for missing files: ${missing.join(", ")}`, "info");
       if (!sources.length) return;
+      const prompt = buildCommentPrompt(sources);
       const messageId = crypto.randomUUID();
       const threadId = thread.summary.id;
       await commentTurns.begin(
@@ -4223,7 +4222,7 @@ export default function EditorPage() {
         sources.map(({ comment }) => comment.id),
       );
       try {
-        await agent.sendMessage(buildCommentPrompt(sources), [], {
+        await agent.sendMessage(prompt, [], {
           targetThreadId: threadId,
           requireIdle: true,
           reviewMessageId: messageId,
@@ -4249,6 +4248,52 @@ export default function EditorPage() {
             onClick={() => setShowComments(!showComments)}
           >
             Comments ({comments.filter((c) => c.status === "open").length})
+          </button>
+        </div>
+      )}
+      {showComments && commentRegistry && (
+        <button
+          type="button"
+          className="btn-ghost px-2 py-1 text-xs"
+          onClick={() => {
+            void commentRegistry
+              .reviewDisk()
+              .then((raw) => {
+                if (commentRegistryRef.current === commentRegistry)
+                  setCommentReview({ registry: commentRegistry, raw });
+              })
+              .catch(reportCommentError);
+          }}
+        >
+          Review comments file
+        </button>
+      )}
+      {commentReview && commentReview.registry === commentRegistry && (
+        <div className="space-y-2 bg-panel p-2 text-xs">
+          <textarea
+            aria-label="Comments file contents"
+            className="w-full h-40 bg-subtle font-mono"
+            readOnly
+            value={commentReview.raw ?? "The comments file was removed."}
+          />
+          <button
+            type="button"
+            className="btn-secondary px-2 py-1"
+            onClick={() => {
+              void commentReview.registry
+                .acceptReviewed(commentReview.raw)
+                .then(() => setCommentReview(null))
+                .catch(reportCommentError);
+            }}
+          >
+            Accept comments file
+          </button>
+          <button
+            type="button"
+            className="btn-ghost px-2 py-1"
+            onClick={() => setCommentReview(null)}
+          >
+            Cancel
           </button>
         </div>
       )}

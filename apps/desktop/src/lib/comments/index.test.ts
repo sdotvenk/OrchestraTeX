@@ -76,7 +76,6 @@ it("re-reads disk for each queued mutation and refuses corrupt data", async () =
       if (path.endsWith("comments.json")) disk = value;
       return true;
     },
-    createDirectory: async () => {},
   });
   await registry.load();
   disk = serializeComments([
@@ -107,7 +106,6 @@ it("completes a mutation queued immediately before a reload", async () => {
       if (path.endsWith("comments.json")) disk = value;
       return true;
     },
-    createDirectory: async () => {},
   });
   await registry.load();
   disk = serializeComments([{ ...comment, body: "external edit" }]);
@@ -131,7 +129,6 @@ it("reloads external edits, skips own writes, handles deletion, and fails closed
       if (path.endsWith("comments.json")) disk = value;
       return true;
     },
-    createDirectory: async () => {},
   });
   let notifications = 0;
   registry.subscribe(() => {
@@ -169,4 +166,49 @@ it("reloads external edits, skips own writes, handles deletion, and fails closed
   disk = null;
   await registry.reload();
   expect(registry.list()).toEqual([]);
+});
+
+it("rejects duplicate identifiers, unapproved paths, and oversized registries", () => {
+  for (const file of [".env", ".git/config.tex", "../outside.tex", "C:/file.tex", "notes.md"]) {
+    expect(() => parseComments(serializeComments([{ ...comment, file }]))).toThrow();
+  }
+  expect(() => parseComments(serializeComments([comment, comment]))).toThrow();
+  expect(() =>
+    parseComments(serializeComments([{ ...comment, body: "x".repeat(8193) }])),
+  ).toThrow();
+  expect(() => parseComments(" ".repeat(1024 * 1024 + 1))).toThrow();
+});
+
+it("rejects external changes on reload and mutation until the reviewed snapshot is accepted", async () => {
+  const { CommentRegistry } = await import("./index");
+  let disk = serializeComments([comment]);
+  let trusted = disk;
+  const storage = {
+    read: async () => disk,
+    save: async (expected: string | null, value: string) => {
+      expect(expected).toBe(disk);
+      disk = value;
+    },
+    trust: {
+      matches: async (raw: string | null) => raw === trusted,
+      accept: async (raw: string | null) => {
+        trusted = raw ?? "";
+      },
+    },
+  };
+  const registry = new CommentRegistry(storage);
+  await registry.load();
+  disk = serializeComments([{ ...comment, body: "externally edited", status: "resolved" }]);
+  const reopened = new CommentRegistry(storage);
+  await expect(reopened.load()).rejects.toThrow("changed outside OrchestraTeX");
+  await expect(registry.resolve(comment.id)).rejects.toThrow("changed outside OrchestraTeX");
+  await expect(registry.reload()).rejects.toThrow("changed outside OrchestraTeX");
+  expect(registry.list()[0]).toMatchObject({ body: comment.body, status: "open" });
+  const displayed = await registry.reviewDisk();
+  disk = serializeComments([{ ...comment, body: "changed again" }]);
+  await expect(registry.acceptReviewed(displayed)).rejects.toThrow("changed during review");
+  await registry.acceptReviewed(await registry.reviewDisk());
+  await registry.resolve(comment.id);
+  await reopened.reload();
+  expect(reopened.list()[0]).toMatchObject({ body: "changed again", status: "resolved" });
 });

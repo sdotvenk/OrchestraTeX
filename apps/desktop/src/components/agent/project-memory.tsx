@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from "react";
 import {
+  acceptReviewedMemory,
   ensureMemory,
   MEMORY_PATH,
   memoryEnabled,
+  readMemory,
   saveMemoryProposal,
   setMemoryEnabled,
 } from "@/lib/memory";
@@ -16,6 +18,7 @@ export function ProjectMemory({
   projectPath: string | null;
   onOpen?: (path: string) => void;
 }) {
+  const [review, setReview] = useState<{ project: string; memory: string | null } | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -62,6 +65,45 @@ export function ProjectMemory({
           Project memory
         </button>
       </div>
+      <button
+        type="button"
+        className="btn btn-secondary btn-sm"
+        disabled={!projectPath}
+        onClick={() => {
+          if (!projectPath) return;
+          setError("");
+          void readMemory(projectPath)
+            .then((memory) => setReview({ project: projectPath, memory }))
+            .catch((err: unknown) => setError(String(err)));
+        }}
+      >
+        Review memory for inclusion
+      </button>
+      {review && review.project === projectPath && (
+        <div className="space-y-2">
+          <textarea
+            aria-label="Project memory contents"
+            className="w-full h-40 bg-subtle"
+            readOnly
+            value={review.memory ?? "The memory file was removed."}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setError("");
+              void acceptReviewedMemory(review.project, review.memory)
+                .then(() => setReview(null))
+                .catch((err: unknown) => setError(String(err)));
+            }}
+          >
+            Accept project memory
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setReview(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
       {error && (
         <p role="alert" className="text-error">
           {error}
