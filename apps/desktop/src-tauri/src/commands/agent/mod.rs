@@ -443,13 +443,10 @@ pub async fn agent_update_thread(
         .map(|p| p != existing.summary.provider_id)
         .unwrap_or(false);
 
-    let next_effort = reasoning_effort.as_ref().map(|e| {
-        if e.is_empty() {
-            None
-        } else {
-            Some(e.clone())
-        }
-    });
+    let next_effort =
+        reasoning_effort
+            .as_ref()
+            .map(|e| if e.is_empty() { None } else { Some(e.clone()) });
     let effort_changed = next_effort
         .as_ref()
         .map(|e| *e != existing.summary.reasoning_effort)
@@ -460,7 +457,10 @@ pub async fn agent_update_thread(
                 != (existing.summary.runtime_mode == RuntimeMode::FullAccess)
         })
         .unwrap_or(false);
-    let is_turn_active = matches!(existing.summary.status.as_str(), "running" | "waiting_input");
+    let is_turn_active = matches!(
+        existing.summary.status.as_str(),
+        "running" | "waiting_input"
+    );
     let claude_startup_change = !provider_changed
         && existing.summary.provider_id == AgentProviderId::Claude
         && (effort_changed || full_access_changed);
@@ -480,14 +480,13 @@ pub async fn agent_update_thread(
         );
     }
 
-    let existing_claude_handle = if !provider_changed
-        && existing.summary.provider_id == AgentProviderId::Claude
-    {
-        let guard = state.claude_sessions.lock().await;
-        guard.get(&thread_id).cloned()
-    } else {
-        None
-    };
+    let existing_claude_handle =
+        if !provider_changed && existing.summary.provider_id == AgentProviderId::Claude {
+            let guard = state.claude_sessions.lock().await;
+            guard.get(&thread_id).cloned()
+        } else {
+            None
+        };
 
     if let Some(handle) = existing_claude_handle {
         if claude_startup_change {
@@ -786,6 +785,53 @@ pub(crate) async fn capture_turn_checkpoint(
     }
 }
 
+const MAX_ATTACHMENT_SIZE: usize = 20 * 1024 * 1024;
+
+async fn resolve_attachments(
+    project_path: &str,
+    attachments: Vec<AttachmentInput>,
+) -> Result<Vec<AttachmentInput>, String> {
+    if attachments.len() > 10 {
+        return Err("At most 10 attachments are allowed".into());
+    }
+    let project = std::path::PathBuf::from(project_path);
+    tokio::task::spawn_blocking(move || {
+        attachments
+            .into_iter()
+            .map(|mut attachment| {
+                if let Some(path) = attachment.file_path.take() {
+                    let bytes = super::fs::read_project_attachment(
+                        &project,
+                        std::path::Path::new(&path),
+                        MAX_ATTACHMENT_SIZE as u64,
+                    )?;
+                    attachment.data_url = Some(format!(
+                        "data:{};base64,{}",
+                        attachment.mime,
+                        binary::encode_base64(&bytes)
+                    ));
+                } else {
+                    let data = attachment
+                        .data_url
+                        .as_deref()
+                        .ok_or("Attachment missing data")?;
+                    // Bound the encoded input before allocating the decoded payload.
+                    if data.len() > ((MAX_ATTACHMENT_SIZE + 2) / 3) * 4 + 1024 {
+                        return Err("Attachment exceeds 20 MB".into());
+                    }
+                    let (_, bytes) = binary::decode_data_url(data)?;
+                    if bytes.len() > MAX_ATTACHMENT_SIZE {
+                        return Err("Attachment exceeds 20 MB".into());
+                    }
+                }
+                Ok(attachment)
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_send_message(
@@ -798,7 +844,7 @@ pub async fn agent_send_message(
     custom_configs: Option<Vec<ProviderCustomConfig>>,
 ) -> Result<(), String> {
     let store = state.get_store(&app).await?;
-    let atts = attachments.unwrap_or_default();
+    let atts = resolve_attachments(&project_path, attachments.unwrap_or_default()).await?;
     let configs = custom_configs.unwrap_or_default();
 
     let mut user_parts: Vec<AgentPart> = Vec::new();
@@ -1027,7 +1073,7 @@ pub async fn agent_steer_turn(
         .get_thread(&project_path, &thread_id)
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
-    let atts = attachments.unwrap_or_default();
+    let atts = resolve_attachments(&project_path, attachments.unwrap_or_default()).await?;
     let configs = custom_configs.unwrap_or_default();
 
     if thread.summary.provider_id == AgentProviderId::Codex {
@@ -1561,4 +1607,15 @@ pub async fn agent_query_usage_log(
 ) -> Result<usage_log::UsageLogQueryResult, String> {
     let log = state.get_usage_log(&app).await?;
     log.query(start_ms, end_ms, project_path.as_deref()).await
+}
+
+#[cfg(test)]
+mod attachment_limit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_too_many_attachments() {
+        let attachment = AttachmentInput { data_url: Some("data:text/plain;base64,YQ==".into()), file_path: None, mime: "text/plain".into(), filename: "a.txt".into() };
+        assert!(resolve_attachments(".", vec![attachment; 11]).await.is_err());
+    }
 }

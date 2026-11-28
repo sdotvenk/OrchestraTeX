@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildThreadLineage } from "./thread-lineage";
-import { buildThreadSeed } from "./thread-seed";
+import { buildThreadSeed, summarizeThreadSeed } from "./thread-seed";
 import type { AgentMessage, ThreadSummary } from "./types";
 
 const thread = (id: string, parentThreadId?: string): ThreadSummary => ({
@@ -59,5 +59,17 @@ describe("Chat workspace", () => {
     expect(seed).not.toContain("later");
     expect(seed).not.toContain("old");
     expect(seed.length).toBeLessThan(1300);
+  });
+  it("falls back when summarization fails or times out", async () => {
+    const messages = [message("1", "user", "question")];
+    const fallback = buildThreadSeed(messages, "1");
+    await expect(
+      summarizeThreadSeed(messages, "1", async () => {
+        throw new Error("offline");
+      }),
+    ).resolves.toBe(fallback);
+    await expect(summarizeThreadSeed(messages, "1", () => new Promise(() => {}), 1)).resolves.toBe(
+      fallback,
+    );
   });
 });

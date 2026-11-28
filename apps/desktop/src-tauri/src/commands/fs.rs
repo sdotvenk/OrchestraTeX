@@ -7,7 +7,7 @@ use notify::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -426,6 +426,34 @@ fn open_regular_file(dir: &Dir, name: &OsStr, options: &mut OpenOptions) -> io::
     Ok(file)
 }
 
+/// Read a project-relative attachment without following symlinks in any component.
+pub(crate) fn read_project_attachment(
+    project: &Path,
+    relative: &Path,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err("Attachment path must be project-relative".into());
+    }
+    let project = dunce::canonicalize(project).map_err(|e| e.to_string())?;
+    let root = open_absolute_directory(&project).map_err(|e| e.to_string())?;
+    let (parent, name) = open_file_parent(&root, relative, false).map_err(|e| e.to_string())?;
+    let file = open_regular_file(&parent, name, OpenOptions::new().read(true))
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err("Attachment exceeds 20 MB".into());
+    }
+    Ok(bytes)
+}
+
 fn copy_file_relative(
     source: (&Dir, &Path),
     dest: (&Dir, &Path),
@@ -824,10 +852,8 @@ async fn duplicate_file_inner(project_path: &str, path: &str) -> Result<String, 
         }
         let project = Path::new(&project_path);
         let source = project.join(path);
-        let parent = canonical_path_in_project(
-            source.parent().ok_or("Invalid parent directory")?,
-            project,
-        )?;
+        let parent =
+            canonical_path_in_project(source.parent().ok_or("Invalid parent directory")?, project)?;
         let tree = open_absolute_directory(project).map_err(|e| e.to_string())?;
         let relative = parent.strip_prefix(project).map_err(|e| e.to_string())?;
         let directory =
@@ -1325,6 +1351,25 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn attachment_reader_rejects_unsafe_paths_and_large_files() {
+        let root = TempDir::new().unwrap();
+        std::fs::write(root.path().join("ok.txt"), b"hello").unwrap();
+        assert_eq!(
+            read_project_attachment(root.path(), Path::new("ok.txt"), 5).unwrap(),
+            b"hello"
+        );
+        assert!(read_project_attachment(root.path(), Path::new("ok.txt"), 4).is_err());
+        assert!(read_project_attachment(root.path(), Path::new("../ok.txt"), 10).is_err());
+        assert!(read_project_attachment(root.path(), &root.path().join("ok.txt"), 10).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.path().join("ok.txt"), root.path().join("link"))
+                .unwrap();
+            assert!(read_project_attachment(root.path(), Path::new("link"), 10).is_err());
+        }
+    }
+
+    #[test]
     fn test_validate_path_within_project_allows_file_within_project() {
         let temp_dir = TempDir::new().unwrap();
         let project = temp_dir.path().join("project");
@@ -1785,18 +1830,21 @@ mod tests {
             "draft content"
         );
 
-        let duplicate = duplicate_file_inner(canonical_root.to_str().unwrap(), "sections/draft.tex")
-            .await
-            .unwrap();
+        let duplicate =
+            duplicate_file_inner(canonical_root.to_str().unwrap(), "sections/draft.tex")
+                .await
+                .unwrap();
         assert_eq!(duplicate, "sections/draft copy.tex");
         assert_eq!(
             fs::read_to_string(real_project.join("sections/draft copy.tex")).unwrap(),
             "draft content"
         );
 
-        assert!(duplicate_file_inner(canonical_root.to_str().unwrap(), "escape.tex")
-            .await
-            .is_err());
+        assert!(
+            duplicate_file_inner(canonical_root.to_str().unwrap(), "escape.tex")
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

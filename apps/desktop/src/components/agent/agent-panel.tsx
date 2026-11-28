@@ -7,12 +7,13 @@ import {
   GitFork,
   Plus,
   SidebarSimple,
+  SpinnerGap,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
-import { buildThreadSeed } from "@/lib/agent/thread-seed";
+import { summarizeThreadSeed } from "@/lib/agent/thread-seed";
 import type {
   AgentProviderId,
   AgentSettings,
@@ -96,6 +97,7 @@ export const AgentPanel = memo(function AgentPanel({
   const chatToggleRef = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<"chat" | "threads" | "providers">("chat");
   const [threadSeed, setThreadSeed] = useState<AgentDraftInjection | null>(null);
+  const [summarizing, setSummarizing] = useState(false);
 
   const projectFiles = useMemo(() => flattenFileNodes(files, projectPath), [files, projectPath]);
 
@@ -564,15 +566,37 @@ export const AgentPanel = memo(function AgentPanel({
               onStartFromMessage={
                 chatMode && activeThread
                   ? (id) => {
-                      const seed = buildThreadSeed(activeThread.messages, id);
-                      void agent.createThread().then((thread) => {
-                        if (thread && seed) setThreadSeed({ id: Date.now(), text: seed });
-                      });
+                      if (summarizing) return;
+                      setSummarizing(true);
+                      const source = activeThread;
+                      void (async () => {
+                        try {
+                          const seed = await summarizeThreadSeed(source.messages, id, (prompt) =>
+                            agent.runOneShotPrompt(prompt, {
+                              providerId: source.summary.providerId,
+                              model: source.summary.model ?? undefined,
+                            }),
+                          );
+                          const thread = await agent.createThread();
+                          if (thread && seed) setThreadSeed({ id: Date.now(), text: seed });
+                        } finally {
+                          setSummarizing(false);
+                        }
+                      })();
                     }
                   : undefined
               }
             />
 
+            {summarizing && (
+              <div
+                role="status"
+                className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
+              >
+                <SpinnerGap className="size-3 animate-spin" aria-hidden="true" /> Preparing thread
+                summary…
+              </div>
+            )}
             <AgentComposer
               key={chatMode ? (activeThread?.summary.id ?? "new") : "ide"}
               compact={mode === "docked"}

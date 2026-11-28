@@ -24,3 +24,42 @@ export function buildThreadSeed(messages: AgentMessage[], throughId: string): st
     .filter(Boolean)
     .join("\n\n");
 }
+
+/** Ask the source provider for a concise handoff, retaining the local excerpt on failure. */
+export async function summarizeThreadSeed(
+  messages: AgentMessage[],
+  throughId: string,
+  summarize: (prompt: string) => Promise<string>,
+  timeoutMs = 20_000,
+): Promise<string> {
+  const fallback = buildThreadSeed(messages, throughId);
+  const end = messages.findIndex((message) => message.id === throughId);
+  if (end < 0) return fallback;
+  const transcript = messages
+    .slice(0, end + 1)
+    .map((message) => {
+      const text = message.parts
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n");
+      return `${message.role}: ${text}`;
+    })
+    .join("\n\n")
+    .slice(-24000);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      summarize(
+        `Summarize this conversation in 5–10 concise lines for a new thread. Include goals, decisions and open work.\n\n${transcript}`,
+      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Summary timed out")), timeoutMs);
+      }),
+    ]);
+    return result.trim() ? `Context from a previous thread:\n\n${result.trim()}` : fallback;
+  } catch {
+    return fallback;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

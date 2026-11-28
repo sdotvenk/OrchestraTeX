@@ -310,12 +310,8 @@ pub async fn persist_attachment_to_disk(
     app: &AppHandle,
     attachment: &AttachmentInput,
 ) -> Result<(String, String, Vec<u8>), String> {
-    if let Some(ref existing_path) = attachment.file_path {
-        let p = Path::new(existing_path);
-        if p.exists() && p.is_file() {
-            let bytes = tokio::fs::read(p).await.map_err(|e| e.to_string())?;
-            return Ok((existing_path.clone(), attachment.mime.clone(), bytes));
-        }
+    if attachment.file_path.is_some() {
+        return Err("Attachment paths must be resolved against the project first".into());
     }
 
     let data_url = attachment
