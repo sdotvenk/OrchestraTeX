@@ -351,7 +351,11 @@ fn parse_porcelain_v1_z(output: &str) -> Vec<GitFileChange> {
         if x != ' ' && x != '?' {
             changes.push(GitFileChange {
                 path: path.clone(),
-                original_path: if x == 'R' { original_path.clone() } else { None },
+                original_path: if x == 'R' {
+                    original_path.clone()
+                } else {
+                    None
+                },
                 status: status_label(x),
                 staged: true,
             });

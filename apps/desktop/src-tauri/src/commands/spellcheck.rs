@@ -444,7 +444,8 @@ mod tests {
     fn macos_spellchecker_detects_misspellings_utf16_offsets_and_per_document_ignores() {
         let tag_a = platform::new_tag();
         let tag_b = platform::new_tag();
-        let response = platform::check_text_with_tag("🚀 The quik brown fox.", Some("en_US"), tag_a);
+        let response =
+            platform::check_text_with_tag("🚀 The quik brown fox.", Some("en_US"), tag_a);
         assert!(response.supported);
         // "🚀" is 2 UTF-16 units, " The " is 5 -> "quik" starts at UTF-16 index 7, ends at 11.
         let hit = response
@@ -452,13 +453,7 @@ mod tests {
             .iter()
             .find(|item| item.start == 7 && item.end == 11)
             .expect("expected 'quik' misspelling at UTF-16 range 7..11");
-        assert_eq!(
-            hit,
-            &SpellcheckMisspelling {
-                start: 7,
-                end: 11
-            }
-        );
+        assert_eq!(hit, &SpellcheckMisspelling { start: 7, end: 11 });
 
         let suggestions = platform::suggestions_for_word_with_tag("quik", Some("en_US"), tag_a);
         assert!(!suggestions.is_empty());
