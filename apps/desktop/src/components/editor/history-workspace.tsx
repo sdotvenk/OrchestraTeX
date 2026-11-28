@@ -467,6 +467,7 @@ export function HistoryWorkspace({
         await invoke("checkpoint_reverse_hunk", {
           dir: projectDir,
           patch: hunk.rawPatch,
+          expectedWorkingTree: diffResult.workingTree,
         });
         onFilesChanged?.();
         await loadDiff(selectedCheckpointId);

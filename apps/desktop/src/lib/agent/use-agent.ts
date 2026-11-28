@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { memoryEnabled, memoryPrompt, readApprovedMemory } from "@/lib/memory";
+import { approvedFirstTurnPrompt } from "@/lib/memory";
 import type {
   AgentProviderId,
   AgentSettings,
@@ -786,15 +786,12 @@ export function useAgent({
       let outgoing = finalText;
       let memoryWasTruncated = false;
       let memoryNeedsReview = false;
-      if (thread.messages.length === 0 && memoryEnabled(targetProject)) {
+      if (thread.messages.length === 0) {
         try {
-          const { memory, needsReview } = await readApprovedMemory(targetProject);
-          memoryNeedsReview = needsReview;
-          if (memory !== null) {
-            const result = memoryPrompt(finalText, memory, true, true);
-            outgoing = result.text;
-            memoryWasTruncated = result.truncated;
-          }
+          const result = await approvedFirstTurnPrompt(targetProject, finalText);
+          outgoing = result.text;
+          memoryWasTruncated = result.truncated;
+          memoryNeedsReview = result.needsReview;
         } catch (error) {
           setState((prev) => ({
             ...prev,

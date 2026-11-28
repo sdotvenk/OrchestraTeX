@@ -54,6 +54,11 @@ pub fn run() {
         .manage(commands::latex::texpresso::Supervisor::default())
         .manage(Mutex::new(WatcherState::default()))
         .manage(Mutex::new(ProjectState::default()))
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                artifact_preview::remove_preview(window.app_handle(), window.label());
+            }
+        })
         .register_uri_scheme_protocol(artifact_preview::SCHEME, artifact_preview::serve)
         // The stock asset scope only adds permanent grants. Resolve requests
         // against the current project's replaceable scope instead.
@@ -126,6 +131,7 @@ pub fn run() {
             commands::checkpoints::checkpoint_list,
             commands::checkpoints::checkpoint_diff,
             commands::checkpoints::checkpoint_restore,
+            commands::checkpoints::checkpoint_revert_turn,
             commands::checkpoints::checkpoint_create_label,
             commands::checkpoints::checkpoint_list_labels,
             commands::checkpoints::checkpoint_delete_label,
@@ -135,6 +141,7 @@ pub fn run() {
             commands::terminal::resize_pty,
             commands::terminal::kill_pty,
             commands::agent::agent_list_providers,
+            commands::agent::agent_review_receipt,
             commands::agent::agent_cancel_provider_probe,
             commands::agent_image::authorize_agent_image,
             commands::agent_image::load_agent_image,

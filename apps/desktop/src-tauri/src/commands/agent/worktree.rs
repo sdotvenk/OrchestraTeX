@@ -207,7 +207,8 @@ pub async fn create_worktree_core(
     };
 
     if let Some(app_handle) = app {
-        let _ = app_handle.emit(
+        let _ = app_handle.emit_to(
+            "main",
             "agent-event",
             AgentStreamEvent::ThreadUpdated {
                 thread: updated.summary.clone(),

@@ -35,6 +35,25 @@ impl ThreadStore {
             .join(project_storage_key(project_path))
     }
 
+    pub(crate) fn workspace_root(
+        &self,
+        project: &str,
+        thread: &ThreadSummary,
+    ) -> Result<PathBuf, String> {
+        let Some(workspace) = &thread.workspace_path else {
+            return Ok(PathBuf::from(project));
+        };
+        let root = Path::new(workspace);
+        let storage = dunce::canonicalize(self.worktrees_dir(project))
+            .map_err(|_| "Thread worktree storage is unavailable")?;
+        if root.parent() != Some(storage.as_path())
+            || dunce::canonicalize(root).ok().as_deref() != Some(root)
+        {
+            return Err("Thread worktree is outside the approved project storage".into());
+        }
+        Ok(root.to_path_buf())
+    }
+
     async fn read_all_from_disk(&self, project_path: &str) -> Result<Vec<AgentThread>, String> {
         let file = self.project_file(project_path);
         if !tokio::fs::try_exists(&file).await.unwrap_or(false) {
@@ -46,7 +65,10 @@ impl ThreadStore {
         if raw.trim().is_empty() {
             return Ok(Vec::new());
         }
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse thread store: {}", e))
+        let mut threads: Vec<AgentThread> = serde_json::from_str(&raw)
+            .map_err(|e| format!("Failed to parse thread store: {}", e))?;
+        reset_abandoned_turns(&mut threads);
+        Ok(threads)
     }
 
     async fn ensure_loaded_in_cache(
@@ -136,8 +158,9 @@ impl ThreadStore {
                 if raw.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
-                let threads: Vec<AgentThread> = serde_json::from_slice(&raw)
+                let mut threads: Vec<AgentThread> = serde_json::from_slice(&raw)
                     .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))?;
+                reset_abandoned_turns(&mut threads);
                 summaries.extend(threads.into_iter().map(|thread| thread.summary));
             }
         }
@@ -370,13 +393,13 @@ impl ThreadStore {
         interaction_mode: InteractionMode,
         runtime_mode: RuntimeMode,
         title: Option<String>,
-        parent_thread_id: Option<String>,
+        parent: Option<&ThreadSummary>,
     ) -> Result<AgentThread, String> {
         let now = now_millis();
         let thread = AgentThread {
             summary: ThreadSummary {
                 id: uuid::Uuid::new_v4().to_string(),
-                mode: "ide".to_string(),
+                mode: parent.map_or_else(|| "ide".into(), |parent| parent.mode.clone()),
                 project_path,
                 title: title.unwrap_or_else(|| "New Chat".to_string()),
                 provider_id,
@@ -392,9 +415,9 @@ impl ThreadStore {
                 message_count: 0,
                 last_preview: None,
                 status: "idle".to_string(),
-                workspace_path: None,
-                workspace_branch: None,
-                parent_thread_id,
+                workspace_path: parent.and_then(|parent| parent.workspace_path.clone()),
+                workspace_branch: parent.and_then(|parent| parent.workspace_branch.clone()),
+                parent_thread_id: parent.map(|parent| parent.id.clone()),
                 schedule: None,
             },
             messages: Vec::new(),
@@ -552,6 +575,15 @@ impl ThreadStore {
     }
 }
 
+fn reset_abandoned_turns(threads: &mut [AgentThread]) {
+    for thread in threads {
+        if matches!(thread.summary.status.as_str(), "running" | "waiting_input") {
+            thread.summary.status = "error".into();
+            thread.pending_interaction = None;
+        }
+    }
+}
+
 pub fn project_storage_key(project_path: &str) -> String {
     let normalized = project_path
         .replace('\\', "/")
@@ -578,6 +610,37 @@ pub fn project_storage_key(project_path: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn an_abandoned_turn_does_not_keep_its_checkout_busy_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path().to_path_buf());
+        let project = "/paper";
+        let thread = store
+            .create_thread(
+                project.into(),
+                AgentProviderId::Codex,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::AutoAcceptEdits,
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .mutate_thread(project, &thread.summary.id, |thread| {
+                thread.summary.status = "running".into();
+            })
+            .await
+            .unwrap();
+        let restored = ThreadStore::new(dir.path().to_path_buf())
+            .get_thread(project, &thread.summary.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.summary.status, "error");
+    }
 
     #[tokio::test]
     async fn thread_store_crud_roundtrip() {
@@ -719,7 +782,7 @@ mod tests {
         let store = ThreadStore::new(dir.path().to_path_buf());
         let project = "/tmp/orch-schedule-test";
 
-        let parent = store
+        let mut parent = store
             .create_thread(
                 project.to_string(),
                 AgentProviderId::Claude,
@@ -734,6 +797,14 @@ mod tests {
         assert_eq!(parent.summary.parent_thread_id, None);
         assert_eq!(parent.summary.schedule, None);
 
+        parent.summary.mode = "chat".into();
+        let storage = store.worktrees_dir(project);
+        let checkout = storage.join(&parent.summary.id);
+        std::fs::create_dir_all(&checkout).unwrap();
+        parent.summary.workspace_path =
+            Some(dunce::canonicalize(checkout).unwrap().display().to_string());
+        parent.summary.workspace_branch = Some("thread-branch".into());
+
         let child = store
             .create_thread_with_parent(
                 project.to_string(),
@@ -743,7 +814,7 @@ mod tests {
                 InteractionMode::Default,
                 RuntimeMode::ApprovalRequired,
                 Some("Child".to_string()),
-                Some(parent.summary.id.clone()),
+                Some(&parent.summary),
             )
             .await
             .unwrap();
@@ -751,6 +822,17 @@ mod tests {
             child.summary.parent_thread_id.as_deref(),
             Some(parent.summary.id.as_str())
         );
+
+        assert_eq!(child.summary.mode, "chat");
+        assert_eq!(child.summary.workspace_path, parent.summary.workspace_path);
+        assert_eq!(
+            child.summary.workspace_branch,
+            parent.summary.workspace_branch
+        );
+        assert!(store.workspace_root(project, &child.summary).is_ok());
+        let mut invalid = child.summary.clone();
+        invalid.workspace_path = Some(dir.path().display().to_string());
+        assert!(store.workspace_root(project, &invalid).is_err());
 
         let running = store
             .create_thread(
@@ -945,7 +1027,7 @@ mod tests {
         // Dedupe: calling before again must not fail or overwrite
         super::super::capture_turn_checkpoint(&running.summary, "u1", "before").await;
 
-        let cps = crate::commands::checkpoints::checkpoint_list(project.to_string())
+        let cps = crate::commands::checkpoints::list_checkpoints(project.to_string())
             .await
             .unwrap();
         assert_eq!(cps.len(), 2);

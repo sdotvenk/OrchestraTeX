@@ -1,7 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export function readReviewFile(projectPath: string, path: string): Promise<string | null> {
-  return invoke("read_review_file", { projectPath, path });
+export function readReviewFile(
+  projectPath: string,
+  path: string,
+  threadId?: string,
+): Promise<string | null> {
+  return invoke("read_review_file", { projectPath, path, threadId });
 }
 
 export function writeReviewFile(

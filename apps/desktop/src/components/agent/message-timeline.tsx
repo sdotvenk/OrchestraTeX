@@ -24,7 +24,15 @@ import { formatRelativeTime, toRelativeProjectPath } from "./utils";
 type ToolPart = Extract<AgentPart, { type: "tool" }>;
 const EMPTY_TOOLS: ToolPart[] = [];
 
-function HtmlArtifactCard({ path, projectPath }: { path: string; projectPath: string }) {
+function HtmlArtifactCard({
+  path,
+  projectPath,
+  threadId,
+}: {
+  path: string;
+  projectPath: string;
+  threadId: string;
+}) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,7 +40,7 @@ function HtmlArtifactCard({ path, projectPath }: { path: string; projectPath: st
     setOpening(true);
     setError(null);
     try {
-      await invoke("open_html_artifact", { path, projectPath });
+      await invoke("open_html_artifact", { path, projectPath, threadId });
     } catch (error) {
       setError(typeof error === "string" ? error : "Could not open the HTML preview.");
     } finally {
@@ -194,12 +202,12 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
   onFileClick,
   figurePaths,
   figureRoot,
-  figureThumbnails,
+  threadId,
 }: {
   message: AgentMessage;
   figurePaths: readonly string[];
   figureRoot: string | null;
-  figureThumbnails: boolean;
+  threadId: string | undefined;
   isLast: boolean;
   isStreaming: boolean;
   projectPath: string | null;
@@ -228,7 +236,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
       ((p.type === "text" || p.type === "reasoning") && p.text.trim().length > 0),
   );
 
-  const artifacts = findArtifactPaths(message.parts, projectPath);
+  const artifacts = findArtifactPaths(message.parts, figureRoot);
 
   const voice = message.providerId === "custom-acp" ? "custom" : message.providerId;
   const voiceInk = voice ? `var(--voice-${voice}-ink)` : "var(--line)";
@@ -362,8 +370,9 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
       </div>
 
       {projectPath &&
+        threadId &&
         artifacts.map((path) => (
-          <HtmlArtifactCard key={path} path={path} projectPath={projectPath} />
+          <HtmlArtifactCard key={path} path={path} projectPath={projectPath} threadId={threadId} />
         ))}
 
       {figureRoot && figurePaths.length > 0 && (
@@ -373,7 +382,8 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
               key={path}
               path={path}
               figureRoot={figureRoot}
-              showThumbnail={figureThumbnails}
+              showThumbnail
+              worktree={figureRoot !== projectPath}
               onFileClick={onFileClick}
             />
           ))}
@@ -670,7 +680,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     message={msg}
                     figurePaths={figurePaths}
                     figureRoot={workspaceDir ?? projectPath}
-                    figureThumbnails={!workspaceDir || workspaceDir === projectPath}
+                    threadId={thread?.summary.id}
                     isLast={isLastMsg}
                     isStreaming={isLastMsg && Boolean(isRunning)}
                     projectPath={projectPath}

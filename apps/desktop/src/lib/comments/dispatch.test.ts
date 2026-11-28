@@ -1,4 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { describe, expect, it, vi } from "vitest";
+import { readReviewFile } from "@/lib/project-data/trust";
 import {
   buildCommentPrompt,
   createAnchor,
@@ -90,4 +92,43 @@ it("quotes attacker-controlled data and omits source when the anchor disappeared
   expect(prompt).toContain(JSON.stringify(injected.body));
   expect(prompt).toContain('"line":null');
   expect(prompt).not.toContain("unrelated source");
+});
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+it("reads excerpt sources in the receiving thread", async () => {
+  const { loadCommentSources } = await import("./index");
+  vi.mocked(invoke).mockResolvedValueOnce("worktree excerpt");
+  const result = await loadCommentSources([comment], (file) =>
+    readReviewFile("/paper", file, "worktree-thread"),
+  );
+  expect(invoke).toHaveBeenCalledWith("read_review_file", {
+    projectPath: "/paper",
+    path: "main.tex",
+    threadId: "worktree-thread",
+  });
+  expect(result.sources[0]?.text).toBe("worktree excerpt");
+});
+
+it("recovers only locally recorded IDs and clears them independently after saving", async () => {
+  const { readSavedCommentDispatches, saveCommentDispatch } = await import(
+    "./use-comment-turn-resolution"
+  );
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+  });
+  try {
+    const dispatch = { messageId: "turn", threadId: "thread", ids: ["a"] };
+    saveCommentDispatch("/paper", dispatch.messageId, dispatch);
+    saveCommentDispatch("/other", dispatch.messageId, { ...dispatch, ids: ["other"] });
+    expect(readSavedCommentDispatches("/paper")).toEqual([dispatch]);
+    saveCommentDispatch("/paper", dispatch.messageId);
+    expect(readSavedCommentDispatches("/paper")).toEqual([]);
+    expect(readSavedCommentDispatches("/other")[0]?.ids).toEqual(["other"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

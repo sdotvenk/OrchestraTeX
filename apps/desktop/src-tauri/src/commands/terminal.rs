@@ -260,7 +260,7 @@ pub async fn spawn_pty(
                         id: id_for_reader.clone(),
                         data,
                     };
-                    app.emit("pty-output", event).ok();
+                    app.emit_to("main", "pty-output", event).ok();
                 }
                 Err(_) => break,
             }
@@ -269,7 +269,7 @@ pub async fn spawn_pty(
             id: id_for_reader.clone(),
             code: 0,
         };
-        app.emit("pty-exit", exit_event).ok();
+        app.emit_to("main", "pty-exit", exit_event).ok();
     });
 
     let instance = PtyInstance {

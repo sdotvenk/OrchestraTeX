@@ -140,7 +140,8 @@ impl AcpClient {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    let _ = app_err.emit(
+                    let _ = app_err.emit_to(
+                        "main",
                         "agent-event",
                         AgentStreamEvent::ProviderLog {
                             provider_id,
@@ -362,7 +363,8 @@ impl AcpClient {
             })
             .await
         {
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::ThreadUpdated {
                     thread: updated.summary,
@@ -600,7 +602,8 @@ impl AcpClient {
                 t.summary.status = "running".to_string();
             })
             .await;
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "main",
             "agent-event",
             AgentStreamEvent::MessageAdded {
                 thread_id: thread.summary.id.clone(),
@@ -672,7 +675,8 @@ impl AcpClient {
                     .await;
             }
 
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: local_tid,
@@ -1097,7 +1101,8 @@ async fn handle_acp_session_update(
                         );
                     })
                     .await;
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::PartDelta {
                         thread_id: local_tid,
@@ -1138,7 +1143,8 @@ async fn handle_acp_session_update(
                         );
                     })
                     .await;
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::PartDelta {
                         thread_id: local_tid,
@@ -1186,7 +1192,8 @@ async fn handle_acp_session_update(
                         }
                     })
                     .await;
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::PartUpdated {
                         thread_id: local_tid,
@@ -1205,7 +1212,8 @@ async fn handle_acp_session_update(
                         })
                         .await;
                 }
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::PlanUpdated {
                         thread_id: local_tid,
@@ -1239,7 +1247,8 @@ async fn handle_acp_session_update(
                         })
                         .await;
                 }
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::TokenUsageUpdated {
                         thread_id: local_tid,
@@ -1269,7 +1278,8 @@ async fn handle_acp_session_update(
                         })
                     })
                     .collect();
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::CommandsUpdated {
                         provider_id,
@@ -1421,14 +1431,16 @@ async fn handle_acp_agent_request(
                 })
                 .await;
 
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::InteractionRequested {
                     thread_id: local_tid.clone(),
                     interaction,
                 },
             );
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: local_tid,

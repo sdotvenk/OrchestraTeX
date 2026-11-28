@@ -45,30 +45,122 @@ pub(super) struct ReviewTurn {
     message_id: String,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewReceipt {
+    project_path: String,
+    thread_id: String,
+    message_id: String,
+    succeeded: bool,
+    final_text: Option<String>,
+}
+
+fn review_result_line(text: &str) -> Option<String> {
+    const PREFIX: &str = "ORCHESTRATEX_COMMENT_RESULTS:";
+    let text = text.trim_end();
+    let mut markers = text.lines().filter(|line| line.starts_with(PREFIX));
+    let line = markers.next()?;
+    if line.len() > 256 * 1024 || !text.ends_with(line) || markers.next().is_some() {
+        return None;
+    }
+    Some(line.to_owned())
+}
+
+fn review_receipt_path(app: &AppHandle, message_id: &str) -> Result<std::path::PathBuf, String> {
+    let id = uuid::Uuid::parse_str(message_id).map_err(|_| "Invalid review message ID")?;
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("review-receipts")
+        .join(format!("{id}.json")))
+}
+
+#[tauri::command]
+pub async fn agent_review_receipt(
+    app: AppHandle,
+    state: State<'_, AgentManagerState>,
+    project_path: String,
+    thread_id: String,
+    message_id: String,
+) -> Result<Option<ReviewReceipt>, String> {
+    super::fs::require_open_project(&app.state(), &project_path)?;
+    let path = review_receipt_path(&app, &message_id)?;
+    // Finish holds this lock through persistence so recovery cannot read a
+    // completed turn as abandoned while its receipt is being written.
+    let turns = state.review_turns.lock().await;
+    if turns
+        .get(&message_id)
+        .is_some_and(|turn| turn.project_path == project_path && turn.thread_id == thread_id)
+    {
+        return Ok(None);
+    }
+    load_review_receipt(&path, project_path, thread_id, message_id)
+        .await
+        .map(Some)
+}
+
+async fn load_review_receipt(
+    path: &std::path::Path,
+    project_path: String,
+    thread_id: String,
+    message_id: String,
+) -> Result<ReviewReceipt, String> {
+    match tokio::fs::read(path).await {
+        Ok(bytes) => {
+            let receipt: ReviewReceipt =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if receipt.project_path != project_path
+                || receipt.thread_id != thread_id
+                || receipt.message_id != message_id
+            {
+                return Err("Review receipt belongs to another turn".into());
+            }
+            Ok(receipt)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ReviewReceipt {
+            project_path,
+            thread_id,
+            message_id,
+            succeeded: false,
+            final_text: None,
+        }),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 impl ReviewTurn {
     async fn finish(self, app: &AppHandle, succeeded: bool, final_text: Option<&str>) {
         let Some(manager) = app.try_state::<AgentManagerState>() else {
             return;
         };
-        if manager
-            .review_turns
-            .lock()
-            .await
-            .remove(&self.message_id)
-            .is_none()
-        {
+        let mut turns = manager.review_turns.lock().await;
+        if !turns.get(&self.message_id).is_some_and(|turn| {
+            turn.project_path == self.project_path && turn.thread_id == self.thread_id
+        }) {
             return;
         }
-        let _ = app.emit(
-            "agent-review-turn-completed",
-            json!({
-                "projectPath": self.project_path,
-                "threadId": self.thread_id,
-                "messageId": self.message_id,
-                "succeeded": succeeded,
-                "finalText": final_text,
-            }),
-        );
+        let receipt = ReviewReceipt {
+            project_path: self.project_path,
+            thread_id: self.thread_id,
+            message_id: self.message_id,
+            succeeded,
+            final_text: final_text.and_then(review_result_line),
+        };
+        if let Ok(path) = review_receipt_path(app, &receipt.message_id) {
+            if let (Some(parent), Ok(bytes)) = (path.parent(), serde_json::to_vec(&receipt)) {
+                let pending = path.with_extension("pending");
+                if tokio::fs::create_dir_all(parent).await.is_ok()
+                    && tokio::fs::write(&pending, bytes).await.is_ok()
+                {
+                    let _ = tokio::fs::rename(&pending, &path).await;
+                }
+                let _ = tokio::fs::remove_file(pending).await;
+            }
+        }
+        turns.remove(&receipt.message_id);
+        drop(turns);
+        let _ = app.emit_to("main", "agent-review-turn-completed", &receipt);
     }
 
     async fn finish_from_thread(
@@ -113,7 +205,7 @@ impl Default for AgentManagerState {
 }
 
 impl AgentManagerState {
-    async fn get_store(&self, app: &AppHandle) -> Result<Arc<ThreadStore>, String> {
+    pub(crate) async fn get_store(&self, app: &AppHandle) -> Result<Arc<ThreadStore>, String> {
         let mut guard = self.store.lock().await;
         if let Some(ref existing) = *guard {
             return Ok(existing.clone());
@@ -126,6 +218,15 @@ impl AgentManagerState {
         let created = Arc::new(ThreadStore::new(dir));
         *guard = Some(created.clone());
         Ok(created)
+    }
+
+    async fn active_review_turn(&self, project: &str, thread: &str) -> Option<ReviewTurn> {
+        self.review_turns
+            .lock()
+            .await
+            .values()
+            .find(|turn| turn.project_path == project && turn.thread_id == thread)
+            .cloned()
     }
 
     /// Claude limits from this session, or the last saved reading after a restart.
@@ -422,7 +523,8 @@ pub async fn agent_refresh_rate_limits(
             )
             .await?;
             let snap = client.read_rate_limits().await?;
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::RateLimitsUpdated {
                     provider_id: AgentProviderId::Codex,
@@ -521,7 +623,8 @@ pub async fn agent_create_thread(
         thread.summary.mode = "chat".to_string();
         store.save_thread(thread.clone()).await?;
     }
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::ThreadUpdated {
             thread: thread.summary.clone(),
@@ -709,7 +812,8 @@ pub async fn agent_update_thread(
         }
     }
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::ThreadUpdated {
             thread: updated.summary.clone(),
@@ -725,6 +829,9 @@ pub async fn agent_delete_thread(
     project_path: String,
     thread_id: String,
 ) -> Result<(), String> {
+    if let Some(turn) = state.active_review_turn(&project_path, &thread_id).await {
+        turn.finish(&app, false, None).await;
+    }
     if let Some(handle) = state.claude_sessions.lock().await.remove(&thread_id) {
         handle.kill().await;
     }
@@ -743,7 +850,8 @@ pub async fn agent_delete_thread(
     }
     let store = state.get_store(&app).await?;
     store.delete_thread(&project_path, &thread_id).await?;
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::ThreadDeleted {
             project_path,
@@ -860,7 +968,8 @@ pub async fn agent_fork_thread(
         }
     }
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::ThreadUpdated {
             thread: forked.summary.clone(),
@@ -901,7 +1010,7 @@ pub(crate) async fn capture_turn_checkpoint(
         return;
     };
     if !crate::commands::checkpoints::checkpoint_exists(dir, &id).await {
-        let _ = crate::commands::checkpoints::checkpoint_create(
+        let _ = crate::commands::checkpoints::create_checkpoint(
             dir.to_string(),
             Some(id),
             Some(message),
@@ -911,6 +1020,19 @@ pub(crate) async fn capture_turn_checkpoint(
 }
 
 const MAX_ATTACHMENT_SIZE: usize = 20 * 1024 * 1024;
+
+pub(crate) async fn thread_workspace(
+    app: &AppHandle,
+    project: &str,
+    thread_id: &str,
+) -> Result<std::path::PathBuf, String> {
+    let store = app.state::<AgentManagerState>().get_store(app).await?;
+    let thread = store
+        .get_thread(project, thread_id)
+        .await?
+        .ok_or("Thread not found")?;
+    store.workspace_root(project, &thread.summary)
+}
 
 async fn resolve_attachments(
     project: &std::sync::Mutex<super::fs::ProjectState>,
@@ -1041,6 +1163,7 @@ pub async fn agent_send_message(
         message_id: user_msg.id.clone(),
     });
     let thread = {
+        let _restore_guard = super::checkpoints::RESTORE_GATE.lock().await;
         let _wt_guard =
             worktree::acquire_thread_lock(&state.worktree_locks, &project_path, &thread_id).await;
         let current = store
@@ -1052,6 +1175,20 @@ pub async fn agent_send_message(
         }
         if review_turn.is_some() && current.messages.iter().any(|msg| msg.id == user_msg.id) {
             return Err("This review turn was already dispatched".to_string());
+        }
+        if let Some(turn) = &review_turn {
+            let receipt = review_receipt_path(&app, &turn.message_id)?;
+            if state
+                .review_turns
+                .lock()
+                .await
+                .contains_key(&turn.message_id)
+                || tokio::fs::try_exists(receipt)
+                    .await
+                    .map_err(|error| error.to_string())?
+            {
+                return Err("This review message ID was already used".into());
+            }
         }
         let updated = store
             .mutate_thread(&project_path, &thread_id, |t| {
@@ -1071,21 +1208,24 @@ pub async fn agent_send_message(
         updated
     };
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::ThreadUpdated {
             thread: thread.summary.clone(),
         },
     );
     let user_msg_id = user_msg.id.clone();
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::MessageAdded {
             thread_id: thread_id.clone(),
             message: user_msg,
         },
     );
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::TurnStatus {
             thread_id: thread_id.clone(),
@@ -1180,7 +1320,8 @@ pub async fn agent_send_message(
                 t.summary.status = "error".to_string();
             })
             .await;
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "main",
             "agent-event",
             AgentStreamEvent::TurnStatus {
                 thread_id,
@@ -1304,7 +1445,8 @@ pub async fn agent_steer_turn(
                 ThreadStore::append_message_to_thread(t, user_msg.clone());
             })
             .await;
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "main",
             "agent-event",
             AgentStreamEvent::MessageAdded {
                 thread_id: thread_id.clone(),
@@ -1351,15 +1493,7 @@ pub async fn agent_interrupt_turn(
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
 
-    let review_turn = {
-        let turns = state.review_turns.lock().await;
-        thread
-            .messages
-            .iter()
-            .rev()
-            .find_map(|message| turns.get(&message.id).cloned())
-    };
-    if let Some(turn) = review_turn {
+    if let Some(turn) = state.active_review_turn(&project_path, &thread_id).await {
         turn.finish(&app, false, None).await;
     }
 
@@ -1390,7 +1524,8 @@ pub async fn agent_interrupt_turn(
             ThreadStore::set_pending_interaction(t, None);
         })
         .await;
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::TurnStatus {
             thread_id,
@@ -1523,14 +1658,16 @@ pub async fn agent_respond_interaction(
             t.summary.status = "running".to_string();
         })
         .await;
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::InteractionResolved {
             thread_id: thread_id.clone(),
             interaction_id,
         },
     );
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::TurnStatus {
             thread_id,
@@ -1644,11 +1781,17 @@ pub async fn agent_delegate_thread(
     if brief.trim().is_empty() {
         return Err("Delegation brief cannot be empty".to_string());
     }
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
+    let _parent_guard =
+        worktree::acquire_thread_lock(&state.worktree_locks, &project_path, &parent_thread_id)
+            .await;
     let store = state.get_store(&app).await?;
     let parent = store
         .get_thread(&project_path, &parent_thread_id)
         .await?
         .ok_or_else(|| format!("Parent thread '{}' not found", parent_thread_id))?;
+
+    store.workspace_root(&project_path, &parent.summary)?;
 
     let effective_runtime_mode = runtime_mode.unwrap_or(parent.summary.runtime_mode);
     if runtime_mode_rank(effective_runtime_mode) > runtime_mode_rank(parent.summary.runtime_mode) {
@@ -1666,12 +1809,13 @@ pub async fn agent_delegate_thread(
             interaction_mode.unwrap_or_default(),
             effective_runtime_mode,
             title,
-            Some(parent_thread_id),
+            Some(&parent.summary),
         )
         .await?;
     let child_id = child.summary.id.clone();
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::ThreadUpdated {
             thread: child.summary.clone(),
@@ -1722,7 +1866,8 @@ pub async fn agent_set_thread_schedule(
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::ThreadUpdated {
             thread: updated.summary.clone(),
@@ -1769,7 +1914,8 @@ pub async fn agent_run_due_schedules(
                         })
                         .await
                     {
-                        let _ = app.emit(
+                        let _ = app.emit_to(
+                            "main",
                             "agent-event",
                             AgentStreamEvent::ThreadUpdated {
                                 thread: updated.summary,
@@ -1792,7 +1938,8 @@ pub async fn agent_run_due_schedules(
                     })
                     .await
                 {
-                    let _ = app.emit(
+                    let _ = app.emit_to(
+                        "main",
                         "agent-event",
                         AgentStreamEvent::ThreadUpdated {
                             thread: updated.summary,
@@ -1856,6 +2003,63 @@ mod attachment_limit_tests {
             &("/other/agent".into(), identity.1),
             false
         ));
+    }
+
+    #[tokio::test]
+    async fn review_receipts_recover_results_only_for_the_dispatching_thread() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("receipt.json");
+        let project = "/paper".to_string();
+        let message = "copied-message".to_string();
+        let parent = "parent".to_string();
+        let marker = "ORCHESTRATEX_COMMENT_RESULTS: []";
+        assert_eq!(
+            review_result_line(&format!("private reply\n{marker}\n")).as_deref(),
+            Some(marker)
+        );
+        assert!(review_result_line(&format!("{marker}\n{marker}")).is_none());
+        assert!(
+            !load_review_receipt(&file, project.clone(), parent.clone(), message.clone())
+                .await
+                .unwrap()
+                .succeeded
+        );
+
+        let receipt = ReviewReceipt {
+            project_path: project.clone(),
+            thread_id: parent.clone(),
+            message_id: message.clone(),
+            succeeded: true,
+            final_text: Some(marker.into()),
+        };
+        tokio::fs::write(&file, serde_json::to_vec(&receipt).unwrap())
+            .await
+            .unwrap();
+        let reopened = load_review_receipt(&file, project.clone(), parent.clone(), message.clone())
+            .await
+            .unwrap();
+        assert_eq!(reopened.final_text.as_deref(), Some(marker));
+        assert!(
+            load_review_receipt(&file, project.clone(), "fork".into(), message.clone())
+                .await
+                .is_err()
+        );
+
+        let state = AgentManagerState::default();
+        state.review_turns.lock().await.insert(
+            message.clone(),
+            ReviewTurn {
+                project_path: project.clone(),
+                thread_id: parent.clone(),
+                message_id: message,
+            },
+        );
+        assert!(state.active_review_turn(&project, "fork").await.is_none());
+        assert!(state
+            .active_review_turn("/another-project", &parent)
+            .await
+            .is_none());
+        assert!(state.active_review_turn(&project, &parent).await.is_some());
     }
 
     #[tokio::test]

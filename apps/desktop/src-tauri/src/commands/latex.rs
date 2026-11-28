@@ -724,7 +724,7 @@ async fn stream_compile_output(
                         }
                         if batch.len() >= MAX_BATCH_LINES {
                             let to_emit = std::mem::take(&mut batch);
-                            let _ = app.emit("latex-compile-output-batch", to_emit);
+                            let _ = app.emit_to("main", "latex-compile-output-batch", to_emit);
                         }
                     }
                     _ => break,
@@ -732,12 +732,12 @@ async fn stream_compile_output(
             }
             _ = flush_tick.tick(), if !batch.is_empty() => {
                 let to_emit = std::mem::take(&mut batch);
-                let _ = app.emit("latex-compile-output-batch", to_emit);
+                let _ = app.emit_to("main", "latex-compile-output-batch", to_emit);
             }
         }
     }
     if !batch.is_empty() {
-        let _ = app.emit("latex-compile-output-batch", batch);
+        let _ = app.emit_to("main", "latex-compile-output-batch", batch);
     }
 }
 
@@ -1797,7 +1797,8 @@ pub async fn latex_install(
     app: AppHandle,
     distribution_id: String,
 ) -> Result<InstallResult, String> {
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "starting".to_string(),
@@ -1863,7 +1864,8 @@ async fn install_windows(app: &AppHandle, distribution_id: &str) -> Result<Insta
 
 #[cfg(target_os = "windows")]
 async fn install_tinytex_windows(app: &AppHandle) -> Result<InstallResult, String> {
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "downloading".to_string(),
@@ -1902,7 +1904,8 @@ async fn install_tinytex_windows(app: &AppHandle) -> Result<InstallResult, Strin
         });
     }
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "installing".to_string(),
@@ -1924,7 +1927,8 @@ async fn install_tinytex_windows(app: &AppHandle) -> Result<InstallResult, Strin
             let reader = BufReader::new(stdout);
             let mut lines = reader.lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let _ = app_clone.emit(
+                let _ = app_clone.emit_to(
+                    "main",
                     "latex-install-progress",
                     InstallProgress {
                         stage: "installing".to_string(),
@@ -1945,7 +1949,8 @@ async fn install_tinytex_windows(app: &AppHandle) -> Result<InstallResult, Strin
 
     if status.success() {
         let detected = is_compiler_detectable_after_install().await;
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "main",
             "latex-install-progress",
             InstallProgress {
                 stage: "complete".to_string(),
@@ -1980,7 +1985,8 @@ async fn install_winget_windows(
     display_name: &str,
     fallback_url: &str,
 ) -> Result<InstallResult, String> {
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "checking".to_string(),
@@ -2011,7 +2017,8 @@ async fn install_winget_windows(
         });
     }
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "installing".to_string(),
@@ -2046,7 +2053,8 @@ async fn install_winget_windows(
             let reader = BufReader::new(stdout);
             let mut lines = reader.lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let _ = app_clone.emit(
+                let _ = app_clone.emit_to(
+                    "main",
                     "latex-install-progress",
                     InstallProgress {
                         stage: "installing".to_string(),
@@ -2065,7 +2073,8 @@ async fn install_winget_windows(
 
     if status.success() {
         let detected = is_compiler_detectable_after_install().await;
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "main",
             "latex-install-progress",
             InstallProgress {
                 stage: "complete".to_string(),
@@ -2117,7 +2126,8 @@ async fn install_macos(app: &AppHandle, distribution_id: &str) -> Result<Install
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn install_tinytex_unix(app: &AppHandle) -> Result<InstallResult, String> {
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "downloading".to_string(),
@@ -2143,7 +2153,8 @@ async fn install_tinytex_unix(app: &AppHandle) -> Result<InstallResult, String> 
             let reader = BufReader::new(stdout);
             let mut lines = reader.lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let _ = app_clone.emit(
+                let _ = app_clone.emit_to(
+                    "main",
                     "latex-install-progress",
                     InstallProgress {
                         stage: "installing".to_string(),
@@ -2161,7 +2172,8 @@ async fn install_tinytex_unix(app: &AppHandle) -> Result<InstallResult, String> 
             let reader = BufReader::new(stderr);
             let mut lines = reader.lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let _ = app_clone.emit(
+                let _ = app_clone.emit_to(
+                    "main",
                     "latex-install-progress",
                     InstallProgress {
                         stage: "installing".to_string(),
@@ -2180,7 +2192,8 @@ async fn install_tinytex_unix(app: &AppHandle) -> Result<InstallResult, String> 
 
     if status.success() {
         let detected = is_compiler_detectable_after_install().await;
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "main",
             "latex-install-progress",
             InstallProgress {
                 stage: "complete".to_string(),
@@ -2214,7 +2227,8 @@ async fn install_brew(
     package: &str,
     is_cask: bool,
 ) -> Result<InstallResult, String> {
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "checking".to_string(),
@@ -2243,7 +2257,8 @@ async fn install_brew(
         });
     }
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "installing".to_string(),
@@ -2278,7 +2293,8 @@ async fn install_brew(
             let reader = BufReader::new(stdout);
             let mut lines = reader.lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let _ = app_clone.emit(
+                let _ = app_clone.emit_to(
+                    "main",
                     "latex-install-progress",
                     InstallProgress {
                         stage: "installing".to_string(),
@@ -2301,7 +2317,8 @@ async fn install_brew(
         } else {
             is_compiler_detectable_after_install().await
         };
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "main",
             "latex-install-progress",
             InstallProgress {
                 stage: "complete".to_string(),
@@ -2391,7 +2408,8 @@ async fn install_tectonic_release(app: &AppHandle) -> Result<InstallResult, Stri
     let scratch = destination.join(format!(".tectonic-install-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&scratch).await.map_err(|e| e.to_string())?;
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "installing".to_string(),
@@ -2469,7 +2487,8 @@ async fn install_linux(app: &AppHandle, distribution_id: &str) -> Result<Install
         });
     }
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "latex-install-progress",
         InstallProgress {
             stage: "installing".to_string(),

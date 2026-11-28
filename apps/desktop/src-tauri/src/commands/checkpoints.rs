@@ -4,7 +4,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use tauri::{AppHandle, Manager};
 use tokio::io::AsyncWriteExt;
+
+pub(crate) static RESTORE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 // Git keeps these refs local to the checkout that created them.
 const CHECKPOINT_REF_PREFIX: &str = "refs/worktree/orchestratex/checkpoints/";
@@ -133,14 +136,21 @@ async fn run_git_env(cwd: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<
     }
 }
 
-async fn run_git_stdin(cwd: &str, args: &[&str], stdin_data: &str) -> Result<String, String> {
+async fn run_git_stdin_env(
+    cwd: &str,
+    args: &[&str],
+    stdin_data: &str,
+    env: &[(&str, &str)],
+) -> Result<(String, String), String> {
     let mut cmd = command("git");
+    cmd.env("LC_ALL", "C");
     cmd.args(args)
         .current_dir(cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
+    cmd.envs(env.iter().copied());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
@@ -150,11 +160,60 @@ async fn run_git_stdin(cwd: &str, args: &[&str], stdin_data: &str) -> Result<Str
     }
     let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        Ok((
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         Err(stderr)
     }
+}
+
+async fn require_open_checkout(
+    app: &AppHandle,
+    requested: &str,
+) -> Result<(String, String), String> {
+    let state = app.state::<std::sync::Mutex<super::fs::ProjectState>>();
+    let project = super::fs::open_project_path(&state)?;
+    let requested = dunce::canonicalize(requested).map_err(|_| "Checkout is unavailable")?;
+    if requested == Path::new(&project) {
+        return Ok((project.clone(), project));
+    }
+    let store = app
+        .state::<super::agent::AgentManagerState>()
+        .get_store(app)
+        .await?;
+    for thread in store.list_threads(&project).await? {
+        if thread.workspace_path.as_deref().map(Path::new) == Some(requested.as_path()) {
+            store.workspace_root(&project, &thread)?;
+            let checkout = requested.to_str().ok_or("Invalid checkout path")?;
+            require_shared_repository(&project, checkout).await?;
+            super::fs::require_open_project(&state, &project)?;
+            return Ok((project, checkout.to_owned()));
+        }
+    }
+    Err("Checkout is outside the active project and its thread worktrees".into())
+}
+
+async fn git_common_directory(checkout: &str) -> Result<PathBuf, String> {
+    let path = run_git_env(checkout, &["rev-parse", "--git-common-dir"], &[]).await?;
+    tokio::fs::canonicalize(Path::new(checkout).join(path.trim()))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn require_shared_repository(project: &str, checkout: &str) -> Result<(), String> {
+    if project != checkout {
+        let (project_git, checkout_git) = tokio::try_join!(
+            git_common_directory(project),
+            git_common_directory(checkout)
+        )?;
+        if project_git != checkout_git {
+            return Err("The thread worktree belongs to a different Git repository".into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn ensure_git_repo(dir: &str) -> Result<PathBuf, String> {
@@ -304,6 +363,16 @@ async fn checkpoint_create_locked(
 
 #[tauri::command]
 pub async fn checkpoint_create(
+    app: AppHandle,
+    dir: String,
+    id: Option<String>,
+    message: Option<String>,
+) -> Result<CheckpointInfo, String> {
+    let (_, dir) = require_open_checkout(&app, &dir).await?;
+    create_checkpoint(dir, id, message).await
+}
+
+pub(crate) async fn create_checkpoint(
     dir: String,
     id: Option<String>,
     message: Option<String>,
@@ -326,7 +395,12 @@ pub async fn checkpoint_exists(dir: &str, id: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn checkpoint_list(dir: String) -> Result<Vec<CheckpointInfo>, String> {
+pub async fn checkpoint_list(app: AppHandle, dir: String) -> Result<Vec<CheckpointInfo>, String> {
+    let (_, dir) = require_open_checkout(&app, &dir).await?;
+    list_checkpoints(dir).await
+}
+
+pub(crate) async fn list_checkpoints(dir: String) -> Result<Vec<CheckpointInfo>, String> {
     ensure_git_repo(&dir).await?;
     let out = run_git_env(
         &dir,
@@ -418,6 +492,16 @@ fn parse_numstat_and_status(numstat: &str, name_status: &str) -> Vec<CheckpointD
 
 #[tauri::command]
 pub async fn checkpoint_diff(
+    app: AppHandle,
+    dir: String,
+    from_id: String,
+    to_id: Option<String>,
+) -> Result<CheckpointDiffResult, String> {
+    let (_, dir) = require_open_checkout(&app, &dir).await?;
+    diff_checkpoints(dir, from_id, to_id).await
+}
+
+async fn diff_checkpoints(
     dir: String,
     from_id: String,
     to_id: Option<String>,
@@ -463,22 +547,25 @@ pub async fn checkpoint_diff(
 async fn ensure_restore_preserves_ignored(dir: &str, target_tree: &str) -> Result<(), String> {
     let ignored_out = run_git_env(
         dir,
-        &["ls-files", "--others", "--ignored", "--exclude-standard"],
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+        ],
         &[],
     )
     .await?;
-    let ignored: std::collections::HashSet<&str> = ignored_out
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
+    let ignored: std::collections::HashSet<&str> =
+        ignored_out.split('\0').filter(|l| !l.is_empty()).collect();
     if ignored.is_empty() {
         return Ok(());
     }
 
     let tree_files_out =
-        run_git_env(dir, &["ls-tree", "-r", "--name-only", target_tree], &[]).await?;
-    for path in tree_files_out.lines().map(str::trim) {
+        run_git_env(dir, &["ls-tree", "-rz", "--name-only", target_tree], &[]).await?;
+    for path in tree_files_out.split('\0').filter(|path| !path.is_empty()) {
         if ignored.contains(path) {
             return Err(format!(
                 "Restore aborted: target checkpoint would overwrite existing ignored path '{path}'"
@@ -488,60 +575,343 @@ async fn ensure_restore_preserves_ignored(dir: &str, target_tree: &str) -> Resul
     Ok(())
 }
 
+async fn require_idle_checkout(app: &AppHandle, project: &str, dir: &str) -> Result<(), String> {
+    let store = app
+        .state::<super::agent::AgentManagerState>()
+        .get_store(app)
+        .await?;
+    if store.list_threads(project).await?.iter().any(|thread| {
+        matches!(thread.status.as_str(), "running" | "waiting_input")
+            && dunce::canonicalize(thread.effective_workspace_path())
+                .ok()
+                .as_deref()
+                == Some(Path::new(dir))
+    }) {
+        return Err("Wait for running turns in this checkout before restoring files".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn checkpoint_restore(
+    app: AppHandle,
     dir: String,
     id: String,
-    expected_working_tree: Option<String>,
+    expected_working_tree: String,
+) -> Result<RestoreCheckpointResult, String> {
+    let _gate = RESTORE_GATE.lock().await;
+    let _writes = super::fs::PROJECT_WRITES.lock().await;
+    let (project, dir) = require_open_checkout(&app, &dir).await?;
+    require_idle_checkout(&app, &project, &dir).await?;
+    restore_snapshot(dir, id, expected_working_tree).await
+}
+
+async fn require_preview(dir: &str, expected: &str, tree: Option<&str>) -> Result<(), String> {
+    if expected != compute_working_tree_identity(dir, tree).await? {
+        return Err(
+            "Stale preview: working tree, index, or HEAD changed since the diff was generated"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+async fn restore_snapshot(
+    dir: String,
+    id: String,
+    expected_working_tree: String,
 ) -> Result<RestoreCheckpointResult, String> {
     let repo_root = ensure_git_repo(&dir).await?;
     let lock = repo_lock(&repo_root);
     let _guard = lock.lock().await;
-
-    if let Some(expected) = expected_working_tree {
-        let current = compute_working_tree_identity(&dir, None).await?;
-        if expected != current {
-            return Err(
-                "Stale preview: working tree, index, or HEAD changed since diff was generated"
-                    .to_string(),
-            );
-        }
+    require_preview(&dir, &expected_working_tree, None).await?;
+    let target = resolve_checkpoint_commit(&dir, &id).await?;
+    let message = run_git_env(&dir, &["show", "-s", "--format=%B", &target], &[]).await?;
+    if serde_json::from_str::<serde_json::Value>(&message)
+        .is_ok_and(|value| value["type"] == "agentTurn")
+    {
+        return Err("Use Revert turn to restore changes from an agent turn checkpoint".into());
     }
+    let target_tree = run_git_env(&dir, &["rev-parse", &format!("{target}^{{tree}}")], &[]).await?;
+    install_tree(&dir, &id, &expected_working_tree, target_tree.trim()).await
+}
 
-    let target_commit = resolve_checkpoint_commit(&dir, &id).await?;
-    let target_tree = run_git_env(
-        &dir,
-        &["rev-parse", &format!("{target_commit}^{{tree}}")],
-        &[],
-    )
-    .await?
-    .trim()
-    .to_string();
-
+async fn install_tree(
+    dir: &str,
+    id: &str,
+    expected: &str,
+    target: &str,
+) -> Result<RestoreCheckpointResult, String> {
     let safety_checkpoint = checkpoint_create_locked(
-        &dir,
+        dir,
         None,
         Some(format!("Safety checkpoint before restoring {id}")),
     )
     .await?;
 
-    ensure_restore_preserves_ignored(&dir, &target_tree).await?;
-
-    let idx = TempIndexGuard::new();
-    let _current_tree = write_working_tree_to_temp_index(&dir, &idx).await?;
-    let idx_path = idx.path_str();
-    let envs = [("GIT_INDEX_FILE", idx_path.as_str())];
-
-    run_git_env(&dir, &["read-tree", "--reset", "-u", &target_tree], &envs).await?;
-
+    ensure_restore_preserves_ignored(dir, target).await?;
+    let index = TempIndexGuard::new();
+    let current = write_working_tree_to_temp_index(dir, &index).await?;
+    require_preview(dir, expected, Some(&current)).await?;
+    let index_path = index.path_str();
+    // The two-tree merge verifies the worktree against the temporary index
+    // and refuses dirty paths instead of resetting them unconditionally.
+    run_git_env(
+        dir,
+        &["read-tree", "-m", "-u", &current, target],
+        &[("GIT_INDEX_FILE", &index_path)],
+    )
+    .await
+    .map_err(|error| format!("Restore could not safely update the checkout: {error}"))?;
     Ok(RestoreCheckpointResult {
-        restored_id: id,
+        restored_id: id.into(),
         safety_checkpoint,
     })
 }
 
+fn recorded_edit_patches(
+    thread: &super::agent::types::AgentThread,
+    message_id: &str,
+    dir: &str,
+) -> Result<Vec<(String, String)>, String> {
+    use super::agent::types::{AgentPart, AgentProviderId};
+    let unavailable =
+        "Cannot safely revert this turn because it has no complete recorded edit patches";
+    let mut messages = thread
+        .messages
+        .iter()
+        .skip_while(|message| message.id != message_id);
+    if messages.next().is_none_or(|message| message.role != "user") {
+        return Err("Turn not found in this thread".into());
+    }
+    let mut patches = Vec::new();
+    for message in messages.take_while(|message| message.role != "user") {
+        if message.provider_id != Some(AgentProviderId::Codex) {
+            continue;
+        }
+        for part in &message.parts {
+            let AgentPart::Tool {
+                tool,
+                status,
+                input,
+                ..
+            } = part
+            else {
+                continue;
+            };
+            if tool != "edit" || status != "completed" {
+                continue;
+            }
+            let changes = input["changes"].as_array().ok_or(unavailable)?;
+            for edit in changes {
+                if edit["kind"]["type"] != "update"
+                    || !edit["kind"]["move_path"].is_null()
+                    || !edit["kind"]["movePath"].is_null()
+                {
+                    return Err(unavailable.into());
+                }
+                let path = edit["path"].as_str().ok_or(unavailable)?;
+                let diff = edit["diff"].as_str().ok_or(unavailable)?;
+                patches.push(recorded_edit_patch(dir, path, diff)?);
+            }
+        }
+    }
+    if patches.is_empty() {
+        return Err(unavailable.into());
+    }
+    Ok(patches)
+}
+
+fn recorded_edit_patch(dir: &str, path: &str, diff: &str) -> Result<(String, String), String> {
+    let path = Path::new(path);
+    let path = if path.is_absolute() {
+        path.strip_prefix(dir).ok()
+    } else {
+        Some(path)
+    };
+    let path = path
+        .and_then(Path::to_str)
+        .ok_or("Recorded edit is outside the checkout")?;
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    if path.contains(['\\', '"', ':'])
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| {
+            part.is_empty() || matches!(part, "." | "..") || part.eq_ignore_ascii_case(".git")
+        })
+    {
+        return Err("Recorded edit is outside the checkout".into());
+    }
+    let hunks: Vec<_> = diff
+        .split_terminator('\n')
+        .skip_while(|line| !line.starts_with("@@ "))
+        .collect();
+    if hunks.is_empty()
+        || hunks.iter().any(|line| {
+            !line.starts_with("@@ ")
+                && !line.starts_with([' ', '+', '-'])
+                && *line != r"\ No newline at end of file"
+        })
+    {
+        return Err("Recorded edit has an unsupported patch format".into());
+    }
+    Ok((
+        path.to_owned(),
+        format!(
+            "diff --git \"a/{path}\" \"b/{path}\"\n--- \"a/{path}\"\n+++ \"b/{path}\"\n{}\n",
+            hunks.join("\n")
+        ),
+    ))
+}
+
+async fn invert_recorded_edits(
+    dir: &str,
+    before: &str,
+    current: &str,
+    patches: &[(String, String)],
+) -> Result<String, String> {
+    let idx = TempIndexGuard::new();
+    let idx_path = idx.path_str();
+    let env = [("GIT_INDEX_FILE", idx_path.as_str())];
+    run_git_env(dir, &["read-tree", before], &env).await?;
+    for (path, patch) in patches {
+        let (stats, _) =
+            run_git_stdin_env(dir, &["apply", "--numstat", "-z", "-"], patch, &env).await?;
+        let parsed_path = stats
+            .strip_suffix('\0')
+            .and_then(|line| line.splitn(3, '\t').nth(2));
+        if parsed_path != Some(path.as_str()) {
+            return Err("Recorded edit does not match its file path".into());
+        }
+        let (_, report) = run_git_stdin_env(
+            dir,
+            &[
+                "-c",
+                "apply.ignoreWhitespace=no",
+                "apply",
+                "--cached",
+                "--verbose",
+                "--whitespace=nowarn",
+                "-",
+            ],
+            patch,
+            &env,
+        )
+        .await
+        .map_err(|error| {
+            format!("Cannot attribute the edit against the turn's starting files: {error}")
+        })?;
+        if report.contains("(offset ") {
+            return Err(
+                "Cannot attribute the edit because its recorded location moved during the turn"
+                    .into(),
+            );
+        }
+    }
+    let attributed_after = run_git_env(dir, &["write-tree"], &env).await?;
+    let patch = run_git_env(
+        dir,
+        &[
+            "diff",
+            "--full-index",
+            "--binary",
+            "--no-renames",
+            "--no-textconv",
+            "--no-ext-diff",
+            before,
+            attributed_after.trim(),
+        ],
+        &[],
+    )
+    .await?;
+    if patch.is_empty() {
+        return Err("The recorded edits made no net changes".into());
+    }
+    run_git_env(dir, &["read-tree", current], &env).await?;
+    run_git_stdin_env(
+        dir,
+        &[
+            "-c",
+            "apply.ignoreWhitespace=no",
+            "apply",
+            "--cached",
+            "--3way",
+            "--reverse",
+            "--whitespace=nowarn",
+            "-",
+        ],
+        &patch,
+        &env,
+    )
+    .await
+    .map_err(|error| format!("Revert conflicts with changes in the current checkout: {error}"))?;
+    run_git_env(dir, &["write-tree"], &env)
+        .await
+        .map(|tree| tree.trim().to_owned())
+}
+
+#[tauri::command]
+pub async fn checkpoint_revert_turn(
+    app: AppHandle,
+    project_path: String,
+    thread_id: String,
+    message_id: String,
+    expected_working_tree: String,
+) -> Result<RestoreCheckpointResult, String> {
+    let _gate = RESTORE_GATE.lock().await;
+    let _writes = super::fs::PROJECT_WRITES.lock().await;
+    let project = super::fs::require_open_project(&app.state(), &project_path)?;
+    let store = app
+        .state::<super::agent::AgentManagerState>()
+        .get_store(&app)
+        .await?;
+    let thread = store
+        .get_thread(&project, &thread_id)
+        .await?
+        .ok_or("Thread not found")?;
+    let root = store.workspace_root(&project, &thread.summary)?;
+    let dir = root.to_str().ok_or("Invalid checkout path")?;
+    ensure_git_repo(dir).await?;
+    require_shared_repository(&project, dir).await?;
+    require_idle_checkout(&app, &project, dir).await?;
+    let lock = repo_lock(&root);
+    let _guard = lock.lock().await;
+    let before_id = format!("turn-{message_id}-before");
+    for phase in ["before", "after"] {
+        let checkpoint =
+            resolve_checkpoint_commit(dir, &format!("turn-{message_id}-{phase}")).await?;
+        let message = run_git_env(dir, &["show", "-s", "--format=%B", &checkpoint], &[]).await?;
+        let metadata: serde_json::Value =
+            serde_json::from_str(&message).map_err(|_| "Invalid turn checkpoint")?;
+        if metadata["type"] != "agentTurn"
+            || metadata["threadId"] != thread_id
+            || metadata["phase"] != phase
+        {
+            return Err("Checkpoint belongs to another turn or thread".into());
+        }
+    }
+    let before = resolve_checkpoint_commit(dir, &before_id).await?;
+    let patches = recorded_edit_patches(&thread, &message_id, dir)?;
+    let index = TempIndexGuard::new();
+    let current = write_working_tree_to_temp_index(dir, &index).await?;
+    require_preview(dir, &expected_working_tree, Some(&current)).await?;
+    let target = invert_recorded_edits(dir, &before, &current, &patches).await?;
+    install_tree(dir, &before_id, &expected_working_tree, &target).await
+}
+
 #[tauri::command]
 pub async fn checkpoint_create_label(
+    app: AppHandle,
+    dir: String,
+    name: String,
+    checkpoint_id: String,
+    message: Option<String>,
+) -> Result<LabelInfo, String> {
+    let (_, dir) = require_open_checkout(&app, &dir).await?;
+    create_label(dir, name, checkpoint_id, message).await
+}
+
+async fn create_label(
     dir: String,
     name: String,
     checkpoint_id: String,
@@ -569,7 +939,12 @@ pub async fn checkpoint_create_label(
 }
 
 #[tauri::command]
-pub async fn checkpoint_list_labels(dir: String) -> Result<Vec<LabelInfo>, String> {
+pub async fn checkpoint_list_labels(app: AppHandle, dir: String) -> Result<Vec<LabelInfo>, String> {
+    let (_, dir) = require_open_checkout(&app, &dir).await?;
+    list_labels(dir).await
+}
+
+async fn list_labels(dir: String) -> Result<Vec<LabelInfo>, String> {
     ensure_git_repo(&dir).await?;
     let out = run_git_env(
         &dir,
@@ -603,7 +978,16 @@ pub async fn checkpoint_list_labels(dir: String) -> Result<Vec<LabelInfo>, Strin
 }
 
 #[tauri::command]
-pub async fn checkpoint_delete_label(dir: String, name: String) -> Result<(), String> {
+pub async fn checkpoint_delete_label(
+    app: AppHandle,
+    dir: String,
+    name: String,
+) -> Result<(), String> {
+    let (_, dir) = require_open_checkout(&app, &dir).await?;
+    delete_label(dir, name).await
+}
+
+async fn delete_label(dir: String, name: String) -> Result<(), String> {
     ensure_git_repo(&dir).await?;
     validate_ref_component(&name, "label name")?;
     run_git_env(&dir, &["tag", "-d", &name], &[]).await?;
@@ -637,15 +1021,38 @@ fn validate_single_hunk_patch(patch: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn checkpoint_reverse_hunk(dir: String, patch: String) -> Result<(), String> {
+pub async fn checkpoint_reverse_hunk(
+    app: AppHandle,
+    dir: String,
+    patch: String,
+    expected_working_tree: String,
+) -> Result<(), String> {
+    let _gate = RESTORE_GATE.lock().await;
+    let _writes = super::fs::PROJECT_WRITES.lock().await;
+    let (project, dir) = require_open_checkout(&app, &dir).await?;
+    require_idle_checkout(&app, &project, &dir).await?;
+    reverse_hunk(dir, patch, expected_working_tree).await
+}
+
+async fn reverse_hunk(
+    dir: String,
+    patch: String,
+    expected_working_tree: String,
+) -> Result<(), String> {
     let repo_root = ensure_git_repo(&dir).await?;
     validate_single_hunk_patch(&patch)?;
     let lock = repo_lock(&repo_root);
     let _guard = lock.lock().await;
-    run_git_stdin(&dir, &["apply", "--reverse", "--check", "-"], &patch)
+    let index = TempIndexGuard::new();
+    let current = write_working_tree_to_temp_index(&dir, &index).await?;
+    require_preview(&dir, &expected_working_tree, Some(&current)).await?;
+    let path = index.path_str();
+    let env = [("GIT_INDEX_FILE", path.as_str())];
+    run_git_stdin_env(&dir, &["apply", "--cached", "--reverse", "-"], &patch, &env)
         .await
-        .map_err(|e| format!("Patch check failed: {e}"))?;
-    run_git_stdin(&dir, &["apply", "--reverse", "-"], &patch).await?;
+        .map_err(|error| format!("Hunk conflicts with the current checkout: {error}"))?;
+    let target = run_git_env(&dir, &["write-tree"], &env).await?;
+    install_tree(&dir, "reviewed hunk", &expected_working_tree, target.trim()).await?;
     Ok(())
 }
 
@@ -690,6 +1097,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reverse_turn_preserves_another_writers_edits_and_refuses_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dunce::canonicalize(dir.path()).unwrap();
+        let root = path.to_str().unwrap();
+        run_git_env(root, &["init"], &[]).await.unwrap();
+        let original = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
+        fs::write(path.join("main.tex"), original).unwrap();
+        let before = write_working_tree_to_temp_index(root, &TempIndexGuard::new())
+            .await
+            .unwrap();
+        let patch = recorded_edit_patch(
+            root,
+            "main.tex",
+            "@@ -1,4 +1,4 @@\n one\n-two\n+agent\n three\n four\n",
+        )
+        .unwrap();
+
+        fs::write(
+            path.join("main.tex"),
+            original.replace("two", "agent").replace("nine", "user"),
+        )
+        .unwrap();
+        fs::write(path.join("another.tex"), "other thread").unwrap();
+        let current = write_working_tree_to_temp_index(root, &TempIndexGuard::new())
+            .await
+            .unwrap();
+        let target = invert_recorded_edits(root, &before, &current, std::slice::from_ref(&patch))
+            .await
+            .unwrap();
+        let expected = compute_working_tree_identity(root, Some(&current))
+            .await
+            .unwrap();
+        run_git_env(root, &["config", "user.name", "Test"], &[])
+            .await
+            .unwrap();
+        run_git_env(root, &["config", "user.email", "test@example.com"], &[])
+            .await
+            .unwrap();
+        install_tree(root, "turn", &expected, &target)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(path.join("main.tex")).unwrap(),
+            original.replace("nine", "user")
+        );
+        assert_eq!(
+            fs::read_to_string(path.join("another.tex")).unwrap(),
+            "other thread"
+        );
+
+        let intervening = original.replace("two", "intervening edit");
+        fs::write(path.join("main.tex"), &intervening).unwrap();
+        let current = write_working_tree_to_temp_index(root, &TempIndexGuard::new())
+            .await
+            .unwrap();
+        let error = invert_recorded_edits(root, &before, &current, &[patch])
+            .await
+            .unwrap_err();
+        assert!(error.contains("conflicts"));
+        assert_eq!(
+            fs::read_to_string(path.join("main.tex")).unwrap(),
+            intervening
+        );
+        assert!(recorded_edit_patch(root, "../secret.tex", "@@ -1 +1 @@\n-a\n+b\n").is_err());
+    }
+
+    #[tokio::test]
     async fn checkpoint_refs_are_local_to_each_git_checkout() {
         let project = setup_test_repo();
         let worktree = project.with_extension("worktree");
@@ -703,19 +1177,22 @@ mod tests {
         .await
         .unwrap();
 
-        checkpoint_create(project_path.clone(), Some("local".into()), None)
+        create_checkpoint(project_path.clone(), Some("local".into()), None)
             .await
             .unwrap();
-        checkpoint_create(worktree_path.clone(), Some("other".into()), None)
+        require_shared_repository(&project_path, &worktree_path)
             .await
             .unwrap();
-        let local = checkpoint_list(project_path.clone()).await.unwrap();
-        let other = checkpoint_list(worktree_path.clone()).await.unwrap();
+        create_checkpoint(worktree_path.clone(), Some("other".into()), None)
+            .await
+            .unwrap();
+        let local = list_checkpoints(project_path.clone()).await.unwrap();
+        let other = list_checkpoints(worktree_path.clone()).await.unwrap();
         assert_eq!(local.len(), 1);
         assert_eq!(local[0].id, "local");
         assert_eq!(other.len(), 1);
         assert_eq!(other[0].id, "other");
-        assert!(checkpoint_diff(project_path.clone(), "other".into(), None)
+        assert!(diff_checkpoints(project_path.clone(), "other".into(), None)
             .await
             .is_err());
 
@@ -747,7 +1224,7 @@ mod tests {
             .await
             .unwrap();
 
-        let _cp1 = checkpoint_create(dir_str.clone(), Some("turn-1".into()), None)
+        let _cp1 = create_checkpoint(dir_str.clone(), Some("turn-1".into()), None)
             .await
             .unwrap();
 
@@ -767,26 +1244,21 @@ mod tests {
         fs::write(dir.join("ignored.log"), "ignored updated\n").unwrap();
 
         // Diff against working tree
-        let diff = checkpoint_diff(dir_str.clone(), "turn-1".into(), None)
+        let diff = diff_checkpoints(dir_str.clone(), "turn-1".into(), None)
             .await
             .unwrap();
         assert!(diff.diff_text.contains("new_untracked.tex"));
         assert!(diff.diff_text.contains("mutated"));
 
         // Stale working tree identity should be rejected
-        let stale_err = checkpoint_restore(
-            dir_str.clone(),
-            "turn-1".into(),
-            Some("stale-identity".into()),
-        )
-        .await;
+        let stale_err =
+            restore_snapshot(dir_str.clone(), "turn-1".into(), "stale-identity".into()).await;
         assert!(stale_err.is_err());
 
         // Restore with current working tree identity
-        let restored =
-            checkpoint_restore(dir_str.clone(), "turn-1".into(), Some(diff.working_tree))
-                .await
-                .unwrap();
+        let restored = restore_snapshot(dir_str.clone(), "turn-1".into(), diff.working_tree)
+            .await
+            .unwrap();
         assert_eq!(restored.restored_id, "turn-1");
         assert_eq!(
             fs::read_to_string(dir.join("main.tex")).unwrap(),
@@ -800,10 +1272,13 @@ mod tests {
         );
 
         // Safety checkpoint can restore back to mutated state
-        let _undo =
-            checkpoint_restore(dir_str.clone(), restored.safety_checkpoint.id.clone(), None)
-                .await
-                .unwrap();
+        let _undo = restore_snapshot(
+            dir_str.clone(),
+            restored.safety_checkpoint.id.clone(),
+            compute_working_tree_identity(&dir_str, None).await.unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             fs::read_to_string(dir.join("main.tex")).unwrap(),
             "hello\nmutated\n"
@@ -818,10 +1293,10 @@ mod tests {
         let dir = setup_test_repo();
         let dir_str = dir.to_string_lossy().to_string();
 
-        let cp = checkpoint_create(dir_str.clone(), Some("v1".into()), Some("snap".into()))
+        let cp = create_checkpoint(dir_str.clone(), Some("v1".into()), Some("snap".into()))
             .await
             .unwrap();
-        let label = checkpoint_create_label(
+        let label = create_label(
             dir_str.clone(),
             "submission-1".into(),
             cp.id.clone(),
@@ -831,20 +1306,17 @@ mod tests {
         .unwrap();
         assert_eq!(label.name, "submission-1");
 
-        let labels = checkpoint_list_labels(dir_str.clone()).await.unwrap();
+        let labels = list_labels(dir_str.clone()).await.unwrap();
         assert_eq!(labels.len(), 1);
 
-        checkpoint_delete_label(dir_str.clone(), "submission-1".into())
+        delete_label(dir_str.clone(), "submission-1".into())
             .await
             .unwrap();
-        assert!(checkpoint_list_labels(dir_str.clone())
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(list_labels(dir_str.clone()).await.unwrap().is_empty());
 
         // Unsafe ref validation
         assert!(
-            checkpoint_create(dir_str.clone(), Some("../bad".into()), None)
+            create_checkpoint(dir_str.clone(), Some("../bad".into()), None)
                 .await
                 .is_err()
         );
@@ -854,26 +1326,36 @@ mod tests {
         let patch = run_git_env(&dir_str, &["diff", "main.tex"], &[])
             .await
             .unwrap();
-        checkpoint_reverse_hunk(dir_str.clone(), patch)
-            .await
-            .unwrap();
+        reverse_hunk(
+            dir_str.clone(),
+            patch,
+            compute_working_tree_identity(&dir_str, None).await.unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             fs::read_to_string(dir.join("main.tex")).unwrap(),
             "hello\nworld\n"
         );
 
         // Invalid patch fails check without modifying files
-        assert!(
-            checkpoint_reverse_hunk(dir_str.clone(), "not a patch".into())
-                .await
-                .is_err()
-        );
+        assert!(reverse_hunk(
+            dir_str.clone(),
+            "not a patch".into(),
+            compute_working_tree_identity(&dir_str, None).await.unwrap()
+        )
+        .await
+        .is_err());
 
         // Multi-hunk patch is rejected
         let multi_hunk = "diff --git a/main.tex b/main.tex\n--- a/main.tex\n+++ b/main.tex\n@@ -1,1 +1,1 @@\n-a\n+b\n@@ -5,1 +5,1 @@\n-c\n+d\n";
-        assert!(checkpoint_reverse_hunk(dir_str, multi_hunk.into())
-            .await
-            .is_err());
+        assert!(reverse_hunk(
+            dir_str.clone(),
+            multi_hunk.into(),
+            compute_working_tree_identity(&dir_str, None).await.unwrap()
+        )
+        .await
+        .is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -897,7 +1379,7 @@ mod tests {
             .output()
             .unwrap();
 
-        let cp1 = checkpoint_create(dir_str.clone(), Some("base".into()), None)
+        let cp1 = create_checkpoint(dir_str.clone(), Some("base".into()), None)
             .await
             .unwrap();
         // Tracked ignored file must be in the checkpoint tree
@@ -912,14 +1394,13 @@ mod tests {
 
         // Mutate main.tex and generate diff
         fs::write(dir.join("main.tex"), "hello\nedit1\n").unwrap();
-        let diff = checkpoint_diff(dir_str.clone(), "base".into(), None)
+        let diff = diff_checkpoints(dir_str.clone(), "base".into(), None)
             .await
             .unwrap();
 
         // External edit happens after diff was generated
         fs::write(dir.join("main.tex"), "hello\nexternal edit\n").unwrap();
-        let stale_res =
-            checkpoint_restore(dir_str.clone(), "base".into(), Some(diff.working_tree)).await;
+        let stale_res = restore_snapshot(dir_str.clone(), "base".into(), diff.working_tree).await;
         assert!(stale_res.is_err());
 
         // Now test restore guard: if target checkpoint has a path that is currently an ignored file
@@ -930,7 +1411,7 @@ mod tests {
             .output()
             .unwrap();
         let _cp_with_conflict =
-            checkpoint_create(dir_str.clone(), Some("with-conflict".into()), None)
+            create_checkpoint(dir_str.clone(), Some("with-conflict".into()), None)
                 .await
                 .unwrap();
         std::process::Command::new("git")
@@ -945,15 +1426,20 @@ mod tests {
         .unwrap();
         fs::write(dir.join("conflict.log"), "local ignored must survive\n").unwrap();
 
-        let before_cps = checkpoint_list(dir_str.clone()).await.unwrap().len();
-        let restore_err = checkpoint_restore(dir_str.clone(), "with-conflict".into(), None).await;
+        let before_cps = list_checkpoints(dir_str.clone()).await.unwrap().len();
+        let restore_err = restore_snapshot(
+            dir_str.clone(),
+            "with-conflict".into(),
+            compute_working_tree_identity(&dir_str, None).await.unwrap(),
+        )
+        .await;
         assert!(restore_err.is_err());
         assert_eq!(
             fs::read_to_string(dir.join("conflict.log")).unwrap(),
             "local ignored must survive\n"
         );
         // Safety checkpoint was still created and is reachable
-        let after_cps = checkpoint_list(dir_str).await.unwrap().len();
+        let after_cps = list_checkpoints(dir_str).await.unwrap().len();
         assert_eq!(after_cps, before_cps + 1);
 
         let _ = fs::remove_dir_all(&dir);

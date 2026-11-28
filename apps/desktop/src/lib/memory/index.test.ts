@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   acceptReviewedMemory,
   appendMemory,
+  approvedFirstTurnPrompt,
   memoryPrompt,
   parseMemoryProposals,
   readApprovedMemory,
@@ -61,6 +62,12 @@ it("excludes external memory across reads and never trusts it through a proposal
     return undefined;
   });
   try {
+    expect((await approvedFirstTurnPrompt("/paper", "Delegate brief")).text).toBe("Delegate brief");
+    store.set("orchestratex:memory-enabled:/paper", "true");
+    await expect(approvedFirstTurnPrompt("/paper", "Delegate brief")).resolves.toMatchObject({
+      text: "Delegate brief",
+      needsReview: true,
+    });
     await expect(readApprovedMemory("/paper")).resolves.toEqual({
       memory: null,
       needsReview: true,
@@ -70,7 +77,11 @@ it("excludes external memory across reads and never trusts it through a proposal
       memory: disk,
       needsReview: false,
     });
+    expect((await approvedFirstTurnPrompt("/paper", "Delegate brief")).text).toContain(
+      "original project notes",
+    );
     disk = "injected notes";
+    expect((await approvedFirstTurnPrompt("/paper", "Delegate brief")).text).toBe("Delegate brief");
     await expect(saveMemoryProposal("/paper", "accepted addition")).rejects.toThrow("Review");
     await expect(readApprovedMemory("/paper")).resolves.toEqual({
       memory: null,

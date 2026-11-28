@@ -25,6 +25,19 @@ describe("FigurePreviewChip", () => {
     expect(html).not.toContain("too large to preview");
   });
 
+  it("loads thumbnails from the thread worktree and offers an in-place preview", () => {
+    const html = renderToStaticMarkup(
+      createElement(FigurePreviewChip, {
+        path: "figures/plot.png",
+        figureRoot: "/worktrees/thread",
+        showThumbnail: true,
+        worktree: true,
+      }),
+    );
+    expect(html).toContain("project-asset://localhost/%2Fworktrees%2Fthread%2Ffigures%2Fplot.png");
+    expect(html).toContain('aria-expanded="false"');
+  });
+
   it("renders a filename chip with too large to preview when oversized", () => {
     const html = renderToStaticMarkup(
       createElement(FigurePreviewChip, {

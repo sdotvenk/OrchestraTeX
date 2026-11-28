@@ -20,6 +20,17 @@ export function memoryPrompt(content: string, memory: string, first: boolean, en
     truncated,
   };
 }
+export async function approvedFirstTurnPrompt(project: string, content: string) {
+  const { memory, needsReview } = memoryEnabled(project)
+    ? await readApprovedMemory(project)
+    : { memory: null, needsReview: false };
+  const result =
+    memory === null
+      ? { text: content, truncated: false }
+      : memoryPrompt(content, memory, true, true);
+  return { ...result, needsReview };
+}
+
 export type MemorySegment = { type: "text" | "proposal"; text: string; offset: number };
 export function parseMemoryProposals(text: string): MemorySegment[] {
   const segments: MemorySegment[] = [];

@@ -811,7 +811,8 @@ pub async fn spawn_claude_session(
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let _ = app_err.emit(
+                let _ = app_err.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::ProviderLog {
                         provider_id: AgentProviderId::Claude,
@@ -867,7 +868,8 @@ pub async fn spawn_claude_session(
                                 })
                                 .await
                             {
-                                let _ = app_out.emit(
+                                let _ = app_out.emit_to(
+                                    "main",
                                     "agent-event",
                                     AgentStreamEvent::ThreadUpdated {
                                         thread: updated.summary,
@@ -924,7 +926,8 @@ pub async fn spawn_claude_session(
                             })
                             .collect();
                         if !parsed.is_empty() {
-                            let _ = app_out.emit(
+                            let _ = app_out.emit_to(
+                                "main",
                                 "agent-event",
                                 AgentStreamEvent::CommandsUpdated {
                                     provider_id: AgentProviderId::Claude,
@@ -966,7 +969,8 @@ pub async fn spawn_claude_session(
                             streamed_parts.start_step(&current_step_key);
                             if let Some(u) = ev.get("message").and_then(|m| m.get("usage")) {
                                 apply_claude_usage(&mut last_usage, u);
-                                let _ = app_out.emit(
+                                let _ = app_out.emit_to(
+                                    "main",
                                     "agent-event",
                                     AgentStreamEvent::TokenUsageUpdated {
                                         thread_id: thread_id.clone(),
@@ -1006,7 +1010,8 @@ pub async fn spawn_claude_session(
                                             parent_tool_call_id: parent_tool_use_id.clone(),
                                         },
                                     );
-                                    let _ = app_out.emit(
+                                    let _ = app_out.emit_to(
+                                        "main",
                                         "agent-event",
                                         AgentStreamEvent::PartUpdated {
                                             thread_id: thread_id.clone(),
@@ -1038,7 +1043,8 @@ pub async fn spawn_claude_session(
                                             parent_tool_call_id: parent_tool_use_id.clone(),
                                         },
                                     );
-                                    let _ = app_out.emit(
+                                    let _ = app_out.emit_to(
+                                        "main",
                                         "agent-event",
                                         AgentStreamEvent::PartUpdated {
                                             thread_id: thread_id.clone(),
@@ -1089,7 +1095,8 @@ pub async fn spawn_claude_session(
                                             parent_tool_call_id: parent_tool_use_id.clone(),
                                         },
                                     );
-                                    let _ = app_out.emit(
+                                    let _ = app_out.emit_to(
+                                        "main",
                                         "agent-event",
                                         AgentStreamEvent::PartUpdated {
                                             thread_id: thread_id.clone(),
@@ -1127,7 +1134,8 @@ pub async fn spawn_claude_session(
                                                     },
                                                 )
                                                 .await;
-                                            let _ = app_out.emit(
+                                            let _ = app_out.emit_to(
+                                                "main",
                                                 "agent-event",
                                                 AgentStreamEvent::PartDelta {
                                                     thread_id: thread_id.clone(),
@@ -1159,7 +1167,8 @@ pub async fn spawn_claude_session(
                                                     },
                                                 )
                                                 .await;
-                                            let _ = app_out.emit(
+                                            let _ = app_out.emit_to(
+                                                "main",
                                                 "agent-event",
                                                 AgentStreamEvent::PartDelta {
                                                     thread_id: thread_id.clone(),
@@ -1210,7 +1219,8 @@ pub async fn spawn_claude_session(
                                                     ThreadStore::set_tasks(t, tasks.clone());
                                                 })
                                                 .await;
-                                            let _ = app_out.emit(
+                                            let _ = app_out.emit_to(
+                                                "main",
                                                 "agent-event",
                                                 AgentStreamEvent::PlanUpdated {
                                                     thread_id: thread_id.clone(),
@@ -1240,7 +1250,8 @@ pub async fn spawn_claude_session(
                                                 );
                                             })
                                             .await;
-                                        let _ = app_out.emit(
+                                        let _ = app_out.emit_to(
+                                            "main",
                                             "agent-event",
                                             AgentStreamEvent::PartUpdated {
                                                 thread_id: thread_id.clone(),
@@ -1255,7 +1266,8 @@ pub async fn spawn_claude_session(
                         "message_delta" => {
                             if let Some(u) = ev.get("usage") {
                                 apply_claude_usage(&mut last_usage, u);
-                                let _ = app_out.emit(
+                                let _ = app_out.emit_to(
+                                    "main",
                                     "agent-event",
                                     AgentStreamEvent::TokenUsageUpdated {
                                         thread_id: thread_id.clone(),
@@ -1408,7 +1420,8 @@ pub async fn spawn_claude_session(
                         }
 
                         if usage_updated {
-                            let _ = app_out.emit(
+                            let _ = app_out.emit_to(
+                                "main",
                                 "agent-event",
                                 AgentStreamEvent::TokenUsageUpdated {
                                     thread_id: thread_id.clone(),
@@ -1417,7 +1430,8 @@ pub async fn spawn_claude_session(
                             );
                         }
                         if let Some(tasks) = updated_tasks {
-                            let _ = app_out.emit(
+                            let _ = app_out.emit_to(
+                                "main",
                                 "agent-event",
                                 AgentStreamEvent::PlanUpdated {
                                     thread_id: thread_id.clone(),
@@ -1426,7 +1440,8 @@ pub async fn spawn_claude_session(
                             );
                         }
                         for part in parts_to_upsert {
-                            let _ = app_out.emit(
+                            let _ = app_out.emit_to(
+                                "main",
                                 "agent-event",
                                 AgentStreamEvent::PartUpdated {
                                     thread_id: thread_id.clone(),
@@ -1523,7 +1538,8 @@ pub async fn spawn_claude_session(
                                     })
                                     .await;
                                 for part in parts_to_upsert {
-                                    let _ = app_out.emit(
+                                    let _ = app_out.emit_to(
+                                        "main",
                                         "agent-event",
                                         AgentStreamEvent::PartUpdated {
                                             thread_id: thread_id.clone(),
@@ -1548,7 +1564,8 @@ pub async fn spawn_claude_session(
                             .await
                             .insert(AgentProviderId::Claude, snapshot.clone());
                         save_claude_rate_limits(&app_out, &snapshot).await;
-                        let _ = app_out.emit(
+                        let _ = app_out.emit_to(
+                            "main",
                             "agent-event",
                             AgentStreamEvent::RateLimitsUpdated {
                                 provider_id: AgentProviderId::Claude,
@@ -1568,14 +1585,16 @@ pub async fn spawn_claude_session(
                                 t.summary.status = "waiting_input".to_string();
                             })
                             .await;
-                        let _ = app_out.emit(
+                        let _ = app_out.emit_to(
+                            "main",
                             "agent-event",
                             AgentStreamEvent::InteractionRequested {
                                 thread_id: thread_id.clone(),
                                 interaction,
                             },
                         );
-                        let _ = app_out.emit(
+                        let _ = app_out.emit_to(
+                            "main",
                             "agent-event",
                             AgentStreamEvent::TurnStatus {
                                 thread_id: thread_id.clone(),
@@ -1691,7 +1710,8 @@ pub async fn spawn_claude_session(
                     }
 
                     if let Some((mid, part)) = emitted_fallback_part {
-                        let _ = app_out.emit(
+                        let _ = app_out.emit_to(
+                            "main",
                             "agent-event",
                             AgentStreamEvent::PartUpdated {
                                 thread_id: thread_id.clone(),
@@ -1704,14 +1724,16 @@ pub async fn spawn_claude_session(
                     active_blocks.clear();
                     step_seq = 0;
                     current_step_key = String::from("s0");
-                    let _ = app_out.emit(
+                    let _ = app_out.emit_to(
+                        "main",
                         "agent-event",
                         AgentStreamEvent::TokenUsageUpdated {
                             thread_id: thread_id.clone(),
                             usage: last_usage.clone(),
                         },
                     );
-                    let _ = app_out.emit(
+                    let _ = app_out.emit_to(
+                        "main",
                         "agent-event",
                         AgentStreamEvent::TurnStatus {
                             thread_id: thread_id.clone(),
@@ -1752,7 +1774,8 @@ pub async fn spawn_claude_session(
                     ThreadStore::set_pending_interaction(t, None);
                 })
                 .await;
-            let _ = app_out.emit(
+            let _ = app_out.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: thread_id.clone(),
@@ -1845,7 +1868,8 @@ async fn ensure_active_assistant_message(
             t.summary.status = "running".to_string();
         })
         .await;
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::MessageAdded {
             thread_id: thread_id.to_string(),

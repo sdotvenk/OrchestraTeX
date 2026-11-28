@@ -109,7 +109,7 @@ const IGNORED_DIRS: &[&str] = &[
 
 const DEBOUNCE_MS: u64 = 100;
 const DEFAULT_TEXT_ENCODING: &str = "utf-8";
-static PROJECT_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static PROJECT_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn ensure_utf8_encoding(encoding: Option<&str>) -> Result<(), String> {
     let requested = encoding.unwrap_or(DEFAULT_TEXT_ENCODING).trim();
@@ -304,23 +304,51 @@ pub async fn set_project_path(
     }))
 }
 
-pub(crate) fn resolve_project_asset_path(
+pub(crate) async fn resolve_project_asset_path(
     app: &AppHandle,
     path: &Path,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<(PathBuf, PathBuf), String> {
     let state = app.state::<Mutex<ProjectState>>();
-    let state = state.lock().map_err(|e| e.to_string())?;
-    let project = state.project_path.as_deref().ok_or("No project open")?;
-    ensure_project_identity(Path::new(project))?;
-    let validated = canonical_project_path(path, project)?;
-    if !state
-        .asset_scope
-        .as_ref()
-        .is_some_and(|scope| scope.is_allowed(&validated))
+    let project = open_project_path(&state)?;
+    let main = Path::new(&project);
+    let (root, relative) = if let Ok(relative) = path.strip_prefix(main) {
+        if !state
+            .lock()
+            .map_err(|e| e.to_string())?
+            .asset_scope
+            .as_ref()
+            .is_some_and(|scope| scope.is_allowed(path))
+        {
+            return Err("Asset is outside the current project scope".into());
+        }
+        (main.to_path_buf(), relative.to_path_buf())
+    } else {
+        let store = app
+            .state::<super::agent::AgentManagerState>()
+            .get_store(app)
+            .await?;
+        let mut resolved = None;
+        for thread in store.list_threads(&project).await? {
+            if let Some(workspace) = thread.workspace_path.as_deref() {
+                if let Ok(relative) = path.strip_prefix(workspace) {
+                    resolved = Some((
+                        store.workspace_root(&project, &thread)?,
+                        relative.to_path_buf(),
+                    ));
+                    break;
+                }
+            }
+        }
+        resolved.ok_or("Asset is outside the current project scope")?
+    };
+    if relative
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
     {
-        return Err("Asset is outside the current project scope".into());
+        return Err("Git metadata is outside the asset scope".into());
     }
-    Ok(validated)
+    require_open_project(&state, &project)?;
+    Ok((root, relative))
 }
 
 pub(crate) fn open_project_path(state: &Mutex<ProjectState>) -> Result<String, String> {
@@ -459,9 +487,11 @@ fn is_comment_source(path: &str) -> bool {
 
 #[tauri::command]
 pub async fn read_review_file(
+    app: AppHandle,
     state: tauri::State<'_, Mutex<ProjectState>>,
     project_path: String,
     path: String,
+    thread_id: Option<String>,
 ) -> Result<Option<String>, String> {
     let limit = match path.as_str() {
         ".orchestratex/comments.json" | ".orchestratex/memory.md" => 1024 * 1024,
@@ -469,8 +499,15 @@ pub async fn read_review_file(
         _ => return Err("Invalid review file path".into()),
     };
     let project = require_open_project(&state, &project_path)?;
+    let root = match thread_id {
+        Some(id) if is_comment_source(&path) => {
+            super::agent::thread_workspace(&app, &project, &id).await?
+        }
+        Some(_) => return Err("Only comment sources may be read from thread worktrees".into()),
+        None => PathBuf::from(project),
+    };
     tokio::task::spawn_blocking(move || {
-        match read_bounded_project_file_inner(Path::new(&project), Path::new(&path), limit) {
+        match read_bounded_project_file_inner(&root, Path::new(&path), limit) {
             Ok(bytes) => String::from_utf8(bytes)
                 .map(Some)
                 .map_err(|e| e.to_string()),
@@ -581,11 +618,7 @@ pub(crate) fn read_bounded_project_file(
     read_bounded_project_file_inner(project, relative, limit).map_err(|e| e.to_string())
 }
 
-fn read_bounded_project_file_inner(
-    project: &Path,
-    relative: &Path,
-    limit: u64,
-) -> io::Result<Vec<u8>> {
+pub(crate) fn open_project_regular_file(project: &Path, relative: &Path) -> io::Result<File> {
     if relative.as_os_str().is_empty()
         || relative
             .components()
@@ -595,7 +628,15 @@ fn read_bounded_project_file_inner(
     }
     let root = open_absolute_directory(project)?;
     let (parent, name) = open_file_parent(&root, relative, false)?;
-    let file = open_regular_file(&parent, name, OpenOptions::new().read(true))?;
+    open_regular_file(&parent, name, OpenOptions::new().read(true))
+}
+
+fn read_bounded_project_file_inner(
+    project: &Path,
+    relative: &Path,
+    limit: u64,
+) -> io::Result<Vec<u8>> {
+    let file = open_project_regular_file(project, relative)?;
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -1462,7 +1503,9 @@ pub fn watch_directory(
                         kind: event_kind_to_string(&event.kind).to_string(),
                     };
 
-                    app_handle.emit("file-changed", change_event).ok();
+                    app_handle
+                        .emit_to("main", "file-changed", change_event)
+                        .ok();
                 }
             }
         },

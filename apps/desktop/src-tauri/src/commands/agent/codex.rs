@@ -146,7 +146,8 @@ impl CodexClient {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    let _ = app_err.emit(
+                    let _ = app_err.emit_to(
+                        "main",
                         "agent-event",
                         AgentStreamEvent::ProviderLog {
                             provider_id: AgentProviderId::Codex,
@@ -409,7 +410,8 @@ impl CodexClient {
             })
             .await
         {
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::ThreadUpdated {
                     thread: updated.summary,
@@ -981,7 +983,8 @@ async fn ensure_codex_assistant_msg(
             t.summary.status = "running".to_string();
         })
         .await;
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::MessageAdded {
             thread_id: local_tid.to_string(),
@@ -1020,7 +1023,8 @@ async fn handle_codex_notification(
                     .lock()
                     .await
                     .insert(AgentProviderId::Codex, snapshot.clone());
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::RateLimitsUpdated {
                         provider_id: AgentProviderId::Codex,
@@ -1059,7 +1063,8 @@ async fn handle_codex_notification(
                     )
                     .await;
                 }
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::TurnStatus {
                         thread_id: local_tid,
@@ -1125,7 +1130,8 @@ async fn handle_codex_notification(
                     .await;
                 }
 
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::TurnStatus {
                         thread_id: local_tid,
@@ -1139,7 +1145,8 @@ async fn handle_codex_notification(
                 let app_rl = app.clone();
                 tokio::spawn(async move {
                     if let Ok(snapshot) = client_rl.read_rate_limits().await {
-                        let _ = app_rl.emit(
+                        let _ = app_rl.emit_to(
+                            "main",
                             "agent-event",
                             AgentStreamEvent::RateLimitsUpdated {
                                 provider_id: AgentProviderId::Codex,
@@ -1180,7 +1187,8 @@ async fn handle_codex_notification(
                             ThreadStore::set_usage(t, usage.clone());
                         })
                         .await;
-                    let _ = app.emit(
+                    let _ = app.emit_to(
+                        "main",
                         "agent-event",
                         AgentStreamEvent::TokenUsageUpdated {
                             thread_id: local_tid,
@@ -1204,7 +1212,8 @@ async fn handle_codex_notification(
                             ThreadStore::set_tasks(t, tasks.clone());
                         })
                         .await;
-                    let _ = app.emit(
+                    let _ = app.emit_to(
+                        "main",
                         "agent-event",
                         AgentStreamEvent::PlanUpdated {
                             thread_id: local_tid,
@@ -1255,7 +1264,8 @@ async fn handle_codex_notification(
                         }
                     })
                     .await;
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::PartUpdated {
                         thread_id: local_tid,
@@ -1291,7 +1301,8 @@ async fn handle_codex_notification(
                 .to_string();
             if let Some((local_tid, _)) = client.codex_to_local.lock().await.get(codex_tid).cloned()
             {
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::TurnStatus {
                         thread_id: local_tid,
@@ -1350,7 +1361,8 @@ async fn emit_codex_delta(
         })
         .await;
 
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "agent-event",
         AgentStreamEvent::PartDelta {
             thread_id: local_tid,
@@ -1400,14 +1412,16 @@ async fn handle_codex_server_request(
                         t.summary.status = "waiting_input".to_string();
                     })
                     .await;
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::InteractionRequested {
                         thread_id: local_tid.clone(),
                         interaction,
                     },
                 );
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "agent-event",
                     AgentStreamEvent::TurnStatus {
                         thread_id: local_tid,
@@ -1475,14 +1489,16 @@ async fn handle_codex_server_request(
                     t.summary.status = "waiting_input".to_string();
                 })
                 .await;
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::InteractionRequested {
                     thread_id: local_tid.clone(),
                     interaction,
                 },
             );
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: local_tid,
@@ -1564,14 +1580,16 @@ async fn handle_codex_server_request(
                     t.summary.status = "waiting_input".to_string();
                 })
                 .await;
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::InteractionRequested {
                     thread_id: local_tid.clone(),
                     interaction,
                 },
             );
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: local_tid,

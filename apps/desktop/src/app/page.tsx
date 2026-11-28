@@ -106,6 +106,7 @@ import {
 import { documentStart, filterFigureFiles } from "@/lib/latex/quick-insert";
 import { planRenameReferences } from "@/lib/latex/rename-references";
 import type { LatexDiagnostic, MainFileDetectionResult, SynctexResult } from "@/lib/latex/types";
+import { approvedFirstTurnPrompt } from "@/lib/memory";
 import { pathSync, pathsEqual } from "@/lib/path";
 import { projectDataTrust, readReviewFile, writeReviewFile } from "@/lib/project-data/trust";
 import { useRecentProjects } from "@/lib/recent-projects";
@@ -3314,11 +3315,20 @@ export default function EditorPage() {
   const handleDelegateTask = async ({ providerId, title, prompt }: DelegateTaskInput) => {
     if (!activeWorkspaceThread) throw new Error("Open a parent thread");
     const settings = agentSettings.settings;
+    const { projectPath, id: parentThreadId } = activeWorkspaceThread;
+    const {
+      text: brief,
+      truncated,
+      needsReview,
+    } = await approvedFirstTurnPrompt(projectPath, prompt);
+    if (needsReview)
+      toast("Review project memory before it can be shared with this delegate.", "info");
+    if (truncated) toast("Project memory was truncated to 8 KB.", "info");
     await invoke<AgentThread>("agent_delegate_thread", {
-      projectPath: activeWorkspaceThread.projectPath,
-      parentThreadId: activeWorkspaceThread.id,
+      projectPath,
+      parentThreadId,
       providerId,
-      brief: prompt,
+      brief,
       title,
       model: settings.defaultModelByProvider[providerId],
       reasoningEffort: settings.defaultEffortByProvider[providerId],
@@ -4208,7 +4218,7 @@ export default function EditorPage() {
         return;
       }
       const { sources, missing } = await loadCommentSources(activeItems, (file) =>
-        readReviewFile(projectPath, file),
+        readReviewFile(projectPath, file, thread.summary.id),
       );
       if (missing.length)
         toast(`Warning: skipped comments for missing files: ${missing.join(", ")}`, "info");

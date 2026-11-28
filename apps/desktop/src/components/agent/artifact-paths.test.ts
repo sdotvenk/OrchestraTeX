@@ -9,6 +9,17 @@ describe("artifact paths", () => {
     expect(artifactPath("https://example.com/a.html", "/project")).toBeNull();
     expect(artifactPath("a.pdf", "/project")).toBeNull();
   });
+  it("resolves absolute artifacts against the thread's checkout", () => {
+    const parts = [
+      {
+        type: "text" as const,
+        id: "1",
+        text: "`/worktrees/thread/report.html` `/project/main.html`",
+      },
+    ];
+    expect(findArtifactPaths(parts, "/worktrees/thread")).toEqual(["report.html"]);
+  });
+
   it("finds message references and completed artifact tool paths", () => {
     expect(
       findArtifactPaths(

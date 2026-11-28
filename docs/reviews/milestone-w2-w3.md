@@ -142,3 +142,22 @@ All eight P2 findings are **confirmed at P2**:
 ### Cross-check verification
 
 Ran `cd apps/desktop && /opt/homebrew/bin/pnpm tsc --noEmit && /opt/homebrew/bin/pnpm test` (with `/opt/homebrew/bin` on `PATH`) in the shared checkout after `a70ef1f` landed concurrently: TypeScript passed cleanly and Vitest passed **203 tests across 39 files**. Cargo was skipped as instructed.
+
+## Fix status
+
+Group B is the commit titled **Protect checkpoint restores and thread workspaces**.
+
+| Review finding | Fix or deferral |
+|---|---|
+| Astra P1 #1 and Neon's checkpoint authority expansion | Group B binds checkpoint commands to the active project or a registered worktree of the same Git repository. Restore commands verify the Git preview identity and use a checked two-tree update. Chat reverses recorded Codex text edits through a three-way merge and refuses conflicts or missing evidence. Added, deleted, moved, binary, shell-only, and other providers' edits still need attributable change records. |
+| Astra P1 #2 | Group B preserves a delegate's parent, mode, branch, and effective checkout before dispatch. |
+| Astra P1 #3–4, P2 #1, and Neon missed #1–2 | `81df037` protects comment and memory approval, bounds review input, uses atomic registry writes, and validates native execution and attachment roots. Portable compare-and-swap with unrelated external writers remains deferred. |
+| Astra P1 #5 and #8 | `a70ef1f` fixes scratch write completion and registry queue ordering. |
+| Astra P1 #6 and Neon missed #4–5 | `c92f5f2` hardens proposal builds and TeXpresso processes. Startup cleanup after an app crash and first-class Tectonic offline and untrusted flags remain deferred. |
+| Astra P1 #7 and Neon missed #3 | Group B resolves HTML and figures against the owning thread, opens figure files without following links for GET and HEAD, caps HTML previews at four windows and 32 MiB of cached documents, and targets main-window events. |
+| Astra P2 #2–3 | Group B persists dispatch IDs and completion receipts, retries a failed save, and scopes interruptions and deletion to the originating project and thread. Legacy batches created before receipts can be reopened manually. |
+| Astra P2 #4–7 | Deferred silent attachment delivery and steered attachment persistence, steered checkpoint pairing and capture errors, proposal and handoff thread binding, and TeXpresso availability, repaint and navigation behavior. |
+| Astra P2 #8 and G3 memory | `81df037` includes reviewer replies, omits stale excerpts, and checks persisted first-turn state and approved memory. Group B reads excerpts from the receiving thread's workspace and uses the same memory approval check for delegated first turns. Explicit confirmation for unanchored comments remains deferred. |
+| Neon missed #6 | `c92f5f2` makes Codex review completion independent of `turn/started` delivery. |
+
+The milestone roadmap's remaining acceptance work stays open, including proposal workflow completion, provider and WebView checks, and edit-to-paint measurements.

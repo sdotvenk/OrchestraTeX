@@ -145,19 +145,16 @@ export function ChatTurnDiff({
         fromId: turn.after.id,
         toId: null,
       });
-      if (current.files.length)
-        throw new Error(
-          "The working tree has changed since this turn. Restore it from History instead.",
-        );
       beforeMutation(dir);
-      await invoke("checkpoint_restore", {
-        dir,
-        id: turn.before.id,
+      await invoke("checkpoint_revert_turn", {
+        projectPath: thread.summary.projectPath,
+        threadId,
+        messageId: turn.message.id,
         expectedWorkingTree: current.workingTree,
       });
       setReverted(turn.message.id);
       setError(null);
-      setNotice("Turn reverted. A safety checkpoint was saved in History.");
+      setNotice("Recorded turn edits reverted. A safety checkpoint was saved.");
       onFilesChanged();
     } catch (err) {
       setError(String(err));
@@ -257,7 +254,7 @@ export function ChatTurnDiff({
       {confirm && (
         <ConfirmDialog
           title="Revert turn"
-          message="Restore the project to its state before this turn? This is available only when the working tree still matches the end of the turn. A safety checkpoint will be saved."
+          message="Reverse the recorded edits from this turn? Conflicting changes stop the revert. A safety checkpoint will be saved."
           confirmLabel="Revert turn"
           onConfirm={() => void revert()}
           onCancel={() => setConfirm(false)}

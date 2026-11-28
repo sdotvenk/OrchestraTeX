@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::Path, sync::Mutex};
 use tauri::{
     http::{header, Method, Request, Response, StatusCode},
     webview::{NewWindowResponse, WebviewWindowBuilder},
-    AppHandle, Manager, UriSchemeContext, WebviewUrl, WindowEvent, Wry,
+    AppHandle, Manager, UriSchemeContext, WebviewUrl, Wry,
 };
 use url::Url;
 use uuid::Uuid;
@@ -11,14 +11,26 @@ use uuid::Uuid;
 pub(crate) const SCHEME: &str = "html-artifact";
 const WINDOW_PREFIX: &str = "artifact-";
 const LIMIT: u64 = 5_000_000;
+const MAX_WINDOWS: usize = 4;
+const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
 const RENDERER: &str = include_str!("artifact_preview.js");
 
 #[derive(Default)]
-pub(crate) struct Previews(Mutex<HashMap<String, Preview>>);
+pub(crate) struct Previews(Mutex<HashMap<String, Preview>>, tokio::sync::Mutex<()>);
+
+fn has_preview_capacity(previews: &HashMap<String, Preview>, bytes: usize) -> bool {
+    previews.len() < MAX_WINDOWS
+        && previews
+            .values()
+            .map(|entry| entry.document.len())
+            .sum::<usize>()
+            + bytes
+            <= MAX_CACHED_BYTES
+}
 
 struct Preview {
     project: String,
-    document: Vec<u8>,
+    document: Box<[u8]>,
     nonce: Uuid,
 }
 
@@ -105,7 +117,7 @@ fn response(
                                 preview.nonce
                             ),
                         )
-                        .body(preview.document.clone())
+                        .body(preview.document.to_vec())
                         .expect("valid artifact response");
                 }
             }
@@ -159,7 +171,10 @@ pub(crate) fn close_other_projects(app: &AppHandle, project: &str) {
     }
 }
 
-fn remove_preview(app: &AppHandle, label: &str) {
+pub(crate) fn remove_preview(app: &AppHandle, label: &str) {
+    if !label.starts_with(WINDOW_PREFIX) {
+        return;
+    }
     if let Ok(mut previews) = app.state::<Previews>().0.lock() {
         previews.remove(label);
     }
@@ -171,15 +186,26 @@ pub(crate) async fn open_html_artifact(
     state: tauri::State<'_, Mutex<ProjectState>>,
     project_path: String,
     path: String,
+    thread_id: String,
 ) -> Result<(), String> {
     if open_project_path(&state)? != project_path {
         return Err("The active project changed".into());
     }
     let nonce = Uuid::new_v4();
-    let read_root = project_path.clone();
+    // Serialize construction to bound transient allocation as well as cached bytes.
+    let previews = app.state::<Previews>();
+    let _building = previews.1.lock().await;
+    let has_slot = {
+        let cached = previews.0.lock().map_err(|e| e.to_string())?;
+        has_preview_capacity(&cached, 0)
+    };
+    if !has_slot {
+        return Err("HTML preview capacity reached. Close another preview and try again.".into());
+    }
+    let read_root = super::agent::thread_workspace(&app, &project_path, &thread_id).await?;
     let document = tokio::task::spawn_blocking(move || {
-        let bytes = read_artifact(Path::new(&read_root), Path::new(&path))?;
-        Ok::<_, String>(preview_document(&bytes, nonce))
+        let bytes = read_artifact(&read_root, Path::new(&path))?;
+        Ok::<_, String>(preview_document(&bytes, nonce).into_boxed_slice())
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -191,18 +217,20 @@ pub(crate) async fn open_html_artifact(
         if current.project_path.as_deref() != Some(project_path.as_str()) {
             return Err("The active project changed".into());
         }
-        app.state::<Previews>()
-            .0
-            .lock()
-            .map_err(|error| error.to_string())?
-            .insert(
-                label.clone(),
-                Preview {
-                    project: project_path.clone(),
-                    document,
-                    nonce,
-                },
+        let mut cached = previews.0.lock().map_err(|error| error.to_string())?;
+        if !has_preview_capacity(&cached, document.len()) {
+            return Err(
+                "HTML preview capacity reached. Close another preview and try again.".into(),
             );
+        }
+        cached.insert(
+            label.clone(),
+            Preview {
+                project: project_path.clone(),
+                document,
+                nonce,
+            },
+        );
     }
     let navigation_label = label.clone();
     let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::CustomProtocol(url))
@@ -227,12 +255,6 @@ pub(crate) async fn open_html_artifact(
             error.to_string()
         })?;
 
-    let event_app = app.clone();
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            remove_preview(&event_app, &label);
-        }
-    });
     if open_project_path(&state).as_deref() != Ok(project_path.as_str()) {
         let _ = window.destroy();
         return Err("The active project changed".into());
@@ -249,6 +271,23 @@ mod tests {
     use std::fs;
 
     const LABEL: &str = "artifact-first";
+
+    #[test]
+    fn preview_capacity_checks_windows_and_bytes() {
+        let previews = HashMap::from_iter((0..MAX_WINDOWS).map(|idx| {
+            (
+                idx.to_string(),
+                Preview {
+                    project: "project".into(),
+                    document: Box::default(),
+                    nonce: Uuid::nil(),
+                },
+            )
+        }));
+        assert!(!has_preview_capacity(&previews, 0));
+        assert!(!has_preview_capacity(&HashMap::new(), MAX_CACHED_BYTES + 1));
+        assert!(has_preview_capacity(&HashMap::new(), MAX_CACHED_BYTES));
+    }
 
     #[test]
     fn navigation_accepts_only_the_current_window_address() {
@@ -284,17 +323,21 @@ mod tests {
     #[test]
     fn scheme_serves_only_the_bound_snapshot_in_the_active_project() {
         let nonce = Uuid::nil();
-        let previews = Previews(Mutex::new(HashMap::from([(
-            LABEL.to_owned(),
-            Preview {
-                project: "project".into(),
-                document: preview_document(
-                    b"<h1>Report</h1></div><script>fetch('/private')</script>",
+        let previews = Previews(
+            Mutex::new(HashMap::from([(
+                LABEL.to_owned(),
+                Preview {
+                    project: "project".into(),
+                    document: preview_document(
+                        b"<h1>Report</h1></div><script>fetch('/private')</script>",
+                        nonce,
+                    )
+                    .into_boxed_slice(),
                     nonce,
-                ),
-                nonce,
-            },
-        )])));
+                },
+            )])),
+            Default::default(),
+        );
         let request = |method: Method, uri: &str| {
             Request::builder()
                 .method(method)
