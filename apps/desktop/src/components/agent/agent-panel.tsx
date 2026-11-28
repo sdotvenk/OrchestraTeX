@@ -2,6 +2,7 @@
 
 import type { FileNode } from "@orchestratex/shared";
 import {
+  ArrowLeft,
   ArrowSquareOut,
   Chats,
   GitFork,
@@ -108,7 +109,17 @@ export const AgentPanel = memo(function AgentPanel({
   const projectFiles = useMemo(() => flattenFileNodes(files, projectPath), [files, projectPath]);
 
   const activeThread = agent.activeThread;
+  const activeThreadId = activeThread?.summary.id ?? null;
+  const parentThreadId = activeThread?.summary.parentThreadId ?? null;
+  const parentThread = parentThreadId
+    ? agent.threads.find((thread) => thread.id === parentThreadId)
+    : undefined;
   const activeProvider = agent.activeProviderStatus;
+
+  useEffect(() => {
+    void activeThreadId;
+    setChatTab("conversation");
+  }, [activeThreadId]);
   const currentProviderId =
     activeThread?.summary.providerId ?? activeProvider?.id ?? agentSettings.defaultProvider;
 
@@ -495,23 +506,35 @@ export const AgentPanel = memo(function AgentPanel({
         )}
 
         {chatMode && activeThread && view === "chat" && !readOnly && (
-          <div
-            className="flex border-b border-border px-3 shrink-0"
-            role="tablist"
-            aria-label="Thread views"
-          >
-            {(["conversation", "diff", "subagents"] as const).map((tab) => (
+          <div className="flex items-center border-b border-border px-3 shrink-0">
+            <div className="flex" role="tablist" aria-label="Thread views">
+              {(["conversation", "diff", "subagents"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={chatTab === tab}
+                  onClick={() => setChatTab(tab)}
+                  className={`px-3 py-2 text-xs border-b-2 ${chatTab === tab ? "border-accent text-accent" : "border-transparent text-muted"}`}
+                >
+                  {tab === "conversation" ? "Chat" : tab === "diff" ? "Diff" : "Subagents"}
+                </button>
+              ))}
+            </div>
+            {parentThreadId && (
               <button
-                key={tab}
                 type="button"
-                role="tab"
-                aria-selected={chatTab === tab}
-                onClick={() => setChatTab(tab)}
-                className={`px-3 py-2 text-xs border-b-2 ${chatTab === tab ? "border-accent text-accent" : "border-transparent text-muted"}`}
+                onClick={() => {
+                  void agent.loadThread(parentThreadId).catch(() => {});
+                  setChatTab("conversation");
+                }}
+                title={parentThread ? `Back to ${parentThread.title}` : "Back to parent"}
+                className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted hover:text-foreground hover:bg-subtle transition-colors shrink-0"
               >
-                {tab === "conversation" ? "Chat" : tab === "diff" ? "Diff" : "Subagents"}
+                <ArrowLeft className="size-3" aria-hidden="true" />
+                <span>Back to parent</span>
               </button>
-            ))}
+            )}
           </div>
         )}
 
@@ -580,149 +603,161 @@ export const AgentPanel = memo(function AgentPanel({
               setView("chat");
             }}
           />
-        ) : chatMode &&
-          activeThread &&
-          !readOnly &&
-          chatTab === "diff" &&
-          beforeChatMutation &&
-          onChatFilesChanged ? (
-          <ChatTurnDiff
-            key={activeThread.summary.id}
-            thread={activeThread}
-            beforeMutation={beforeChatMutation}
-            onFilesChanged={onChatFilesChanged}
-          />
-        ) : chatMode && activeThread && !readOnly && chatTab === "subagents" ? (
-          <div className="flex-1 min-h-0 overflow-auto p-4">
-            {agent.threads
-              .filter(
-                (thread) => thread.parentThreadId === activeThread.summary.id && !thread.archived,
-              )
-              .map((thread) => (
-                <button
-                  key={thread.id}
-                  type="button"
-                  className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg hover:bg-subtle text-left text-sm"
-                  onClick={() => {
-                    void agent.loadThread(thread.id);
-                    setChatTab("conversation");
-                  }}
-                >
-                  <span className="truncate">{thread.title}</span>
-                  <span className="text-xs text-muted">{thread.status.replace("_", " ")}</span>
-                </button>
-              ))}
-            {!agent.threads.some(
-              (thread) => thread.parentThreadId === activeThread.summary.id && !thread.archived,
-            ) && <p className="text-sm text-muted">No subagents in this thread.</p>}
-          </div>
         ) : (
           <>
-            <MessageTimeline
-              thread={activeThread}
-              projectPath={projectPath}
-              projectFiles={projectFiles}
-              activeFile={activeFile}
-              onFileClick={onFileClick}
-              onQuickPrompt={handleQuickPrompt}
-              onRespondInteraction={handleRespondInteraction}
-              onStartFromMessage={
-                chatMode && activeThread
-                  ? (id) => {
-                      if (summarizing) return;
-                      setSummarizing(true);
-                      const source = activeThread;
-                      void (async () => {
-                        try {
-                          const seed = await summarizeThreadSeed(source.messages, id, (prompt) =>
-                            agent.runOneShotPrompt(prompt, {
-                              providerId: source.summary.providerId,
-                              model: source.summary.model ?? undefined,
-                            }),
-                          );
-                          const thread = await agent.createThread();
-                          if (thread && seed) setThreadSeed({ id: Date.now(), text: seed });
-                        } finally {
-                          setSummarizing(false);
-                        }
-                      })();
-                    }
-                  : undefined
-              }
-            />
-
-            {summarizing && (
-              <div
-                role="status"
-                className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
-              >
-                <SpinnerGap className="size-3 animate-spin" aria-hidden="true" /> Preparing thread
-                summary…
-              </div>
+            {chatMode && activeThread && !readOnly && beforeChatMutation && onChatFilesChanged && (
+              <ChatTurnDiff
+                key={activeThread.summary.id}
+                thread={activeThread}
+                open={chatTab === "diff"}
+                beforeMutation={beforeChatMutation}
+                onFilesChanged={onChatFilesChanged}
+              />
             )}
-            <AgentComposer
-              key={chatMode ? (activeThread?.summary.id ?? "new") : "ide"}
-              compact={mode === "docked"}
-              latestBuildLogExcerpt={latestBuildLogExcerpt}
-              spellCheck={spellCheck}
-              projectPath={projectPath}
-              files={files}
-              providers={agent.providers}
-              activeThread={activeThread}
-              activeProviderStatus={activeProvider}
-              slashCommands={agent.availableSlashCommands}
-              queuedMessages={queuedForActive}
-              defaultProvider={agentSettings.defaultProvider}
-              defaultModelByProvider={agentSettings.defaultModelByProvider}
-              defaultEffortByProvider={agentSettings.defaultEffortByProvider}
-              defaultInteractionMode={agentSettings.defaultInteractionMode}
-              defaultRuntimeMode={agentSettings.defaultRuntimeMode}
-              draftInjection={threadSeed ?? draftInjection}
-              onDraftConsumed={threadSeed ? () => setThreadSeed(null) : onDraftConsumed}
-              onAgentInteraction={() => void agent.ensureProviders()}
-              onSendMessage={handleSend}
-              onQueueMessage={agent.queueMessage}
-              onRemoveQueuedMessage={agent.removeQueuedMessage}
-              onSteerQueuedMessage={agent.steerQueuedMessage}
-              onSteerActiveTurn={agent.steerTurn}
-              onInterruptTurn={agent.interruptTurn}
-              onChangeProvider={handleSelectProvider}
-              onChangeModel={handleChangeModel}
-              onChangeEffort={handleChangeEffort}
-              onChangeInteractionMode={handleChangeInteractionMode}
-              onChangeRuntimeMode={handleChangeRuntimeMode}
-              onOpenWorkspace={onOpenWorkspace}
-              workspaceLabel={activeThread?.summary.workspaceBranch ?? "Local"}
-              compactLabel={compactLabel}
-              onCompactContext={
-                activeThread && activeProvider?.supportsCompact
-                  ? () => agent.compactThread(activeThread.summary.id)
-                  : undefined
-              }
-              usageTrigger={
-                <UsagePopover
-                  open={usageOpen}
-                  onOpenChange={onUsageOpenChange}
-                  provider={activeProvider}
-                  usage={activeThread?.usage}
-                  threadStatus={activeThread?.summary.status}
-                  compactRing={true}
-                  showPercent={hasContextPercent}
-                  onRefreshLimits={async () => {
-                    if (activeProvider) {
-                      await agent.refreshRateLimits(activeProvider.id);
-                    } else {
-                      await agent.refreshProviders();
-                    }
-                  }}
-                  onCompact={
+            {chatMode && activeThread && !readOnly && chatTab === "subagents" ? (
+              <div className="flex-1 min-h-0 overflow-auto p-4">
+                {agent.threads
+                  .filter(
+                    (thread) =>
+                      thread.parentThreadId === activeThread.summary.id && !thread.archived,
+                  )
+                  .map((thread) => (
+                    <button
+                      key={thread.id}
+                      type="button"
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg hover:bg-subtle text-left text-sm"
+                      onClick={() => {
+                        void agent.loadThread(thread.id);
+                        setChatTab("conversation");
+                      }}
+                    >
+                      <span className="truncate">{thread.title}</span>
+                      <span className="text-xs text-muted">{thread.status.replace("_", " ")}</span>
+                    </button>
+                  ))}
+                {!agent.threads.some(
+                  (thread) => thread.parentThreadId === activeThread.summary.id && !thread.archived,
+                ) && <p className="text-sm text-muted">No subagents in this thread.</p>}
+              </div>
+            ) : !(
+                chatMode &&
+                activeThread &&
+                !readOnly &&
+                chatTab === "diff" &&
+                beforeChatMutation &&
+                onChatFilesChanged
+              ) ? (
+              <>
+                <MessageTimeline
+                  thread={activeThread}
+                  projectPath={projectPath}
+                  projectFiles={projectFiles}
+                  activeFile={activeFile}
+                  onFileClick={onFileClick}
+                  onQuickPrompt={handleQuickPrompt}
+                  onRespondInteraction={handleRespondInteraction}
+                  onStartFromMessage={
+                    chatMode && activeThread
+                      ? (id) => {
+                          if (summarizing) return;
+                          setSummarizing(true);
+                          const source = activeThread;
+                          void (async () => {
+                            try {
+                              const seed = await summarizeThreadSeed(
+                                source.messages,
+                                id,
+                                (prompt) =>
+                                  agent.runOneShotPrompt(prompt, {
+                                    providerId: source.summary.providerId,
+                                    model: source.summary.model ?? undefined,
+                                  }),
+                              );
+                              const thread = await agent.createThread();
+                              if (thread && seed) setThreadSeed({ id: Date.now(), text: seed });
+                            } finally {
+                              setSummarizing(false);
+                            }
+                          })();
+                        }
+                      : undefined
+                  }
+                />
+
+                {summarizing && (
+                  <div
+                    role="status"
+                    className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
+                  >
+                    <SpinnerGap className="size-3 animate-spin" aria-hidden="true" /> Preparing
+                    thread summary…
+                  </div>
+                )}
+                <AgentComposer
+                  key={chatMode ? (activeThread?.summary.id ?? "new") : "ide"}
+                  compact={mode === "docked"}
+                  latestBuildLogExcerpt={latestBuildLogExcerpt}
+                  spellCheck={spellCheck}
+                  projectPath={projectPath}
+                  files={files}
+                  providers={agent.providers}
+                  activeThread={activeThread}
+                  activeProviderStatus={activeProvider}
+                  slashCommands={agent.availableSlashCommands}
+                  queuedMessages={queuedForActive}
+                  defaultProvider={agentSettings.defaultProvider}
+                  defaultModelByProvider={agentSettings.defaultModelByProvider}
+                  defaultEffortByProvider={agentSettings.defaultEffortByProvider}
+                  defaultInteractionMode={agentSettings.defaultInteractionMode}
+                  defaultRuntimeMode={agentSettings.defaultRuntimeMode}
+                  draftInjection={threadSeed ?? draftInjection}
+                  onDraftConsumed={threadSeed ? () => setThreadSeed(null) : onDraftConsumed}
+                  onAgentInteraction={() => void agent.ensureProviders()}
+                  onSendMessage={handleSend}
+                  onQueueMessage={agent.queueMessage}
+                  onRemoveQueuedMessage={agent.removeQueuedMessage}
+                  onSteerQueuedMessage={agent.steerQueuedMessage}
+                  onSteerActiveTurn={agent.steerTurn}
+                  onInterruptTurn={agent.interruptTurn}
+                  onChangeProvider={handleSelectProvider}
+                  onChangeModel={handleChangeModel}
+                  onChangeEffort={handleChangeEffort}
+                  onChangeInteractionMode={handleChangeInteractionMode}
+                  onChangeRuntimeMode={handleChangeRuntimeMode}
+                  onOpenWorkspace={onOpenWorkspace}
+                  workspaceLabel={activeThread?.summary.workspaceBranch ?? "Local"}
+                  compactLabel={compactLabel}
+                  onCompactContext={
                     activeThread && activeProvider?.supportsCompact
                       ? () => agent.compactThread(activeThread.summary.id)
                       : undefined
                   }
+                  usageTrigger={
+                    <UsagePopover
+                      open={usageOpen}
+                      onOpenChange={onUsageOpenChange}
+                      provider={activeProvider}
+                      usage={activeThread?.usage}
+                      threadStatus={activeThread?.summary.status}
+                      compactRing={true}
+                      showPercent={hasContextPercent}
+                      onRefreshLimits={async () => {
+                        if (activeProvider) {
+                          await agent.refreshRateLimits(activeProvider.id);
+                        } else {
+                          await agent.refreshProviders();
+                        }
+                      }}
+                      onCompact={
+                        activeThread && activeProvider?.supportsCompact
+                          ? () => agent.compactThread(activeThread.summary.id)
+                          : undefined
+                      }
+                    />
+                  }
                 />
-              }
-            />
+              </>
+            ) : null}
           </>
         )}
       </div>

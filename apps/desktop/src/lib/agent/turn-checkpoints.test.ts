@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CheckpointInfo } from "@/components/editor/history-workspace";
-import { threadTurnCheckpoints } from "./turn-checkpoints";
+import { hasPendingAfterCheckpoint, threadTurnCheckpoints } from "./turn-checkpoints";
 import type { AgentMessage } from "./types";
 
 const checkpoint = (id: string, threadId: string): CheckpointInfo => ({
@@ -36,5 +36,28 @@ describe("thread turn checkpoints", () => {
         message("c"),
       ]).map((turn) => turn.message.id),
     ).toEqual(["a"]);
+  });
+
+  it("detects when a completed turn has a before checkpoint without its after checkpoint yet", () => {
+    const checkpoints = [
+      checkpoint("turn-a-before", "t"),
+      checkpoint("turn-a-after", "t"),
+      checkpoint("turn-b-before", "t"),
+    ];
+    const messages = [message("a"), message("answer", "assistant"), message("b")];
+
+    expect(hasPendingAfterCheckpoint(checkpoints, "t", messages, "idle")).toBe(true);
+    expect(hasPendingAfterCheckpoint(checkpoints, "t", messages, "error")).toBe(true);
+    expect(hasPendingAfterCheckpoint(checkpoints, "t", messages, "running")).toBe(false);
+    expect(hasPendingAfterCheckpoint(checkpoints, "t", messages, "waiting_input")).toBe(false);
+    expect(
+      hasPendingAfterCheckpoint(
+        [...checkpoints, checkpoint("turn-b-after", "t")],
+        "t",
+        messages,
+        "idle",
+      ),
+    ).toBe(false);
+    expect(hasPendingAfterCheckpoint(checkpoints, "other", messages, "idle")).toBe(false);
   });
 });
