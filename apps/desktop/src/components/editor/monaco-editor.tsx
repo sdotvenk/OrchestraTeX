@@ -39,6 +39,7 @@ type Props = {
   texLabels?: LabelEntry[];
   onContentChange?: (content: string) => void;
   onCompileShortcut?: () => void;
+  onToggleSidebar?: () => void;
   onForwardSync?: (line: number, column: number) => void;
   onAskAgent?: (
     selectionText: string,
@@ -167,6 +168,7 @@ export const MonacoEditor = memo(function MonacoEditor({
   texLabels = [],
   onContentChange,
   onCompileShortcut,
+  onToggleSidebar,
   onForwardSync,
   onAskAgent,
   onNewThreadFromSelection,
@@ -181,6 +183,8 @@ export const MonacoEditor = memo(function MonacoEditor({
   pendingSnippet,
   onSnippetConsumed,
 }: Props) {
+  const toggleSidebarRef = useRef(onToggleSidebar);
+  toggleSidebarRef.current = onToggleSidebar;
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const focusEditor = useCallback(() => editorRef.current?.focus(), []);
   const dictation = useSystemDictation(focusEditor);
@@ -270,6 +274,13 @@ export const MonacoEditor = memo(function MonacoEditor({
     }
 
     editor.focus();
+
+    editor.addAction({
+      id: "toggle-sidebar",
+      label: "Toggle sidebar",
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Backslash],
+      run: () => toggleSidebarRef.current?.(),
+    });
 
     editor.addAction({
       id: "add-review-comment",

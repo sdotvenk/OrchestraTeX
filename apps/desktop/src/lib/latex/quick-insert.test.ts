@@ -73,11 +73,13 @@ it("ignores commented document markers and respects escaped percent signs", () =
 it("finds the real document marker and filters compiled PDFs", () => {
   const source = "% \\begin{document}\n\\begin{document}";
   expect(documentStart(source)).toBe(source.lastIndexOf("\\begin"));
+  const unicode = "% 😀 note\n\\documentclass{article}\n\\begin{document}";
+  expect(documentStart(unicode)).toBe(unicode.indexOf("\\begin"));
   expect(
     filterFigureFiles(
       ["main.pdf", "fig.pdf", "plot.pdf", "photo.png"],
       ["main.tex", "fig.synctex.gz"],
       "main.tex",
     ),
-  ).toEqual(["plot.pdf", "photo.png"]);
+  ).toEqual(["fig.pdf", "plot.pdf", "photo.png"]);
 });

@@ -11,7 +11,7 @@ export function maskLatexComments(source: string): string {
       continue;
     }
     if (char === "%" && backslashes % 2 === 0) comment = true;
-    result += comment ? " " : char;
+    result += comment ? " ".repeat(char.length) : char;
     backslashes = char === "\\" ? backslashes + 1 : 0;
   }
   return result;
@@ -32,16 +32,24 @@ export function hasPackage(source: string, name: string): boolean {
 
 export function filterFigureFiles(
   images: string[],
-  sourceFiles: string[],
+  _sourceFiles: string[],
   mainFile?: string | null,
 ): string[] {
-  const sources = new Set(sourceFiles.map((path) => path.toLowerCase()));
-  const mainPdf = mainFile?.replace(/\.tex$/i, ".pdf").toLowerCase();
+  const mainBase = mainFile
+    ?.replace(/\\/g, "/")
+    .replace(/\.tex$/i, "")
+    .toLowerCase();
   return images.filter((path) => {
     if (!/\.pdf$/i.test(path)) return true;
     const lower = path.toLowerCase();
-    const base = lower.slice(0, -4);
-    return lower !== mainPdf && !sources.has(`${base}.tex`) && !sources.has(`${base}.synctex.gz`);
+    const normalized = lower.replace(/\\/g, "/");
+    const outputDir = /(?:^|\/)(?:build|out|_build)\//i.test(normalized);
+    const isMain = Boolean(
+      mainBase &&
+        (normalized === `${mainBase}.pdf` ||
+          normalized.endsWith(`/${mainBase.split("/").pop()}.pdf`)),
+    );
+    return !outputDir && !isMain;
   });
 }
 

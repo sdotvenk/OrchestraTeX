@@ -2641,6 +2641,7 @@ export default function EditorPage() {
             ) : (
               <EditorErrorBoundary>
                 <MonacoEditor
+                  onToggleSidebar={toggleSidebar}
                   content={splitPane.content}
                   readOnly={false}
                   onContentChange={handleSplitContentChange}
@@ -2670,6 +2671,7 @@ export default function EditorPage() {
       );
     },
     [
+      toggleSidebar,
       attributedEdits,
       keepAttributedEdit,
       undoAttributedEdit,
@@ -3836,6 +3838,7 @@ export default function EditorPage() {
     }
     return (
       <MonacoEditor
+        onToggleSidebar={toggleSidebar}
         content={preview.content}
         readOnly
         onContentChange={() => {}}
@@ -4161,6 +4164,7 @@ export default function EditorPage() {
                 />
               ) : (
                 <MonacoEditor
+                  onToggleSidebar={toggleSidebar}
                   content={fileContent}
                   comments={currentComments}
                   onAddComment={addEditorComment}
@@ -5926,6 +5930,7 @@ export default function EditorPage() {
                             </div>
                           ) : (
                             <MonacoEditor
+                              onToggleSidebar={toggleSidebar}
                               content={historyCommitDiff.content}
                               readOnly
                               onContentChange={() => {}}

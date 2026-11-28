@@ -58,7 +58,9 @@ export function FileSidebarPanel({
   ...fileActions
 }: FileSidebarPanelProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchError, setSearchError] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const lastHandledFocusRequest = useRef(searchFocusRequest);
   const [regex, setRegex] = useState(false);
   const [matchCase, setMatchCase] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
@@ -89,6 +91,7 @@ export function FileSidebarPanel({
       return;
     }
     setResults([]);
+    setSearchError("");
     setSearching(true);
     const timer = setTimeout(() => {
       const paths: string[] = [];
@@ -106,20 +109,37 @@ export function FileSidebarPanel({
       visit(files);
       void (async () => {
         const found: typeof results = [];
+        let failed = false;
         worker = new Worker(new URL("../../lib/editor/project-search.worker.ts", import.meta.url));
-        for (const path of paths) {
-          if (cancelled || found.length >= 1000) break;
-          let text: string | null;
-          try {
-            text = await readFile(path);
-          } catch {
-            text = null;
-          }
+        const reads = new Map<number, Promise<string | null>>();
+        const schedule = (index: number) => {
+          const path = paths[index];
+          if (path !== undefined)
+            reads.set(
+              index,
+              readFile(path).catch(() => null),
+            );
+        };
+        for (let i = 0; i < 4; i++) schedule(i);
+        for (let index = 0; index < paths.length; index++) {
+          const path = paths[index];
+          if (path === undefined) break;
+          if (cancelled || failed || found.length >= 1000) break;
+          const text = await reads.get(index);
+          reads.delete(index);
+          schedule(index + 4);
           if (cancelled) break;
-          if (text === null) continue;
+          if (text == null) continue;
           const matches = await new Promise<typeof results>((resolve) => {
             if (!worker) return resolve([]);
             worker.onmessage = (event: MessageEvent<typeof results>) => resolve(event.data);
+            const fail = () => {
+              failed = true;
+              if (!cancelled) setSearchError("Project search failed.");
+              resolve([]);
+            };
+            worker.onerror = fail;
+            worker.onmessageerror = fail;
             worker.postMessage({
               path,
               text,
@@ -145,7 +165,8 @@ export function FileSidebarPanel({
   }, [pattern, files, projectPath, readFile, searchQuery, regex, matchCase, wholeWord]);
 
   useEffect(() => {
-    if (searchFocusRequest > 0) {
+    if (searchFocusRequest > lastHandledFocusRequest.current) {
+      lastHandledFocusRequest.current = searchFocusRequest;
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     }
@@ -252,16 +273,16 @@ export function FileSidebarPanel({
           </button>
         ))}
       </div>
-      {error && (
+      {(error || searchError) && (
         <p role="alert" className="px-2 pb-1 text-xs text-error">
-          {error}
+          {error || searchError}
         </p>
       )}
       {searchQuery ? (
         <div className="flex-1 min-h-0 overflow-auto text-xs" aria-live="polite">
           {searching ? (
             <p className="px-2 text-muted">Searching…</p>
-          ) : results.length === 0 && !error ? (
+          ) : results.length === 0 && !error && !searchError ? (
             <p className="px-2 text-muted">No matches</p>
           ) : null}
           {results.map((result) => (
