@@ -3,9 +3,11 @@
 import "@/lib/monaco/config";
 
 import Editor, { type Monaco, type OnChange, type OnMount } from "@monaco-editor/react";
+import { Microphone } from "@phosphor-icons/react";
 import type { editor, IDisposable, Position } from "monaco-editor";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { AttributedEdit } from "@/lib/agent/edit-attribution";
+import { useSystemDictation } from "@/lib/dictation/use-system-dictation";
 import { resolveMonoFontFamily } from "@/lib/editor/font-stacks";
 import type { EditorSettings, EditorTheme } from "@/lib/editor/types";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
@@ -170,6 +172,8 @@ export const MonacoEditor = memo(function MonacoEditor({
   pendingSnippet,
 }: Props) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const focusEditor = useCallback(() => editorRef.current?.focus(), []);
+  const dictation = useSystemDictation(focusEditor);
   const monacoRef = useRef<Monaco | null>(null);
   const isExternalUpdateRef = useRef(false);
   const contentRef = useRef(content);
@@ -685,7 +689,34 @@ export const MonacoEditor = memo(function MonacoEditor({
   const pendingEdits = attributedEdits?.filter((edit) => edit.status === "pending");
 
   return (
-    <div className={`relative flex flex-col ${className}`}>
+    <div
+      className={`relative flex flex-col ${className}`}
+      onKeyDownCapture={(event) => {
+        if (
+          !readOnly &&
+          dictation.available &&
+          !event.nativeEvent.isComposing &&
+          event.ctrlKey &&
+          event.shiftKey &&
+          event.key.toLowerCase() === "d"
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          dictation.start();
+        }
+      }}
+    >
+      {dictation.available && !readOnly && (
+        <button
+          type="button"
+          onClick={dictation.start}
+          className="absolute bottom-3 right-3 z-10 size-7 rounded-[7px] inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle"
+          title="Start dictation (Control-Shift-D)"
+          aria-label="Start dictation"
+        >
+          <Microphone className="size-4" aria-hidden="true" />
+        </button>
+      )}
       {pendingEdits && pendingEdits.length > 0 && (
         <section
           className="absolute top-2 right-3.5 z-10 flex flex-col items-end gap-1.5 max-w-[340px] pointer-events-auto"

@@ -216,7 +216,7 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 | B | Spellcheck via macOS `NSSpellChecker` in Rust, skipping commands/maths/comments, shown as editor warnings | Composer | sol |
 | C | Collapsible file sidebar; smooth PDF resize (CSS-only during drag, re-render on release) | Side PDF panel | terra |
 | D | Quick insert: table grid, citations from `.bib`, figure and equation snippets | – | terra |
-| E | Mac dictation into composer and editor: system dictation first, Apple Speech framework fallback, no post-processing | Composer | sol |
+| E | Mac dictation into composer and editor: system dictation implemented; microphone verification pending. Apple Speech framework fallback deferred until manual testing shows it is needed; no post-processing | Composer | sol |
 
 ### Wave 2: Chat-mode groundwork
 

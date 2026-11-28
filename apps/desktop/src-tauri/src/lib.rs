@@ -45,6 +45,7 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            commands::dictation::start_dictation,
             commands::fs::set_project_path,
             commands::fs::forget_recent_project,
             commands::fs::export_project_pdf,

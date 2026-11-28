@@ -1,7 +1,7 @@
 "use client";
 
 import type { FileNode } from "@orchestratex/shared";
-import { ArrowUp, CaretDown, FileText, Plus, Stop, X } from "@phosphor-icons/react";
+import { ArrowUp, CaretDown, FileText, Microphone, Plus, Stop, X } from "@phosphor-icons/react";
 import Image from "next/image";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { formatModelDisplayName } from "@/lib/agent/model-display";
@@ -17,6 +17,7 @@ import type {
   SlashCommandInfo,
 } from "@/lib/agent/types";
 import { BUILTIN_SLASH_COMMANDS } from "@/lib/agent/use-agent";
+import { useSystemDictation } from "@/lib/dictation/use-system-dictation";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import { ProviderIcon } from "./icons";
 import { fileToAttachmentInput, flattenFileNodes } from "./utils";
@@ -155,6 +156,8 @@ export function AgentComposer({
   const [includeBuildLog, setIncludeBuildLog] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const focusComposer = useCallback(() => textareaRef.current?.focus(), []);
+  const dictation = useSystemDictation(focusComposer);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -422,6 +425,11 @@ export function AgentComposer({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+    if (dictation.available && e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      dictation.start();
+      return;
+    }
     if (popoverState) {
       const maxIdx = popoverState.items.length - 1;
       if (e.key === "ArrowDown") {
@@ -986,6 +994,18 @@ export function AgentComposer({
               <CaretDown className="size-2.5 opacity-75 shrink-0" aria-hidden="true" />
             </button>
 
+            {dictation.available && (
+              <button
+                type="button"
+                disabled={!projectPath}
+                onClick={dictation.start}
+                className="size-7 rounded-[7px] inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors shrink-0"
+                title="Start dictation (Control-Shift-D)"
+                aria-label="Start dictation"
+              >
+                <Microphone className="size-4" aria-hidden="true" />
+              </button>
+            )}
             <input
               ref={fileInputRef}
               type="file"
