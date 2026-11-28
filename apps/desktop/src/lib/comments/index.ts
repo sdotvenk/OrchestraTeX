@@ -290,10 +290,10 @@ export function buildCommentPrompt(items: { comment: ReviewComment; text: string
       const range = reanchor(comment, text) ?? comment.range;
       const lines = text.split("\n");
       const start = Math.max(1, range.startLine - 2);
-      const end = Math.min(lines.length, range.endLine + 2);
+      const end = Math.min(lines.length, start + 40, range.endLine + 2);
       const excerpt = lines
         .slice(start - 1, end)
-        .map((line, i) => `${start + i}: ${line}`)
+        .map((line, i) => `${start + i}: ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`)
         .join("\n");
       return `${index + 1}. ${comment.file}:${range.startLine}\n${comment.body}\nSource context:\n${excerpt}`;
     })

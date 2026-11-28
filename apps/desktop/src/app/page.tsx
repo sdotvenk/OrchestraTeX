@@ -3973,14 +3973,18 @@ export default function EditorPage() {
     }
     commentDispatchingRef.current = true;
     try {
-      const sources = await Promise.all(
-        items.map(async (comment) => {
-          const text =
-            comment.file === currentCommentFile ? fileContent : await daemon.readFile(comment.file);
-          if (text === null) throw new Error(`Could not read ${comment.file}`);
-          return { comment, text };
-        }),
+      // Read from disk: the agent sees disk, and the editor buffer may be dirty or lag a file switch.
+      const files = [...new Set(items.map((comment) => comment.file))];
+      const texts = new Map(
+        await Promise.all(
+          files.map(async (file) => {
+            const text = await daemon.readFile(file);
+            if (text === null) throw new Error(`Could not read ${file}`);
+            return [file, text] as const;
+          }),
+        ),
       );
+      const sources = items.map((comment) => ({ comment, text: texts.get(comment.file) ?? "" }));
       await agent.sendMessage(buildCommentPrompt(sources), [], {
         targetThreadId: thread.summary.id,
         requireIdle: true,
@@ -3992,7 +3996,7 @@ export default function EditorPage() {
         thread.summary.id,
       );
     } catch (error) {
-      reportCommentError(error);
+      toast(`Could not send comments: ${String(error)}`, "error");
     } finally {
       commentDispatchingRef.current = false;
     }
