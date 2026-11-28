@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { figureSnippet, hasPackage, relativePathFromMain, tableSnippet } from "./quick-insert";
+import {
+  documentStart,
+  figureSnippet,
+  filterFigureFiles,
+  hasPackage,
+  relativePathFromMain,
+  tableSnippet,
+} from "./quick-insert";
 
 describe("quick insert", () => {
   it("builds a table of the requested dimensions with the appropriate rules", () => {
@@ -51,4 +58,26 @@ describe("quick insert", () => {
       hasPackage("% \\usepackage{graphicx}\n\\begin{document}\n\\usepackage{graphicx}", "graphicx"),
     ).toBe(false);
   });
+});
+
+it("ignores commented document markers and respects escaped percent signs", () => {
+  expect(
+    hasPackage("% \\begin{document}\n\\usepackage{graphicx}\n\\begin{document}", "graphicx"),
+  ).toBe(true);
+  expect(hasPackage("\\% literal \\usepackage{graphicx}\n\\begin{document}", "graphicx")).toBe(
+    true,
+  );
+  expect(hasPackage("\\\\% \\usepackage{graphicx}\n\\begin{document}", "graphicx")).toBe(false);
+});
+
+it("finds the real document marker and filters compiled PDFs", () => {
+  const source = "% \\begin{document}\n\\begin{document}";
+  expect(documentStart(source)).toBe(source.lastIndexOf("\\begin"));
+  expect(
+    filterFigureFiles(
+      ["main.pdf", "fig.pdf", "plot.pdf", "photo.png"],
+      ["main.tex", "fig.synctex.gz"],
+      "main.tex",
+    ),
+  ).toEqual(["plot.pdf", "photo.png"]);
 });

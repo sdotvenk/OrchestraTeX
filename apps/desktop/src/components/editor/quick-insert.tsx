@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { BibEntry, LabelEntry } from "@/lib/latex/bib-parser";
 import { figureSnippet, hasPackage, tableSnippet } from "@/lib/latex/quick-insert";
 
@@ -33,6 +33,34 @@ export function QuickInsert({
   const [menu, setMenu] = useState<"insert" | "table" | "citation" | "figure" | "reference" | null>(
     null,
   );
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    dialogRef.current?.focus();
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
+        setMenu(null);
+        setSelected([]);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMenu(null);
+        setSelected([]);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [menu]);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [size, setSize] = useState({ rows: 1, columns: 1 });
@@ -40,9 +68,11 @@ export function QuickInsert({
   const insert = (before: string, after = "", placeholder?: string) => {
     onInsert(before, after, placeholder, placeholder === undefined);
     setMenu(null);
+    setSelected([]);
   };
   const open = (next: typeof menu) => {
     setQuery("");
+    if (!next) setSelected([]);
     setMenu(next);
   };
   const snippets = [
@@ -56,9 +86,10 @@ export function QuickInsert({
   const button =
     "block w-full rounded px-2 py-1 text-left text-[12px] hover:bg-subtle focus:bg-subtle";
   return (
-    <div className="relative">
+    <div ref={rootRef} className="relative">
       <button
         type="button"
+        ref={triggerRef}
         className="btn-ghost rounded px-2 py-1 text-[12px]"
         aria-expanded={menu !== null}
         onClick={() => open(menu ? null : "insert")}
@@ -69,13 +100,9 @@ export function QuickInsert({
         <div
           role="dialog"
           aria-label="Quick insert"
-          className="absolute left-0 top-full z-50 mt-1 w-72 max-h-96 overflow-auto rounded-lg border border-border bg-panel p-2 shadow-lg"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              setMenu(null);
-              event.stopPropagation();
-            }
-          }}
+          ref={dialogRef}
+          tabIndex={-1}
+          className="absolute left-0 top-full z-50 mt-1 w-72 max-h-96 overflow-auto rounded-lg border border-border bg-panel p-2 shadow-[var(--shadow-2)]"
         >
           {menu !== "insert" && (
             <button type="button" className={button} onClick={() => open("insert")}>

@@ -94,6 +94,7 @@ import {
   findMissingFileSuggestion,
   type RecentRenameRecord,
 } from "@/lib/latex/missing-file-suggestions";
+import { documentStart, filterFigureFiles } from "@/lib/latex/quick-insert";
 import { planRenameReferences } from "@/lib/latex/rename-references";
 import type { LatexDiagnostic, MainFileDetectionResult, SynctexResult } from "@/lib/latex/types";
 import { pathSync, pathsEqual } from "@/lib/path";
@@ -415,7 +416,15 @@ export default function EditorPage() {
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [binaryPreviewUrl, setBinaryPreviewUrl] = useState<string | null>(null);
   const [pdfRefreshKey, _setPdfRefreshKey] = useState(0);
-  const [pendingGoToLine, setPendingGoToLine] = useState(0);
+  const [pendingGoToLine, setPendingGoToLineRequest] = useState<{
+    line: number;
+    id: number;
+  } | null>(null);
+  const setPendingGoToLine = useCallback((line: number) => {
+    setPendingGoToLineRequest((previous) =>
+      line > 0 ? { line, id: (previous?.id ?? 0) + 1 } : null,
+    );
+  }, []);
   const [showSidebar, setShowSidebar] = useState(false);
   const [showRightPanel, setShowRightPanel] = useState(false);
   const [buildActivityTab, setBuildActivityTab] = useState<BuildActivityTab>("score");
@@ -1150,11 +1159,11 @@ export default function EditorPage() {
   }, [livePreviewWidth]);
 
   useEffect(() => {
-    if (pendingGoToLine > 0) {
+    if (pendingGoToLine) {
       const timer = setTimeout(() => setPendingGoToLine(0), 3000);
       return () => clearTimeout(timer);
     }
-  }, [pendingGoToLine]);
+  }, [pendingGoToLine, setPendingGoToLine]);
 
   useEffect(() => {
     setOpenTabs([]);
@@ -1642,7 +1651,14 @@ export default function EditorPage() {
         toast("Could not find a source location for this PDF position.", "error");
       }
     },
-    [daemon.projectPath, daemon.readFile, commentRegistry, handleFileSelect, toast],
+    [
+      daemon.projectPath,
+      daemon.readFile,
+      commentRegistry,
+      handleFileSelect,
+      toast,
+      setPendingGoToLine,
+    ],
   );
 
   const handleSynctexClick = useCallback(
@@ -3536,8 +3552,14 @@ export default function EditorPage() {
         return;
       }
 
-      // Toggle Sidebar: Cmd/Ctrl+B (and the legacy shortcut)
-      if (isMod && !e.shiftKey && !e.altKey && (key === "b" || e.key === "\\")) {
+      // Toggle Sidebar: Cmd/Ctrl+\\
+      if (isMod && !e.shiftKey && !e.altKey && e.key === "\\") {
+        const target = e.target;
+        if (
+          target instanceof Element &&
+          target.closest(".monaco-editor, input, textarea, select, [contenteditable=true]")
+        )
+          return;
         e.preventDefault();
         if (daemon.projectPath) {
           toggleSidebar();
@@ -3678,11 +3700,14 @@ export default function EditorPage() {
         if (diag.line > 0) setPendingGoToLine(diag.line);
       });
     },
-    [handleFileSelect],
+    [handleFileSelect, setPendingGoToLine],
   );
 
   const handleCloseLivePreview = useCallback(() => setShowLivePreview(false), []);
-  const handleOutlineJumpToLine = useCallback((line: number) => setPendingGoToLine(line), []);
+  const handleOutlineJumpToLine = useCallback(
+    (line: number) => setPendingGoToLine(line),
+    [setPendingGoToLine],
+  );
   const handleOutlineOpenInputFile = useCallback(
     (relPath: string) => {
       void handleFileSelect(relPath);
@@ -3976,10 +4001,21 @@ export default function EditorPage() {
             bibEntries={bibEntries}
             bibFiles={collectRelativeFilesByExt(daemon.files, daemon.projectPath ?? "", /\.bib$/i)}
             labels={texLabels}
-            images={collectRelativeFilesByExt(
-              daemon.files,
-              daemon.projectPath ?? "",
-              /\.(?:png|jpe?g|pdf|eps)$/i,
+            images={filterFigureFiles(
+              collectRelativeFilesByExt(
+                daemon.files,
+                daemon.projectPath ?? "",
+                /\.(?:png|jpe?g|pdf|eps)$/i,
+              ),
+              collectRelativeFilesByExt(
+                daemon.files,
+                daemon.projectPath ?? "",
+                /\.(?:tex|synctex\.gz)$/i,
+              ),
+              latexSettings.settings.mainFile
+                ? (projectRelativePath(daemon.projectPath ?? "", latexSettings.settings.mainFile) ??
+                    latexSettings.settings.mainFile)
+                : null,
             )}
             mainFile={
               latexSettings.settings.mainFile
@@ -4008,11 +4044,12 @@ export default function EditorPage() {
                 );
                 return;
               }
-              const marker = /\\begin\s*\{document\}/.exec(fileContent);
-              if (!marker) {
+              const marker = documentStart(fileContent);
+              if (marker < 0) {
                 toast("Could not find the document preamble.", "error");
                 return;
               }
+              setVisualMode(false);
               snippetCounterRef.current += 1;
               setPendingSnippet({
                 id: snippetCounterRef.current,
@@ -4521,7 +4558,7 @@ export default function EditorPage() {
                         ? "text-foreground bg-subtle/80"
                         : "text-muted hover:text-foreground hover:bg-subtle"
                     }`}
-                    title="Toggle sidebar (Cmd/Ctrl+B)"
+                    title="Toggle sidebar (Cmd/Ctrl+\)"
                     aria-label="Toggle Sidebar"
                     aria-pressed={showSidebar}
                   >
@@ -4772,6 +4809,7 @@ export default function EditorPage() {
                             onFileSelect={handleFileSelect}
                             readFile={daemon.readFile}
                             onSearchResult={(path, line) => {
+                              setVisualMode(false);
                               void handleFileSelect(path).then(() => setPendingGoToLine(line));
                             }}
                             onCreateFile={() => setCreateDialog({ type: "file" })}

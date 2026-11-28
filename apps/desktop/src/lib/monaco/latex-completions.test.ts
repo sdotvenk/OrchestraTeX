@@ -17,3 +17,12 @@ describe("LaTeX completions", () => {
     expect(latexEnvironments).toContain("equation");
   });
 });
+
+it("uses valid commands, two color arguments, and starred environments", () => {
+  expect(latexCommands.find((command) => command.label === "toprule")).toBeDefined();
+  expect(latexCommands.find((command) => command.label === "itemize")).toBeUndefined();
+  expect(latexCommands.find((command) => command.label === "textcolor")?.insertText).toBe(
+    `textcolor{\${1:color}}{\${2:text}}`,
+  );
+  expect(latexEnvironments).toContain("align*");
+});

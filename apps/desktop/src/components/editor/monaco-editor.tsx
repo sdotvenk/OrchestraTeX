@@ -1,5 +1,7 @@
 "use client";
 
+import { documentStart } from "@/lib/latex/quick-insert";
+
 import "@/lib/monaco/config";
 
 import Editor, { type Monaco, type OnChange, type OnMount } from "@monaco-editor/react";
@@ -59,7 +61,7 @@ type Props = {
   activeProviderId?: keyof typeof VOICE_COLORS;
   activeProviderName?: string;
   onCursorChange?: (pos: { line: number; column: number }) => void;
-  goToLine?: number;
+  goToLine?: { line: number; id: number } | null;
   attributedEdits?: AttributedEdit[];
   onKeepEdit?: (edit: AttributedEdit) => void;
   onUndoEdit?: (edit: AttributedEdit) => void;
@@ -481,17 +483,18 @@ export const MonacoEditor = memo(function MonacoEditor({
   }, [editorTheme]);
 
   useEffect(() => {
-    if (!goToLine || goToLine <= 0) return;
+    if (!goToLine || goToLine.line <= 0) return;
+    const line = goToLine.line;
 
     const ed = editorRef.current;
     if (!ed) {
       // Editor not ready yet — store for when it mounts
-      pendingGoToLineRef.current = goToLine;
+      pendingGoToLineRef.current = line;
       return;
     }
 
-    ed.revealLineInCenter(goToLine);
-    ed.setPosition({ lineNumber: goToLine, column: 1 });
+    ed.revealLineInCenter(line);
+    ed.setPosition({ lineNumber: line, column: 1 });
     ed.focus();
 
     // Briefly highlight the line
@@ -500,9 +503,9 @@ export const MonacoEditor = memo(function MonacoEditor({
       [
         {
           range: {
-            startLineNumber: goToLine,
+            startLineNumber: line,
             startColumn: 1,
-            endLineNumber: goToLine,
+            endLineNumber: line,
             endColumn: 1,
           },
           options: {
@@ -678,9 +681,9 @@ export const MonacoEditor = memo(function MonacoEditor({
     consumedSnippetRef.current = pendingSnippet.id;
     onSnippetConsumed?.(pendingSnippet.id);
     if (pendingSnippet.addGraphicx) {
-      const marker = /\\begin\s*\{document\}/.exec(model.getValue());
-      if (!marker) return;
-      const position = model.getPositionAt(marker.index);
+      const marker = documentStart(model.getValue());
+      if (marker < 0) return;
+      const position = model.getPositionAt(marker);
       ed.pushUndoStop();
       ed.executeEdits("latex-package", [
         {
@@ -764,6 +767,8 @@ export const MonacoEditor = memo(function MonacoEditor({
           !event.nativeEvent.isComposing &&
           event.ctrlKey &&
           event.shiftKey &&
+          !event.metaKey &&
+          !event.altKey &&
           event.key.toLowerCase() === "d"
         ) {
           event.preventDefault();
@@ -775,8 +780,9 @@ export const MonacoEditor = memo(function MonacoEditor({
       {dictation.available && !readOnly && (
         <button
           type="button"
+          onMouseDown={(event) => event.preventDefault()}
           onClick={dictation.start}
-          className="absolute bottom-3 right-3 z-10 size-7 rounded-[7px] inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle"
+          className="absolute bottom-3 right-36 z-10 size-7 rounded-[7px] border border-border bg-panel inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle"
           title="Start dictation (Control-Shift-D)"
           aria-label="Start dictation"
         >

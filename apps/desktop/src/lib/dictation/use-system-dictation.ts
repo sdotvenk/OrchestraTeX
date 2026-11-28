@@ -13,8 +13,10 @@ export function useSystemDictation(focus: () => void) {
   }, []);
   const start = useCallback(() => {
     focus();
-    void invoke("start_dictation").catch((error: unknown) => {
-      toast(`Could not start dictation: ${String(error)}`, "error");
+    requestAnimationFrame(() => {
+      void invoke("start_dictation").catch((error: unknown) => {
+        toast(`Could not start dictation: ${String(error)}`, "error");
+      });
     });
   }, [focus, toast]);
   return { available, start };

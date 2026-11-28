@@ -253,7 +253,7 @@ export function FileSidebarPanel({
         ))}
       </div>
       {error && (
-        <p role="alert" className="px-2 pb-1 text-xs text-muted">
+        <p role="alert" className="px-2 pb-1 text-xs text-error">
           {error}
         </p>
       )}

@@ -1,10 +1,47 @@
+// Preserve offsets while masking comments, including escaped percent signs.
+export function maskLatexComments(source: string): string {
+  let result = "";
+  let comment = false;
+  let backslashes = 0;
+  for (const char of source) {
+    if (char === "\n" || char === "\r") {
+      comment = false;
+      backslashes = 0;
+      result += char;
+      continue;
+    }
+    if (char === "%" && backslashes % 2 === 0) comment = true;
+    result += comment ? " " : char;
+    backslashes = char === "\\" ? backslashes + 1 : 0;
+  }
+  return result;
+}
+
+export function documentStart(source: string): number {
+  return /\\begin\s*\{document\}/.exec(maskLatexComments(source))?.index ?? -1;
+}
+
 export function hasPackage(source: string, name: string): boolean {
-  const preamble = source.split(/\\begin\s*\{document\}/)[0] ?? "";
-  return preamble.split("\n").some((line) => {
-    const code = line.replace(/(^|[^\\])%.*/, "$1");
-    return [
-      ...code.matchAll(/\\(?:usepackage|RequirePackage)(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/g),
-    ].some((match) => (match[1] ?? "").split(",").some((item) => item.trim() === name));
+  const code = maskLatexComments(source);
+  const start = documentStart(source);
+  const preamble = start < 0 ? code : code.slice(0, start);
+  return [
+    ...preamble.matchAll(/\\(?:usepackage|RequirePackage)(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/g),
+  ].some((match) => (match[1] ?? "").split(",").some((item) => item.trim() === name));
+}
+
+export function filterFigureFiles(
+  images: string[],
+  sourceFiles: string[],
+  mainFile?: string | null,
+): string[] {
+  const sources = new Set(sourceFiles.map((path) => path.toLowerCase()));
+  const mainPdf = mainFile?.replace(/\.tex$/i, ".pdf").toLowerCase();
+  return images.filter((path) => {
+    if (!/\.pdf$/i.test(path)) return true;
+    const lower = path.toLowerCase();
+    const base = lower.slice(0, -4);
+    return lower !== mainPdf && !sources.has(`${base}.tex`) && !sources.has(`${base}.synctex.gz`);
   });
 }
 

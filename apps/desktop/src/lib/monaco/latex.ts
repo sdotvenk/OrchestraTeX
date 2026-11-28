@@ -283,7 +283,7 @@ export const registerLaTeXLanguage = (monaco: Monaco) => {
 
       const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
       const suggestions: languages.CompletionItem[] = [];
-      if (/\\[a-zA-Z]*$/.test(linePrefix)) {
+      if (/(?:^|[^\\])(?:\\\\)*\\[a-zA-Z]*$/.test(linePrefix)) {
         for (const cmd of latexCommands) {
           suggestions.push({
             label: cmd.label,
@@ -307,7 +307,7 @@ export const registerLaTeXLanguage = (monaco: Monaco) => {
               ...range,
               endColumn:
                 range.endColumn +
-                (model.getLineContent(position.lineNumber)[position.column - 1] === "}" ? 1 : 0),
+                (model.getLineContent(position.lineNumber)[range.endColumn - 1] === "}" ? 1 : 0),
             },
           });
         }
