@@ -22,6 +22,7 @@ import {
   BuildActivityDrawer,
   type BuildActivityTab,
 } from "@/components/editor/build-activity-drawer";
+import { CommentsPanel } from "@/components/editor/comments-panel";
 import {
   type DockviewPanelItem,
   DockviewPanelLayout,
@@ -67,6 +68,13 @@ import { computeDateRange, queryUsageLog } from "@/lib/agent/usage-dashboard";
 import { useAgentEdits } from "@/lib/agent/use-agent-edits";
 import { useOrchestration } from "@/lib/agent/use-orchestration";
 import { useScore } from "@/lib/agent/use-score";
+import {
+  type CommentRange,
+  CommentRegistry,
+  createAnchor,
+  type ReviewComment,
+  reanchor,
+} from "@/lib/comments";
 import { useEditorSettings } from "@/lib/editor";
 import { mayHaveNewContents } from "@/lib/editor/file-change";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
@@ -338,6 +346,54 @@ export default function EditorPage() {
   const prefersReducedMotion = useReducedMotion();
   const { toast } = useToast();
   const recentProjects = useRecentProjects();
+
+  const [comments, setComments] = useState<ReviewComment[]>([]);
+  const [showComments, setShowComments] = useState(false);
+  const [commentDraft, setCommentDraft] = useState<{
+    file: string;
+    text: string;
+    range: CommentRange;
+  } | null>(null);
+  const [commentBody, setCommentBody] = useState("");
+  const commentRegistry = useMemo(
+    () =>
+      daemon.projectPath
+        ? new CommentRegistry({
+            read: daemon.readFile,
+            write: daemon.writeFile,
+            createDirectory: async () => {
+              try {
+                await invoke("create_directory", {
+                  path: pathSync.join(daemon.projectPath ?? "", ".orchestratex"),
+                });
+              } catch (error) {
+                if (!String(error).includes("Directory already exists:")) throw error;
+              }
+            },
+          })
+        : null,
+    [daemon.projectPath, daemon.readFile, daemon.writeFile],
+  );
+  useEffect(() => {
+    setComments([]);
+    setCommentDraft(null);
+    if (!commentRegistry) return;
+    let active = true;
+    const unsubscribe = commentRegistry.subscribe(() => {
+      if (active) setComments(commentRegistry.list());
+    });
+    void commentRegistry.load().catch((error: unknown) => {
+      if (active) toast(`Could not load comments: ${String(error)}`, "error");
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [commentRegistry, toast]);
+  const reportCommentError = useCallback(
+    (error: unknown) => toast(`Could not save comment: ${String(error)}`, "error"),
+    [toast],
+  );
 
   const [selectedFile, setSelectedFile] = useState<string>();
   const [failedSourceWrites, setFailedSourceWrites] = useState<Record<string, string>>({});
@@ -1539,7 +1595,7 @@ export default function EditorPage() {
   ]);
 
   const runInverseSynctex = useCallback(
-    async (pdfPath: string, page: number, x: number, y: number) => {
+    async (pdfPath: string, page: number, x: number, y: number, addComment = false) => {
       if (!daemon.projectPath) return;
       try {
         const result = await invoke<SynctexResult>("latex_synctex_edit", {
@@ -1561,6 +1617,24 @@ export default function EditorPage() {
           ? normalFile.slice(projectPrefix.length)
           : normalFile;
 
+        if (addComment && commentRegistry) {
+          const relative = projectRelativePath(daemon.projectPath, resolvedFile);
+          if (!relative) throw new Error("SyncTeX source is outside the project");
+          const text = await daemon.readFile(relative);
+          const line = text?.split("\n")[result.line - 1];
+          if (!text || !line) {
+            toast("No source text at this PDF position.", "error");
+            return;
+          }
+          const range = {
+            startLine: result.line,
+            startCol: 1,
+            endLine: result.line,
+            endCol: line.length + 1,
+          };
+          setCommentBody("");
+          setCommentDraft({ file: relative, text, range });
+        }
         await handleFileSelect(resolvedFile);
         setPendingGoToLine(result.line);
       } catch (err) {
@@ -1568,7 +1642,7 @@ export default function EditorPage() {
         toast("Could not find a source location for this PDF position.", "error");
       }
     },
-    [daemon.projectPath, handleFileSelect, toast],
+    [daemon.projectPath, daemon.readFile, commentRegistry, handleFileSelect, toast],
   );
 
   const handleSynctexClick = useCallback(
@@ -1590,9 +1664,9 @@ export default function EditorPage() {
   );
 
   const handleLivePreviewSynctexClick = useCallback(
-    (page: number, x: number, y: number) => {
+    (page: number, x: number, y: number, addComment = false) => {
       if (!latexCompiler.pdfPath) return;
-      void runInverseSynctex(latexCompiler.pdfPath, page, x, y);
+      void runInverseSynctex(latexCompiler.pdfPath, page, x, y, addComment);
     },
     [latexCompiler.pdfPath, runInverseSynctex],
   );
@@ -3748,8 +3822,91 @@ export default function EditorPage() {
     );
   };
 
+  const currentCommentFile =
+    selectedFile && daemon.projectPath
+      ? (projectRelativePath(daemon.projectPath, selectedFile) ?? selectedFile)
+      : selectedFile;
+  const currentComments = comments
+    .filter((comment) => comment.file === currentCommentFile)
+    .map((comment) => ({ comment, range: reanchor(comment, fileContent) }));
+  const addEditorComment = (range: CommentRange) => {
+    if (!commentRegistry || !currentCommentFile) return;
+    setCommentBody("");
+    setCommentDraft({ file: currentCommentFile, text: fileContent, range });
+  };
+
   const primaryEditorPaneContent = (
-    <div className="h-full min-h-0 flex flex-col overflow-hidden">
+    <div className="relative h-full min-h-0 flex flex-col overflow-hidden">
+      {commentRegistry && (
+        <div className="flex justify-end bg-panel border-b border-border px-2">
+          <button
+            type="button"
+            className="btn-ghost px-2 py-1 text-xs"
+            onClick={() => setShowComments(!showComments)}
+          >
+            Comments ({comments.filter((c) => c.status === "open").length})
+          </button>
+        </div>
+      )}
+      {commentDraft && commentRegistry && (
+        <form
+          className="absolute z-40 right-3 top-10 w-72 rounded-lg border border-border bg-panel p-3 shadow-lg space-y-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!commentBody.trim()) return;
+            void commentRegistry
+              .add({
+                file: commentDraft.file,
+                range: commentDraft.range,
+                ...createAnchor(commentDraft.text, commentDraft.range),
+                body: commentBody.trim(),
+                author: "you",
+              })
+              .then(() => {
+                setCommentDraft(null);
+                setShowComments(true);
+              })
+              .catch(reportCommentError);
+          }}
+        >
+          <label className="block text-sm font-medium" htmlFor="comment-body">
+            Add comment
+          </label>
+          <textarea
+            id="comment-body"
+            value={commentBody}
+            onChange={(event) => setCommentBody(event.target.value)}
+            className="w-full rounded border border-border bg-background p-2 text-sm"
+            rows={4}
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="btn-secondary px-2 py-1 text-xs"
+              onClick={() => setCommentDraft(null)}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="btn-primary px-2 py-1 text-xs">
+              Add comment
+            </button>
+          </div>
+        </form>
+      )}
+      {showComments && commentRegistry && (
+        <CommentsPanel
+          registry={commentRegistry}
+          comments={comments}
+          activeFile={currentCommentFile}
+          activeText={fileContent}
+          readFile={daemon.readFile}
+          onJump={(file, line) => {
+            void handleFileSelect(file).then(() => setPendingGoToLine(line));
+          }}
+          onClose={() => setShowComments(false)}
+          onError={reportCommentError}
+        />
+      )}
       {selectedFile && (
         <TabBar
           tabs={editorTabs}
@@ -3968,6 +4125,8 @@ export default function EditorPage() {
               ) : (
                 <MonacoEditor
                   content={fileContent}
+                  comments={currentComments}
+                  onAddComment={addEditorComment}
                   readOnly={false}
                   onContentChange={handleContentChange}
                   language={getFileLanguage(selectedFile)}

@@ -55,7 +55,7 @@ interface LivePdfPreviewProps {
   onOpenBuildSettings?: () => void;
   onCleanAuxFiles: () => void;
   onForwardSync: () => void;
-  onSynctexClick: (page: number, x: number, y: number) => void;
+  onSynctexClick: (page: number, x: number, y: number, addComment?: boolean) => void;
   onJumpToDiagnostic: (diag: LatexDiagnostic) => void;
   onFixDiagnosticsWithAi: (diags: LatexDiagnostic[]) => void;
   onOpenBuildActivity?: (tab: "problems" | "build-log") => void;

@@ -7,6 +7,7 @@ import { Microphone } from "@phosphor-icons/react";
 import type { editor, IDisposable, Position } from "monaco-editor";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { AttributedEdit } from "@/lib/agent/edit-attribution";
+import type { AnchoredComment, CommentRange } from "@/lib/comments";
 import { useSystemDictation } from "@/lib/dictation/use-system-dictation";
 import { resolveMonoFontFamily } from "@/lib/editor/font-stacks";
 import type { EditorSettings, EditorTheme } from "@/lib/editor/types";
@@ -22,6 +23,8 @@ import {
 import { defineEditorThemes } from "@/lib/monaco/themes";
 
 type Props = {
+  comments?: AnchoredComment[];
+  onAddComment?: (range: CommentRange) => void;
   content?: string;
   readOnly?: boolean;
   className?: string;
@@ -148,6 +151,8 @@ function detectLanguage(lang: string): string {
 }
 
 export const MonacoEditor = memo(function MonacoEditor({
+  comments = [],
+  onAddComment,
   content = "",
   readOnly = false,
   className = "",
@@ -184,6 +189,8 @@ export const MonacoEditor = memo(function MonacoEditor({
   const vimStatusRef = useRef<HTMLDivElement | null>(null);
   const [editorReady, setEditorReady] = useState(false);
 
+  const addCommentRef = useRef(onAddComment);
+  addCommentRef.current = onAddComment;
   const filePathRef = useRef(filePath);
   const onCompileShortcutRef = useRef(onCompileShortcut);
   const onForwardSyncRef = useRef(onForwardSync);
@@ -261,6 +268,23 @@ export const MonacoEditor = memo(function MonacoEditor({
     }
 
     editor.focus();
+
+    editor.addAction({
+      id: "add-review-comment",
+      label: "Add comment",
+      contextMenuGroupId: "navigation",
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyM],
+      run: (ed) => {
+        const selection = ed.getSelection();
+        if (!selection || selection.isEmpty()) return;
+        addCommentRef.current?.({
+          startLine: selection.startLineNumber,
+          startCol: selection.startColumn,
+          endLine: selection.endLineNumber,
+          endCol: selection.endColumn,
+        });
+      },
+    });
 
     editor.addAction({
       id: "toggle-latex-comment",
@@ -698,6 +722,36 @@ export const MonacoEditor = memo(function MonacoEditor({
     ed.focus();
   }, [pendingSnippet, editorReady, filePath, onSnippetConsumed]);
 
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || !editorReady) return;
+    const ids = ed.deltaDecorations(
+      [],
+      comments.flatMap(({ comment, range }) =>
+        range && comment.status === "open"
+          ? [
+              {
+                range: {
+                  startLineNumber: range.startLine,
+                  startColumn: range.startCol,
+                  endLineNumber: range.endLine,
+                  endColumn: range.endCol,
+                },
+                options: {
+                  inlineClassName: "review-comment-highlight",
+                  glyphMarginClassName: "review-comment-glyph",
+                  glyphMarginHoverMessage: { value: "Review comment" },
+                },
+              },
+            ]
+          : [],
+      ),
+    );
+    return () => {
+      ed.deltaDecorations(ids, []);
+    };
+  }, [comments, editorReady]);
+
   const pendingEdits = attributedEdits?.filter((edit) => edit.status === "pending");
 
   return (
@@ -884,7 +938,7 @@ export const MonacoEditor = memo(function MonacoEditor({
           lineNumbers: editorSettings?.lineNumbers ?? "on",
           lineNumbersMinChars: 3,
           lineDecorationsWidth: 8,
-          glyphMargin: false,
+          glyphMargin: Boolean(onAddComment),
           lineHeight:
             editorSettings?.lineHeight && editorSettings.lineHeight !== 1.6
               ? editorSettings.lineHeight

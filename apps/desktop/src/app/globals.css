@@ -833,3 +833,10 @@ kbd {
 .ox-voice-gutter--you {
   border-left: 3px solid var(--voice-you-ink);
 }
+
+.review-comment-highlight {
+  background: var(--accent-soft);
+}
+.review-comment-glyph {
+  background: radial-gradient(circle, var(--accent) 0 3px, transparent 3px);
+}

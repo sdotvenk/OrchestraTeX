@@ -1,0 +1,265 @@
+export interface CommentRange {
+  startLine: number;
+  startCol: number;
+  endLine: number;
+  endCol: number;
+}
+
+export interface CommentReply {
+  id: string;
+  body: string;
+  author: string;
+  createdAt: string;
+}
+
+export interface ReviewComment {
+  id: string;
+  file: string;
+  range: CommentRange;
+  anchorText: string;
+  contextBefore: string;
+  contextAfter: string;
+  body: string;
+  author: string;
+  createdAt: string;
+  updatedAt: string;
+  status: "open" | "resolved";
+  threadId?: string;
+  replies: CommentReply[];
+}
+
+export interface AnchoredComment {
+  comment: ReviewComment;
+  range: CommentRange | null;
+}
+
+function offsetAt(text: string, line: number, col: number): number {
+  const lines = text.split("\n");
+  let offset = 0;
+  for (let i = 0; i < Math.min(line - 1, lines.length); i++) offset += (lines[i]?.length ?? 0) + 1;
+  return Math.min(text.length, offset + Math.max(0, col - 1));
+}
+
+function positionAt(text: string, offset: number): { line: number; col: number } {
+  const prefix = text.slice(0, offset).split("\n");
+  return { line: prefix.length, col: (prefix[prefix.length - 1]?.length ?? 0) + 1 };
+}
+
+export function createAnchor(text: string, range: CommentRange) {
+  const start = offsetAt(text, range.startLine, range.startCol);
+  const end = offsetAt(text, range.endLine, range.endCol);
+  return {
+    anchorText: text.slice(start, end),
+    contextBefore: text.slice(Math.max(0, start - 40), start),
+    contextAfter: text.slice(end, end + 40),
+  };
+}
+
+export function reanchor(comment: ReviewComment, text: string): CommentRange | null {
+  const old = offsetAt(text, comment.range.startLine, comment.range.startCol);
+  const oldEnd = offsetAt(text, comment.range.endLine, comment.range.endCol);
+  if (comment.anchorText && text.slice(old, oldEnd) === comment.anchorText) return comment.range;
+  if (!comment.anchorText) return null;
+  let best = -1;
+  let bestScore = -Infinity;
+  let at = text.indexOf(comment.anchorText);
+  while (at !== -1) {
+    const before = text.slice(Math.max(0, at - comment.contextBefore.length), at);
+    const after = text.slice(
+      at + comment.anchorText.length,
+      at + comment.anchorText.length + comment.contextAfter.length,
+    );
+    let match = 0;
+    while (
+      match < before.length &&
+      match < comment.contextBefore.length &&
+      before[before.length - 1 - match] ===
+        comment.contextBefore[comment.contextBefore.length - 1 - match]
+    )
+      match++;
+    let suffix = 0;
+    while (
+      suffix < after.length &&
+      suffix < comment.contextAfter.length &&
+      after[suffix] === comment.contextAfter[suffix]
+    )
+      suffix++;
+    const score = (match + suffix) * 1000 - Math.abs(at - old);
+    if (score > bestScore) {
+      best = at;
+      bestScore = score;
+    }
+    at = text.indexOf(comment.anchorText, at + 1);
+  }
+  if (best < 0) return null;
+  const start = positionAt(text, best);
+  const end = positionAt(text, best + comment.anchorText.length);
+  return { startLine: start.line, startCol: start.col, endLine: end.line, endCol: end.col };
+}
+
+export function serializeComments(comments: ReviewComment[]): string {
+  const sorted = [...comments].sort(
+    (a, b) =>
+      a.file.localeCompare(b.file) ||
+      a.range.startLine - b.range.startLine ||
+      a.range.startCol - b.range.startCol ||
+      a.id.localeCompare(b.id),
+  );
+  return `${JSON.stringify({ version: 1, comments: sorted.map((c) => ({ id: c.id, file: c.file, range: { startLine: c.range.startLine, startCol: c.range.startCol, endLine: c.range.endLine, endCol: c.range.endCol }, anchorText: c.anchorText, contextBefore: c.contextBefore, contextAfter: c.contextAfter, body: c.body, author: c.author, createdAt: c.createdAt, updatedAt: c.updatedAt, status: c.status, ...(c.threadId ? { threadId: c.threadId } : {}), replies: c.replies.map((r) => ({ id: r.id, body: r.body, author: r.author, createdAt: r.createdAt })) })) }, null, 2)}\n`;
+}
+
+export function parseComments(raw: string): ReviewComment[] {
+  const parsed: unknown = JSON.parse(raw);
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !("version" in parsed) ||
+    parsed.version !== 1 ||
+    !("comments" in parsed) ||
+    !Array.isArray(parsed.comments)
+  )
+    throw new Error("Unsupported comments registry");
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  const isString = (value: unknown) => typeof value === "string";
+  const valid = parsed.comments.every((value: unknown) => {
+    if (!isRecord(value) || !isRecord(value.range) || !Array.isArray(value.replies)) return false;
+    const fields = [
+      "id",
+      "file",
+      "anchorText",
+      "contextBefore",
+      "contextAfter",
+      "body",
+      "author",
+      "createdAt",
+      "updatedAt",
+    ];
+    const range = value.range;
+    return (
+      fields.every((key) => isString(value[key])) &&
+      [range.startLine, range.startCol, range.endLine, range.endCol].every(
+        (n) => Number.isInteger(n) && Number(n) > 0,
+      ) &&
+      (value.status === "open" || value.status === "resolved") &&
+      (value.threadId === undefined || isString(value.threadId)) &&
+      value.replies.every(
+        (reply: unknown) =>
+          isRecord(reply) && [reply.id, reply.body, reply.author, reply.createdAt].every(isString),
+      )
+    );
+  });
+  if (!valid) throw new Error("Invalid comments registry");
+  return parsed.comments as ReviewComment[];
+}
+
+export type CommentStorage = {
+  read: (path: string) => Promise<string | null>;
+  write: (path: string, value: string) => Promise<boolean>;
+  createDirectory: (path: string) => Promise<void>;
+};
+
+/** One registry instance per project. Mutations are serialized to preserve concurrent callers. */
+export class CommentRegistry {
+  private comments: ReviewComment[] = [];
+  private listeners = new Set<() => void>();
+  private queue: Promise<void> = Promise.resolve();
+  private ready: Promise<void> | null = null;
+  constructor(private storage: CommentStorage) {}
+  list(): ReviewComment[] {
+    return [...this.comments];
+  }
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  load(): Promise<void> {
+    this.ready = this.loadFromDisk();
+    return this.ready;
+  }
+  private async loadFromDisk(): Promise<void> {
+    try {
+      const raw = await this.storage.read(".orchestratex/comments.json");
+      this.comments = raw === null ? [] : parseComments(raw);
+    } catch (error) {
+      if (!(error instanceof Error && error.message.startsWith("FILE_NOT_FOUND:"))) throw error;
+      this.comments = [];
+    }
+    this.emit();
+  }
+  private emit() {
+    for (const listener of this.listeners) listener();
+  }
+  private mutate(update: (comments: ReviewComment[]) => ReviewComment[]): Promise<void> {
+    const operation = this.queue.then(async () => {
+      if (!this.ready) throw new Error("Comments have not been loaded");
+      await this.ready;
+      const next = update(this.comments);
+      await this.storage.createDirectory(".orchestratex");
+      try {
+        await this.storage.read(".orchestratex/README.md");
+      } catch (error) {
+        if (!(error instanceof Error && error.message.startsWith("FILE_NOT_FOUND:"))) throw error;
+        if (
+          !(await this.storage.write(
+            ".orchestratex/README.md",
+            "# OrchestraTeX project data\n\nThis folder contains project metadata such as review comments. LaTeX compilers and other editors ignore it unless explicitly asked to read it. It can be committed to version control.\n",
+          ))
+        )
+          throw new Error("Could not write project data README");
+      }
+      if (!(await this.storage.write(".orchestratex/comments.json", serializeComments(next))))
+        throw new Error("Could not save comments");
+      this.comments = next;
+      this.emit();
+    });
+    this.queue = operation.catch(() => {});
+    return operation;
+  }
+  add(
+    input: Omit<ReviewComment, "id" | "createdAt" | "updatedAt" | "status" | "replies">,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    return this.mutate((comments) => [
+      ...comments,
+      {
+        ...input,
+        id: crypto.randomUUID(),
+        createdAt: now,
+        updatedAt: now,
+        status: "open",
+        replies: [],
+      },
+    ]);
+  }
+  resolve(id: string, resolved = true): Promise<void> {
+    return this.mutate((comments) =>
+      comments.map((c) =>
+        c.id === id
+          ? { ...c, status: resolved ? "resolved" : "open", updatedAt: new Date().toISOString() }
+          : c,
+      ),
+    );
+  }
+  reply(id: string, body: string, author = "you"): Promise<void> {
+    return this.mutate((comments) =>
+      comments.map((c) =>
+        c.id === id
+          ? {
+              ...c,
+              updatedAt: new Date().toISOString(),
+              replies: [
+                ...c.replies,
+                { id: crypto.randomUUID(), body, author, createdAt: new Date().toISOString() },
+              ],
+            }
+          : c,
+      ),
+    );
+  }
+  delete(id: string): Promise<void> {
+    return this.mutate((comments) => comments.filter((c) => c.id !== id));
+  }
+}

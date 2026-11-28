@@ -33,7 +33,7 @@ type Props = {
   src?: string;
   pdfData?: Uint8Array | null;
   refreshKey?: number;
-  onSynctexClick?: (page: number, x: number, y: number) => void;
+  onSynctexClick?: (page: number, x: number, y: number, addComment?: boolean) => void;
   highlightTarget?: PdfHighlightTarget | null;
   compactToolbar?: boolean;
   hideToolbar?: boolean;
@@ -226,7 +226,7 @@ export const PdfViewer = memo(function PdfViewer({
       // SyncTeX uses a top-left origin in 72 DPI big points (x right, y down)
       const xPdf = offsetX / scale;
       const yPdf = offsetY / scale;
-      onSynctexClick(pageNumber, xPdf, yPdf);
+      onSynctexClick(pageNumber, xPdf, yPdf, e.altKey);
     },
     [onSynctexClick, scale],
   );
@@ -438,7 +438,7 @@ export const PdfViewer = memo(function PdfViewer({
                   data-page-number={pageNumber}
                   onDoubleClick={(e) => triggerInverseSync(e, pageNumber)}
                   onMouseUp={(e) => {
-                    if (e.metaKey || e.ctrlKey) {
+                    if (e.metaKey || e.ctrlKey || e.altKey) {
                       e.preventDefault();
                       triggerInverseSync(e, pageNumber);
                     }

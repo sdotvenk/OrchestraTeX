@@ -1,0 +1,180 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { type CommentRegistry, type ReviewComment, reanchor } from "@/lib/comments";
+
+type Props = {
+  registry: CommentRegistry;
+  comments: ReviewComment[];
+  activeFile?: string;
+  activeText: string;
+  readFile: (path: string) => Promise<string | null>;
+  onJump: (file: string, line: number) => void;
+  onClose: () => void;
+  onError: (error: unknown) => void;
+};
+
+export function CommentsPanel({
+  registry,
+  comments,
+  activeFile,
+  activeText,
+  readFile,
+  onJump,
+  onClose,
+  onError,
+}: Props) {
+  const [status, setStatus] = useState<"open" | "resolved" | "all">("open");
+  const [scope, setScope] = useState<"all" | "file">("all");
+  const [replyId, setReplyId] = useState<string | null>(null);
+  const [replyBody, setReplyBody] = useState("");
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [texts, setTexts] = useState<Record<string, string | null>>({});
+  useEffect(() => {
+    let cancelled = false;
+    const files = [...new Set(comments.map((c) => c.file))].filter((file) => file !== activeFile);
+    void Promise.all(
+      files.map(async (file) => {
+        try {
+          return [file, await readFile(file)] as const;
+        } catch {
+          return [file, null] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (!cancelled) setTexts(Object.fromEntries(entries));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [comments, activeFile, readFile]);
+  const filtered = comments.filter(
+    (c) => (status === "all" || c.status === status) && (scope === "all" || c.file === activeFile),
+  );
+  const rows = filtered.map((comment) => ({
+    comment,
+    range: reanchor(
+      comment,
+      comment.file === activeFile ? activeText : (texts[comment.file] ?? ""),
+    ),
+  }));
+  const renderRow = ({ comment, range }: (typeof rows)[number]) => (
+    <article key={comment.id} className="border-t border-border py-3 space-y-2">
+      <button
+        type="button"
+        className="text-left text-xs text-accent hover:underline"
+        onClick={() => onJump(comment.file, range?.startLine ?? comment.range.startLine)}
+      >
+        {comment.file}:{range?.startLine ?? comment.range.startLine}
+      </button>
+      <p className="text-sm whitespace-pre-wrap">{comment.body}</p>
+      <p className="text-xs text-muted">
+        {comment.author} · {comment.status}
+      </p>
+      {comment.replies.map((reply) => (
+        <p key={reply.id} className="text-xs whitespace-pre-wrap pl-3 border-l border-border">
+          {reply.author}: {reply.body}
+        </p>
+      ))}
+      <div className="flex gap-2 text-xs">
+        <button
+          type="button"
+          className="hover:underline"
+          onClick={() =>
+            void registry.resolve(comment.id, comment.status !== "resolved").catch(onError)
+          }
+        >
+          {comment.status === "open" ? "Resolve" : "Reopen"}
+        </button>
+        <button
+          type="button"
+          className="hover:underline"
+          onClick={() => {
+            setReplyId(comment.id);
+            setReplyBody("");
+          }}
+        >
+          Reply
+        </button>
+        <button
+          type="button"
+          className="hover:underline"
+          onClick={() => {
+            if (deleteId === comment.id) {
+              void registry.delete(comment.id).catch(onError);
+              setDeleteId(null);
+            } else setDeleteId(comment.id);
+          }}
+        >
+          {deleteId === comment.id ? "Confirm delete" : "Delete"}
+        </button>
+      </div>
+      {replyId === comment.id && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!replyBody.trim()) return;
+            void registry
+              .reply(comment.id, replyBody.trim())
+              .then(() => setReplyId(null))
+              .catch(onError);
+          }}
+          className="space-y-1"
+        >
+          <textarea
+            aria-label="Reply"
+            className="w-full rounded border border-border bg-background p-1 text-xs"
+            value={replyBody}
+            onChange={(event) => setReplyBody(event.target.value)}
+          />
+          <div className="flex gap-2 text-xs">
+            <button type="submit">Send reply</button>
+            <button type="button" onClick={() => setReplyId(null)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </article>
+  );
+  return (
+    <aside
+      className="absolute z-30 right-0 top-8 bottom-0 w-72 border-l border-border bg-panel p-3 overflow-auto shadow-lg"
+      aria-label="Comments review"
+    >
+      <div className="flex justify-between items-center">
+        <h2 className="font-medium text-sm">Comments</h2>
+        <button type="button" onClick={onClose} aria-label="Close comments">
+          ×
+        </button>
+      </div>
+      <div className="flex gap-2 my-3 text-xs">
+        <select
+          aria-label="Comment status"
+          value={status}
+          onChange={(e) => setStatus(e.target.value as typeof status)}
+        >
+          <option value="open">Open</option>
+          <option value="resolved">Resolved</option>
+          <option value="all">All statuses</option>
+        </select>
+        <select
+          aria-label="Comment scope"
+          value={scope}
+          onChange={(e) => setScope(e.target.value as typeof scope)}
+        >
+          <option value="all">All files</option>
+          <option value="file">This file</option>
+        </select>
+      </div>
+      {rows.filter((row) => row.range).map(renderRow)}
+      {rows.some((row) => !row.range) && (
+        <>
+          <h3 className="text-xs font-medium mt-4">Detached</h3>
+          {rows.filter((row) => !row.range).map(renderRow)}
+        </>
+      )}
+      {rows.length === 0 && <p className="text-xs text-muted">No comments</p>}
+    </aside>
+  );
+}
