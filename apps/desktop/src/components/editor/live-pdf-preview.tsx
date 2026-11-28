@@ -35,8 +35,13 @@ import type {
   LatexPreviewArtifact,
 } from "@/lib/latex/types";
 import { type PdfHighlightTarget, PdfViewer, type PdfViewerControls } from "./pdf-viewer";
+import { ProposalPreviewControls } from "./proposal-preview-controls";
 
 interface LivePdfPreviewProps {
+  proposal: { data: Uint8Array; id: string } | null;
+  proposalView: "current" | "proposed";
+  onProposalView: (view: "current" | "proposed") => void;
+  onCloseProposal: () => void;
   projectPath: string | null;
   mainFile: string | null;
   pdfPath: string | null;
@@ -89,6 +94,10 @@ interface LivePdfPreviewProps {
 }
 
 export const LivePdfPreview = memo(function LivePdfPreview({
+  proposal,
+  proposalView,
+  onProposalView,
+  onCloseProposal,
   projectPath,
   mainFile,
   pdfPath,
@@ -134,6 +143,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   onClose: _onClose,
 }: LivePdfPreviewProps) {
   const [commentMode, setCommentMode] = useState(false);
+  const showingProposal = !!proposal && proposalView === "proposed";
   const imageMode = texpressoImageMode(
     texpressoEnabled && liveEnabled,
     !!texpressoStatus?.available,
@@ -256,7 +266,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
             type="button"
             className="btn-secondary px-2 py-1 text-xs"
             aria-pressed={commentMode}
-            disabled={imageMode}
+            disabled={imageMode || showingProposal}
             title={imageMode ? "switch to PDF to comment" : undefined}
             onClick={() => setCommentMode((value) => !value)}
           >
@@ -264,6 +274,13 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           </button>
           {commentMode && <span className="text-xs text-muted">Click a location in the PDF</span>}
         </div>
+      )}
+      {proposal && (
+        <ProposalPreviewControls
+          view={proposalView}
+          onView={onProposalView}
+          onClose={onCloseProposal}
+        />
       )}
       {/* Unified 44px PDF Header Strip */}
       <div className="@container h-11 px-2.5 border-b border-border bg-bg flex items-center gap-1.5 shrink-0">
@@ -672,7 +689,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
           <button
             type="button"
-            disabled={!displayedArtifact || imageMode}
+            disabled={!displayedArtifact || imageMode || showingProposal}
             onClick={onForwardSync}
             className="size-7 rounded-lg inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
             title={
@@ -687,7 +704,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
           <button
             type="button"
-            disabled={!pdfPath}
+            disabled={!pdfPath || showingProposal}
             onClick={() => void handleDownloadPdf()}
             className="size-7 rounded-lg inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
             title="Export PDF"
@@ -700,22 +717,25 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
       {/* Main PDF Body on Calm Drafting Mat */}
       <div className="relative flex-1 min-h-0 flex flex-col bg-stage">
-        {displayedArtifact && staleAgentEdits > 0 && compileStatus !== "error" && (
-          <button
-            type="button"
-            onClick={onCompile}
-            className="absolute left-1/2 top-3 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-[var(--voice-claude-line)] bg-panel px-2.5 py-1 text-[11.5px] text-muted shadow-sm whitespace-nowrap hover:text-foreground transition-colors"
-          >
-            <span
-              className="inline-block w-[7px] h-[7px] rounded-full bg-[var(--voice-claude-ink)]"
-              aria-hidden="true"
-            />
-            <span>
-              {staleAgentEdits} {staleAgentEdits === 1 ? "edit" : "edits"} since this build ·{" "}
-              <span className="font-medium text-foreground-strong">⌘↵ to refresh</span>
-            </span>
-          </button>
-        )}
+        {!showingProposal &&
+          displayedArtifact &&
+          staleAgentEdits > 0 &&
+          compileStatus !== "error" && (
+            <button
+              type="button"
+              onClick={onCompile}
+              className="absolute left-1/2 top-3 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-[var(--voice-claude-line)] bg-panel px-2.5 py-1 text-[11.5px] text-muted shadow-sm whitespace-nowrap hover:text-foreground transition-colors"
+            >
+              <span
+                className="inline-block w-[7px] h-[7px] rounded-full bg-[var(--voice-claude-ink)]"
+                aria-hidden="true"
+              />
+              <span>
+                {staleAgentEdits} {staleAgentEdits === 1 ? "edit" : "edits"} since this build ·{" "}
+                <span className="font-medium text-foreground-strong">⌘↵ to refresh</span>
+              </span>
+            </button>
+          )}
 
         {compileStatus === "error" && !displayedArtifact && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
@@ -766,7 +786,17 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           </div>
         )}
 
-        {imagePage ? (
+        {proposal && proposalView === "proposed" ? (
+          <div className="flex-1 min-h-0">
+            <PdfViewer
+              pdfData={proposal.data}
+              artifactId={proposal.id}
+              hideToolbar
+              onStateChange={setPdfState}
+              controlRef={pdfControlRef}
+            />
+          </div>
+        ) : imagePage ? (
           <div className="flex-1 min-h-0 overflow-auto p-4">
             {/* The backend supplies an in-memory data URL for the current rendered page. */}
             {/* biome-ignore lint/performance/noImgElement: dynamic Tauri image data cannot use Next image optimization. */}
