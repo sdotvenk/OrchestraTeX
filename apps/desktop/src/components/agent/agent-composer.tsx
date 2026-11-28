@@ -4,6 +4,7 @@ import type { FileNode } from "@orchestratex/shared";
 import { ArrowUp, CaretDown, FileText, Microphone, Plus, Stop, X } from "@phosphor-icons/react";
 import Image from "next/image";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { buildFigurePrompt, type FigureKind } from "@/lib/agent/figure-prompt";
 import { formatModelDisplayName } from "@/lib/agent/model-display";
 import type {
   AgentProviderId,
@@ -40,6 +41,8 @@ export interface AgentDraftInjection {
 interface AgentComposerProps {
   projectPath: string | null;
   files: FileNode[];
+  activeFile?: string | null;
+  chatMode?: boolean;
   providers: ProviderStatus[];
   activeThread: AgentThread | null;
   activeProviderStatus: ProviderStatus | null;
@@ -109,6 +112,8 @@ const RUNTIME_OPTIONS: readonly {
 export function AgentComposer({
   projectPath,
   files,
+  activeFile,
+  chatMode = false,
   providers,
   activeThread,
   activeProviderStatus,
@@ -145,6 +150,7 @@ export function AgentComposer({
   spellCheck = true,
 }: AgentComposerProps) {
   const [text, setText] = useState("");
+  const [figureKind, setFigureKind] = useState<FigureKind | null>(null);
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
   const [contextChip, setContextChip] = useState<{ label: string; snippet: string } | null>(null);
   const [lightboxImage, setLightboxImage] = useState<LocalAttachment | null>(null);
@@ -373,6 +379,7 @@ export function AgentComposer({
       const trimmed = text.trim();
       const activeChip = selectedLineRange ?? contextChip;
       const hasBuildLog = Boolean(includeBuildLog && latestBuildLogExcerpt?.trim());
+      if (figureKind && !trimmed) return;
       if (!trimmed && attachments.length === 0 && !activeChip && !hasBuildLog) return;
 
       const chipPrefix = activeChip
@@ -384,15 +391,25 @@ export function AgentComposer({
         hasBuildLog && latestBuildLogExcerpt
           ? `Build log:\n\`\`\`\n${latestBuildLogExcerpt.trim()}\n\`\`\`\n\n`
           : "";
-      const composedContent = `${chipPrefix}${buildLogPrefix}${text}`.trim();
+      const request = figureKind
+        ? buildFigurePrompt({
+            description: text,
+            kind: figureKind,
+            activeFile,
+            selection: activeChip,
+          })
+        : text;
+      const composedContent = `${chipPrefix}${buildLogPrefix}${request}`.trim();
       const currentAtts = attachments.map((a) => a.input);
 
+      const savedFigureKind = figureKind;
       const savedText = text;
       const savedAttachments = attachments;
       const savedContextChip = contextChip;
       const savedIncludeBuildLog = includeBuildLog;
 
       setText("");
+      setFigureKind(null);
       setAttachments([]);
       setContextChip(null);
       setIncludeBuildLog(false);
@@ -417,6 +434,7 @@ export function AgentComposer({
       } catch (err) {
         if (err instanceof Error && err.name === "ThreadModeUpdateError") {
           setText((curr) => curr || savedText);
+          setFigureKind((curr) => curr ?? savedFigureKind);
           setAttachments((curr) => (curr.length > 0 ? curr : savedAttachments));
           setContextChip((curr) => curr ?? savedContextChip);
           setIncludeBuildLog((curr) => curr || savedIncludeBuildLog);
@@ -426,6 +444,8 @@ export function AgentComposer({
     },
     [
       activeThread,
+      activeFile,
+      figureKind,
       adjustTextareaHeight,
       attachments,
       contextChip,
@@ -491,6 +511,7 @@ export function AgentComposer({
 
   const canSend =
     Boolean(projectPath) &&
+    (!figureKind || text.trim().length > 0) &&
     (text.trim().length > 0 ||
       attachments.length > 0 ||
       Boolean(contextChip) ||
@@ -943,6 +964,28 @@ export function AgentComposer({
           </p>
         )}
 
+        {figureKind && (
+          <div className="flex items-center gap-2 pb-2 text-xs text-muted">
+            <label htmlFor={`${menuId}-figure-kind`}>Figure kind</label>
+            <select
+              id={`${menuId}-figure-kind`}
+              value={figureKind}
+              onChange={(event) => setFigureKind(event.target.value as FigureKind)}
+              className="rounded border border-border bg-panel px-1 py-0.5 text-foreground"
+            >
+              <option value="tikz">TikZ / pgfplots inline</option>
+              <option value="script">Script-generated PDF or PNG</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setFigureKind(null)}
+              aria-label="Cancel figure request"
+              className="hover:text-foreground"
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {/* Textarea */}
         <div className="pb-1.5">
           <textarea
@@ -963,11 +1006,13 @@ export function AgentComposer({
             placeholder={
               !projectPath
                 ? "Open a folder to start"
-                : isRunning
-                  ? providerObj?.supportsSteer
-                    ? "Steer this turn…"
-                    : "Queue a message…"
-                  : "Ask about your paper…  @ files  / commands"
+                : figureKind
+                  ? "Describe the figure…"
+                  : isRunning
+                    ? providerObj?.supportsSteer
+                      ? "Steer this turn…"
+                      : "Queue a message…"
+                    : "Ask about your paper…  @ files  / commands"
             }
             aria-label="Agent prompt input"
             className="block w-full min-h-8 resize-none bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none leading-relaxed max-h-[180px]"
@@ -1019,6 +1064,20 @@ export function AgentComposer({
               <CaretDown className="size-2.5 opacity-75 shrink-0" aria-hidden="true" />
             </button>
 
+            {chatMode && (
+              <button
+                type="button"
+                disabled={!projectPath}
+                aria-pressed={Boolean(figureKind)}
+                onClick={() => {
+                  setFigureKind(figureKind ? null : "tikz");
+                  textareaRef.current?.focus();
+                }}
+                className="h-7 rounded-[7px] px-2 text-[12px] text-muted hover:bg-subtle hover:text-foreground disabled:opacity-40"
+              >
+                Figure
+              </button>
+            )}
             {dictation.available && (
               <button
                 type="button"

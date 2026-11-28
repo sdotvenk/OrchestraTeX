@@ -33,7 +33,7 @@ import { ProviderOnboarding } from "./provider-onboarding";
 import { TasksDisplay } from "./tasks-display";
 import { ThreadList } from "./thread-list";
 import { UsagePopover } from "./usage-popover";
-import { flattenFileNodes, formatTokenCount } from "./utils";
+import { flattenFileNodes, formatTokenCount, toRelativeProjectPath } from "./utils";
 
 type UseAgentReturn = ReturnType<typeof useAgent>;
 
@@ -696,6 +696,8 @@ export const AgentPanel = memo(function AgentPanel({
                 <AgentComposer
                   key={chatMode ? (activeThread?.summary.id ?? "new") : "ide"}
                   compact={mode === "docked"}
+                  chatMode={chatMode}
+                  activeFile={activeFile ? toRelativeProjectPath(activeFile, projectPath) : null}
                   latestBuildLogExcerpt={latestBuildLogExcerpt}
                   spellCheck={spellCheck}
                   projectPath={projectPath}

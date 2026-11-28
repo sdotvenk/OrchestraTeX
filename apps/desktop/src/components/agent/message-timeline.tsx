@@ -1,10 +1,13 @@
 "use client";
 
 import { ArrowDown, CaretDown, CaretRight, SpinnerGap, WarningCircle } from "@phosphor-icons/react";
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import Image from "next/image";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { CheckpointDiffResult, CheckpointInfo } from "@/components/editor/history-workspace";
+import { addedFigurePaths } from "@/lib/agent/figure-prompt";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
+import { hasPendingAfterCheckpoint, threadTurnCheckpoints } from "@/lib/agent/turn-checkpoints";
 import type { AgentMessage, AgentPart, AgentThread, InteractionResponse } from "@/lib/agent/types";
 import { parseMemoryProposals } from "@/lib/memory";
 import { ApprovalCard } from "./approval-card";
@@ -186,8 +189,12 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
   projectPath,
   projectFiles,
   onFileClick,
+  figurePaths,
+  figureRoot,
 }: {
   message: AgentMessage;
+  figurePaths: string[];
+  figureRoot: string | null;
   isLast: boolean;
   isStreaming: boolean;
   projectPath: string | null;
@@ -354,6 +361,35 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
           <HtmlArtifactCard key={path} path={path} projectPath={projectPath} />
         ))}
 
+      {figureRoot && figurePaths.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {figurePaths.map((path) => (
+            <button
+              key={path}
+              type="button"
+              onClick={() => onFileClick?.(path)}
+              className="max-w-48 rounded-lg border border-border bg-subtle p-1 text-left text-xs text-foreground"
+              title={path}
+            >
+              {!/\.pdf$/i.test(path) && (
+                <Image
+                  unoptimized
+                  src={convertFileSrc(
+                    `${figureRoot.replace(/[\\/]+$/, "")}/${path}`,
+                    "project-asset",
+                  )}
+                  alt={path}
+                  width={160}
+                  height={100}
+                  className="max-h-28 w-auto rounded object-contain"
+                />
+              )}
+              <span className="block truncate font-mono">{path}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {message.error && (
         <div className="p-2.5 rounded-xl border border-error/30 bg-error-bg text-[12px] text-error flex items-start gap-2">
           <WarningCircle className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
@@ -412,6 +448,61 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, []);
 
   const messages = thread?.messages ?? [];
+  const [turnFigures, setTurnFigures] = useState<Record<string, string[]>>({});
+  const workspaceDir = thread?.summary.workspacePath ?? thread?.summary.projectPath;
+  const status = thread?.summary.status;
+  const revision = thread?.summary.updatedAt;
+  const figureThreadRef = useRef(thread);
+  figureThreadRef.current = thread;
+  const figureThreadId = thread?.summary.id;
+  useEffect(() => {
+    void revision;
+    const currentThread = figureThreadRef.current;
+    if (!currentThread || !workspaceDir || !figureThreadId || !status) {
+      setTurnFigures({});
+      return;
+    }
+    if (status === "running" || status === "waiting_input") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retries = 0;
+    const load = async () => {
+      try {
+        const checkpoints = await invoke<CheckpointInfo[]>("checkpoint_list", {
+          dir: workspaceDir,
+        });
+        if (cancelled) return;
+        const turns = threadTurnCheckpoints(checkpoints, figureThreadId, currentThread.messages);
+        const entries = await Promise.all(
+          turns.map(async (turn) => {
+            const diff = await invoke<CheckpointDiffResult>("checkpoint_diff", {
+              dir: workspaceDir,
+              fromId: turn.before.id,
+              toId: turn.after.id,
+            });
+            return [turn.message.id, addedFigurePaths(diff.files)] as const;
+          }),
+        );
+        if (cancelled) return;
+        setTurnFigures(Object.fromEntries(entries));
+        if (
+          retries < 3 &&
+          hasPendingAfterCheckpoint(checkpoints, figureThreadId, currentThread.messages, status)
+        ) {
+          retries += 1;
+          timer = setTimeout(() => void load(), 350);
+        }
+      } catch {
+        // TODO: Track per-turn additions for projects without Git checkpoints.
+        if (!cancelled) setTurnFigures({});
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [figureThreadId, workspaceDir, status, revision]);
   const lastMsg = messages[messages.length - 1];
   const lastContentSig = lastMsg
     ? `${lastMsg.id}:${lastMsg.parts.length}:${lastMsg.parts
@@ -546,10 +637,21 @@ export const MessageTimeline = memo(function MessageTimeline({
               }
 
               const isLastMsg = idx === messages.length - 1;
+              const next = messages[idx + 1];
+              const userMessage = messages
+                .slice(0, idx)
+                .reverse()
+                .find((item) => item.role === "user");
+              const figurePaths =
+                (!next || next.role === "user") && userMessage
+                  ? (turnFigures[userMessage.id] ?? [])
+                  : [];
               return (
                 <div key={msg.id}>
                   <AssistantMessageItem
                     message={msg}
+                    figurePaths={figurePaths}
+                    figureRoot={workspaceDir ?? projectPath}
                     isLast={isLastMsg}
                     isStreaming={isLastMsg && Boolean(isRunning)}
                     projectPath={projectPath}
