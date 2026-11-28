@@ -288,6 +288,8 @@ pub async fn set_project_path(
     }
     state.project_path = Some(root_text.clone());
     state.asset_scope = Some(scope);
+    drop(state);
+    super::artifact_preview::close_other_projects(&app, &root_text);
     Ok(Some(OpenProject {
         path: root_text,
         files,
@@ -432,6 +434,17 @@ pub(crate) fn read_project_attachment(
     relative: &Path,
     limit: u64,
 ) -> Result<Vec<u8>, String> {
+    let project = dunce::canonicalize(project).map_err(|e| e.to_string())?;
+    read_bounded_project_file(&project, relative, limit)
+}
+
+/// The selected project is already canonical. Walk it without following links
+/// so replacing any component after project selection cannot redirect the read.
+pub(crate) fn read_bounded_project_file(
+    project: &Path,
+    relative: &Path,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
     if relative.as_os_str().is_empty()
         || relative
             .components()
@@ -439,8 +452,7 @@ pub(crate) fn read_project_attachment(
     {
         return Err("Attachment path must be project-relative".into());
     }
-    let project = dunce::canonicalize(project).map_err(|e| e.to_string())?;
-    let root = open_absolute_directory(&project).map_err(|e| e.to_string())?;
+    let root = open_absolute_directory(project).map_err(|e| e.to_string())?;
     let (parent, name) = open_file_parent(&root, relative, false).map_err(|e| e.to_string())?;
     let file = open_regular_file(&parent, name, OpenOptions::new().read(true))
         .map_err(|e| e.to_string())?;
@@ -449,7 +461,7 @@ pub(crate) fn read_project_attachment(
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > limit {
-        return Err("Attachment exceeds 20 MB".into());
+        return Err(format!("File exceeds the {limit}-byte limit"));
     }
     Ok(bytes)
 }

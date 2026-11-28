@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "artifact-preview",
+  "description": "Static HTML previews have no Tauri permissions",
+  "windows": ["artifact-*"],
+  "permissions": []
+}

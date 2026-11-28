@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowDown, CaretDown, CaretRight, SpinnerGap, WarningCircle } from "@phosphor-icons/react";
+import { invoke } from "@tauri-apps/api/core";
 import Image from "next/image";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
@@ -18,6 +19,43 @@ import { formatRelativeTime, toRelativeProjectPath } from "./utils";
 
 type ToolPart = Extract<AgentPart, { type: "tool" }>;
 const EMPTY_TOOLS: ToolPart[] = [];
+
+function HtmlArtifactCard({ path, projectPath }: { path: string; projectPath: string }) {
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function openPreview() {
+    setOpening(true);
+    setError(null);
+    try {
+      await invoke("open_html_artifact", { path, projectPath });
+    } catch (error) {
+      setError(typeof error === "string" ? error : "Could not open the HTML preview.");
+    } finally {
+      setOpening(false);
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-border p-3 text-xs">
+      <div className="font-medium">HTML artifact</div>
+      <div className="mt-1 break-all font-mono text-muted">{path}</div>
+      <button
+        type="button"
+        className="btn-secondary mt-2 rounded-lg px-2 py-1"
+        disabled={opening}
+        onClick={openPreview}
+      >
+        {opening ? "Opening…" : "Open static preview"}
+      </button>
+      {error && (
+        <p role="alert" className="mt-2 break-words text-error">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
 
 interface MessageTimelineProps {
   thread: AgentThread | null;
@@ -311,15 +349,10 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
         )}
       </div>
 
-      {artifacts.map((path) => (
-        <div key={path} className="rounded-lg border border-border p-3 text-xs">
-          <div className="font-medium">HTML artifact</div>
-          <div className="mt-1 break-all font-mono text-muted">{path}</div>
-          <div className="mt-1 text-muted">
-            Preview unavailable until artifact isolation is supported.
-          </div>
-        </div>
-      ))}
+      {projectPath &&
+        artifacts.map((path) => (
+          <HtmlArtifactCard key={path} path={path} projectPath={projectPath} />
+        ))}
 
       {message.error && (
         <div className="p-2.5 rounded-xl border border-error/30 bg-error-bg text-[12px] text-error flex items-start gap-2">

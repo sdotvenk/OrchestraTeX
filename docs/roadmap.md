@@ -242,14 +242,22 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 | J | Proposal previews (scratch compile) and sandboxed HTML artifacts | sol |
 | F | Agent-made graphics (TikZ, pgfplots, or SVG/PDF from sandbox tools) into `figures/` with `\includegraphics`; can preview via J | terra |
 
-**J1 security and remaining work.** HTML is untrusted agent output. It must not reach the
-project, Tauri IPC, or the network, even when it runs scripts. An opaque-origin sandbox and a
-restrictive CSP are necessary but insufficient: scripts can navigate their own frame to a network
-URL, and Wry documents that Windows initialization scripts are injected into subframes even when
-marked main-frame-only. `withGlobalTauri` is currently enabled. Artifact execution remains disabled
-until navigation and IPC are blocked on every supported platform. TODO: implement and verify those
-boundaries, then add the sandboxed viewer, validated reads, and a 5 MB limit. Chat currently only
-identifies candidate HTML paths; it does not load or execute them.
+**J1 static HTML previews.** Chat opens a dedicated incognito window on macOS, Windows and Linux.
+Rust accepts only project-relative HTML files from the active project, walks the selected directory
+without following symlinks, and reads at most 5 MB of artifact content. A project switch revokes
+the old snapshots and closes their windows. The custom scheme serves one immutable snapshot to
+its matching webview and rejects other methods and paths. Rust restricts navigation to the exact
+preview address, denies popups and downloads, and reserves the app's project-asset protocol and
+application commands for the main webview. Preview windows have an empty Tauri capability.
+
+The scheme returns a sandboxed document with a deny-by-default CSP. The artifact enters the
+document as escaped text. A bundled, nonce-authorized renderer parses it in a detached HTML
+template and reconstructs only text and allowlisted HTML elements, without copying attributes or
+adopting nodes. Artifact scripts, styles, resource URLs, frames and interactive content are excluded.
+Tauri's resource callback only covers its own app protocol and Wry on Windows can inject IPC
+initialization scripts in subframes. Interactive artifact execution remains deferred until native
+request interception and IPC isolation can be verified across platforms. Proposal scratch compilation
+remains open.
 
 Dependencies: M before G*; H1 and K before I and J.
 

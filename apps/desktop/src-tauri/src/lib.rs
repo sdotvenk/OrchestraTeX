@@ -1,6 +1,7 @@
 mod commands;
 
 use commands::agent::AgentManagerState;
+use commands::artifact_preview;
 use commands::fs::{ProjectState, WatcherState};
 use commands::latex::LaTeXCompilationState;
 use commands::terminal::PtyState;
@@ -22,6 +23,20 @@ fn is_web_url(url: &url::Url) -> bool {
     matches!(url.scheme(), "http" | "https")
 }
 
+fn main_window_invokes(
+    handler: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if invoke.message.webview_ref().label() != "main" {
+            invoke
+                .resolver
+                .reject("Application commands are restricted to the main webview");
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -33,18 +48,30 @@ pub fn run() {
         .manage(PtyState::default())
         .manage(AgentManagerState::default())
         .manage(commands::agent_image::ImageApprovals::default())
+        .manage(artifact_preview::Previews::default())
         .manage(LaTeXCompilationState::default())
         .manage(Mutex::new(WatcherState::default()))
         .manage(Mutex::new(ProjectState::default()))
+        .register_uri_scheme_protocol(artifact_preview::SCHEME, artifact_preview::serve)
         // The stock asset scope only adds permanent grants. Resolve requests
         // against the current project's replaceable scope instead.
         .register_asynchronous_uri_scheme_protocol("project-asset", |ctx, request, responder| {
+            if ctx.webview_label() != "main" {
+                responder.respond(
+                    tauri::http::Response::builder()
+                        .status(tauri::http::StatusCode::NOT_FOUND)
+                        .body(Vec::<u8>::new())
+                        .expect("valid empty response"),
+                );
+                return;
+            }
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
                 responder.respond(commands::project_assets::respond(&app, request).await);
             });
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(main_window_invokes(tauri::generate_handler![
+            artifact_preview::open_html_artifact,
             commands::dictation::start_dictation,
             commands::fs::set_project_path,
             commands::fs::forget_recent_project,
@@ -144,7 +171,7 @@ pub fn run() {
             commands::spellcheck::spellcheck_learn_word,
             commands::spellcheck::spellcheck_ignore_word,
             commands::update::check_for_update,
-        ])
+        ]))
         .setup(|app| {
             let app_handle = app.handle().clone();
 

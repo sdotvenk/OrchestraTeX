@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agent_image;
+pub mod artifact_preview;
 pub mod checkpoints;
 pub mod dictation;
 pub mod fs;
