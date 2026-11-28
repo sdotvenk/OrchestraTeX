@@ -24,6 +24,7 @@ import type {
 import type { useAgent } from "@/lib/agent/use-agent";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import { AgentComposer, type AgentDraftInjection } from "./agent-composer";
+import { ChatTurnDiff } from "./chat-turn-diff";
 import { MessageTimeline } from "./message-timeline";
 import { formatShortPath } from "./orchestration-types";
 import { ProjectMemory } from "./project-memory";
@@ -63,6 +64,8 @@ interface AgentPanelProps {
   latestBuildLogExcerpt?: string | null;
   spellCheck?: boolean;
   onClose?: () => void;
+  beforeChatMutation?: (dir: string) => void;
+  onChatFilesChanged?: () => void;
 }
 
 export const AgentPanel = memo(function AgentPanel({
@@ -93,9 +96,12 @@ export const AgentPanel = memo(function AgentPanel({
   latestBuildLogExcerpt = null,
   spellCheck = true,
   onClose,
+  beforeChatMutation,
+  onChatFilesChanged,
 }: AgentPanelProps) {
   const chatToggleRef = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<"chat" | "threads" | "providers">("chat");
+  const [chatTab, setChatTab] = useState<"conversation" | "diff" | "subagents">("conversation");
   const [threadSeed, setThreadSeed] = useState<AgentDraftInjection | null>(null);
   const [summarizing, setSummarizing] = useState(false);
 
@@ -488,6 +494,27 @@ export const AgentPanel = memo(function AgentPanel({
           </div>
         )}
 
+        {chatMode && activeThread && view === "chat" && !readOnly && (
+          <div
+            className="flex border-b border-border px-3 shrink-0"
+            role="tablist"
+            aria-label="Thread views"
+          >
+            {(["conversation", "diff", "subagents"] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={chatTab === tab}
+                onClick={() => setChatTab(tab)}
+                className={`px-3 py-2 text-xs border-b-2 ${chatTab === tab ? "border-accent text-accent" : "border-transparent text-muted"}`}
+              >
+                {tab === "conversation" ? "Chat" : tab === "diff" ? "Diff" : "Subagents"}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Tasks Progress Bar */}
         {view === "chat" && activeThread && (activeThread.tasks?.length ?? 0) > 0 && (
           <TasksDisplay tasks={activeThread.tasks ?? []} />
@@ -553,6 +580,42 @@ export const AgentPanel = memo(function AgentPanel({
               setView("chat");
             }}
           />
+        ) : chatMode &&
+          activeThread &&
+          !readOnly &&
+          chatTab === "diff" &&
+          beforeChatMutation &&
+          onChatFilesChanged ? (
+          <ChatTurnDiff
+            key={activeThread.summary.id}
+            thread={activeThread}
+            beforeMutation={beforeChatMutation}
+            onFilesChanged={onChatFilesChanged}
+          />
+        ) : chatMode && activeThread && !readOnly && chatTab === "subagents" ? (
+          <div className="flex-1 min-h-0 overflow-auto p-4">
+            {agent.threads
+              .filter(
+                (thread) => thread.parentThreadId === activeThread.summary.id && !thread.archived,
+              )
+              .map((thread) => (
+                <button
+                  key={thread.id}
+                  type="button"
+                  className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg hover:bg-subtle text-left text-sm"
+                  onClick={() => {
+                    void agent.loadThread(thread.id);
+                    setChatTab("conversation");
+                  }}
+                >
+                  <span className="truncate">{thread.title}</span>
+                  <span className="text-xs text-muted">{thread.status.replace("_", " ")}</span>
+                </button>
+              ))}
+            {!agent.threads.some(
+              (thread) => thread.parentThreadId === activeThread.summary.id && !thread.archived,
+            ) && <p className="text-sm text-muted">No subagents in this thread.</p>}
+          </div>
         ) : (
           <>
             <MessageTimeline

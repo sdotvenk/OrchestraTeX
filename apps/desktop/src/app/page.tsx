@@ -5352,6 +5352,29 @@ export default function EditorPage() {
                         <AgentPanel
                           chatMode={workspaceMode === "chat"}
                           agent={filteredAgent}
+                          beforeChatMutation={(checkout) => {
+                            if (
+                              checkout === daemon.projectPath &&
+                              (Object.values(pendingSourceWritesRef.current).some(Boolean) ||
+                                Object.keys(failedSourceWrites).length)
+                            )
+                              throw new Error("Wait for the editor to finish saving");
+                            if (
+                              projectThreads.some(
+                                (thread) =>
+                                  (thread.workspacePath ?? thread.projectPath) === checkout &&
+                                  (thread.status === "running" ||
+                                    thread.status === "waiting_input"),
+                              )
+                            )
+                              throw new Error(
+                                "Wait for active agent turns in this checkout to finish",
+                              );
+                          }}
+                          onChatFilesChanged={() => {
+                            void daemon.refreshFiles();
+                            void daemon.refreshGitStatus();
+                          }}
                           readOnly={inspectingChatThread}
                           onCloseInspection={() => setInspectingChatThread(false)}
                           agentSettings={agentSettings.settings}
