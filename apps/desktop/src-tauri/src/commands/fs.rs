@@ -1141,7 +1141,9 @@ fn build_file_tree(dir: &Path, base_path: &str) -> Vec<FileNode> {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
 
-        if IGNORED_DIRS.contains(&name.as_str()) {
+        if IGNORED_DIRS.contains(&name.as_str())
+            || name.starts_with(super::latex::live::BUILD_DIR_PREFIX)
+        {
             continue;
         }
 
@@ -1192,7 +1194,9 @@ fn build_file_tree(dir: &Path, base_path: &str) -> Vec<FileNode> {
 fn should_ignore_path(path: &Path) -> bool {
     for component in path.components() {
         let name = component.as_os_str().to_string_lossy();
-        if IGNORED_DIRS.contains(&name.as_ref()) {
+        if IGNORED_DIRS.contains(&name.as_ref())
+            || name.starts_with(super::latex::live::BUILD_DIR_PREFIX)
+        {
             return true;
         }
     }

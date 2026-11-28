@@ -26,6 +26,7 @@ import type {
   LaTeXCompiler,
   LaTeXCompilersStatus,
   LatexDiagnostic,
+  LatexPreviewArtifact,
 } from "@/lib/latex/types";
 import { type PdfHighlightTarget, PdfViewer, type PdfViewerControls } from "./pdf-viewer";
 
@@ -33,7 +34,12 @@ interface LivePdfPreviewProps {
   projectPath: string | null;
   mainFile: string | null;
   pdfPath: string | null;
-  pdfVersion: number;
+  candidate: LatexPreviewArtifact | null;
+  displayedArtifact: LatexPreviewArtifact | null;
+  canDisplayArtifact: (artifact: LatexPreviewArtifact) => boolean;
+  onDisplayed: (artifact: LatexPreviewArtifact) => void;
+  liveEnabled: boolean;
+  onToggleLive: () => void;
   compileStatus: CompilationStatus;
   compileLog: CompileOutputEvent[];
   diagnostics: LatexDiagnostic[];
@@ -55,7 +61,13 @@ interface LivePdfPreviewProps {
   onOpenBuildSettings?: () => void;
   onCleanAuxFiles: () => void;
   onForwardSync: () => void;
-  onSynctexClick: (page: number, x: number, y: number, addComment?: boolean) => void;
+  onSynctexClick: (
+    pdfPath: string,
+    page: number,
+    x: number,
+    y: number,
+    addComment: boolean,
+  ) => void;
   onJumpToDiagnostic: (diag: LatexDiagnostic) => void;
   onFixDiagnosticsWithAi: (diags: LatexDiagnostic[]) => void;
   onOpenBuildActivity?: (tab: "problems" | "build-log") => void;
@@ -66,7 +78,12 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   projectPath,
   mainFile,
   pdfPath,
-  pdfVersion,
+  candidate,
+  displayedArtifact,
+  canDisplayArtifact,
+  onDisplayed,
+  liveEnabled,
+  onToggleLive,
   compileStatus,
   compileLog,
   diagnostics,
@@ -94,7 +111,11 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   onOpenBuildActivity,
   onClose: _onClose,
 }: LivePdfPreviewProps) {
-  const [pdfData, setPdfData] = useState<Uint8Array | null>(null);
+  const [loaded, setLoaded] = useState<{ artifact: LatexPreviewArtifact; data: Uint8Array } | null>(
+    null,
+  );
+  const target = candidate ?? displayedArtifact;
+  const targetPath = target?.path;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"issues" | "log">("issues");
@@ -138,29 +159,23 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   const warningDiags = diagnostics.filter((d) => d.severity !== "error");
 
   useEffect(() => {
-    if (!pdfPath || pdfVersion < 0) {
-      setPdfData(null);
-      setLoadError(null);
-      return;
-    }
+    if (!target || targetPath === loaded?.artifact.path) return;
     let cancelled = false;
-    (async () => {
-      try {
-        const buffer = await invoke<ArrayBuffer>("read_file_bytes", { path: pdfPath });
-        if (!cancelled) {
-          setPdfData(new Uint8Array(buffer));
-          setLoadError(null);
+    setLoadError(null);
+    void invoke<ArrayBuffer>("read_file_bytes", { path: target.path }).then(
+      (buffer) => {
+        if (!cancelled && canDisplayArtifact(target)) {
+          setLoaded({ artifact: target, data: new Uint8Array(buffer) });
         }
-      } catch (err) {
-        if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : String(err));
-        }
-      }
-    })();
+      },
+      (error: unknown) => {
+        if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error));
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [pdfPath, pdfVersion]);
+  }, [canDisplayArtifact, loaded?.artifact.path, target, targetPath]);
 
   useEffect(() => {
     if (compileStatus === "error" && (errorDiags.length > 0 || lastResult?.error)) {
@@ -425,28 +440,35 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                 Build failed · {errorDiags.length} {errorDiags.length === 1 ? "error" : "errors"}
               </span>
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onToggleAutoCompile}
-              className="ml-1 inline-flex items-center gap-1.5 text-[11.5px] text-muted hover:text-foreground transition-colors shrink-0"
-              title="Toggle automatic compilation on save"
-              aria-pressed={autoCompile}
+          ) : null}
+          <button
+            type="button"
+            onClick={onToggleLive}
+            className="ml-1 inline-flex items-center gap-1.5 text-[11.5px] text-muted hover:text-foreground transition-colors shrink-0"
+            title="Toggle live PDF preview"
+            aria-pressed={liveEnabled}
+          >
+            <span
+              className={`relative inline-block w-[22px] h-[12px] rounded-full transition-colors ${
+                liveEnabled ? "bg-primary" : "bg-border-dark"
+              }`}
+              aria-hidden="true"
             >
               <span
-                className={`relative inline-block w-[22px] h-[12px] rounded-full transition-colors ${
-                  autoCompile ? "bg-primary" : "bg-border-dark"
+                className={`absolute top-[2px] w-[8px] h-[8px] rounded-full bg-panel transition-transform ${
+                  liveEnabled ? "right-[2px]" : "left-[2px]"
                 }`}
-                aria-hidden="true"
-              >
-                <span
-                  className={`absolute top-[2px] w-[8px] h-[8px] rounded-full bg-panel transition-transform ${
-                    autoCompile ? "right-[2px]" : "left-[2px]"
-                  }`}
-                />
-              </span>
-              <span>Auto</span>
-            </button>
+              />
+            </span>
+            <span>Live</span>
+          </button>
+          {displayedArtifact?.mode === "draft" && (
+            <span
+              className="text-[11.5px] text-muted"
+              title="Draft PDF. References update after the full build."
+            >
+              Draft
+            </span>
           )}
 
           {pdfState.numPages > 0 && compileStatus !== "error" && errorDiags.length === 0 && (
@@ -483,7 +505,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
         </div>
 
         <div className="ml-auto flex items-center gap-0.5 shrink-0">
-          {pdfData && (
+          {displayedArtifact && (
             <div ref={fitMenuRef} className="relative">
               <button
                 type="button"
@@ -582,7 +604,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
           <button
             type="button"
-            disabled={!pdfPath}
+            disabled={!displayedArtifact}
             onClick={onForwardSync}
             className="size-7 rounded-lg inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
             title="Sync from cursor position to PDF"
@@ -606,7 +628,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
       {/* Main PDF Body on Calm Drafting Mat */}
       <div className="relative flex-1 min-h-0 flex flex-col bg-stage">
-        {pdfData && staleAgentEdits > 0 && compileStatus !== "error" && (
+        {displayedArtifact && staleAgentEdits > 0 && compileStatus !== "error" && (
           <button
             type="button"
             onClick={onCompile}
@@ -623,7 +645,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           </button>
         )}
 
-        {compileStatus === "error" && (
+        {compileStatus === "error" && !displayedArtifact && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
             <div className="pointer-events-auto ox-frame w-full max-w-sm rounded-[12px] border border-[var(--danger-line)] bg-panel p-5 shadow-[var(--shadow-2)] space-y-3">
               <div className="flex items-start gap-2.5">
@@ -642,11 +664,6 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                   <p className="text-[12px] font-mono text-error break-words line-clamp-4">
                     {errorDiags[0]?.message ?? lastResult?.error ?? "Compilation failed."}
                   </p>
-                  {pdfData && (
-                    <p className="text-[11.5px] text-muted">
-                      Showing last successful PDF behind this message.
-                    </p>
-                  )}
                 </div>
               </div>
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -677,20 +694,32 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           </div>
         )}
 
-        {pdfData ? (
-          <div
-            className={`flex-1 min-h-0 ${
-              compileStatus === "error" ? "opacity-45 grayscale-[40%]" : ""
-            }`}
-          >
+        {loaded ? (
+          <div className="flex-1 min-h-0">
             <PdfViewer
-              pdfData={pdfData}
-              onSynctexClick={onSynctexClick}
+              pdfData={loaded.data}
+              artifactId={loaded.artifact.path}
+              canDisplay={(id) =>
+                id === loaded.artifact.path && canDisplayArtifact(loaded.artifact)
+              }
+              onDisplayed={(id) => {
+                if (id === loaded.artifact.path) onDisplayed(loaded.artifact);
+              }}
+              onLoadError={(_id, error) => setLoadError(error.message)}
+              onArtifactSynctexClick={onSynctexClick}
               highlightTarget={highlightTarget}
               hideToolbar
               onStateChange={setPdfState}
               controlRef={pdfControlRef}
             />
+            {loadError && displayedArtifact && (
+              <div
+                className="absolute bottom-3 left-3 right-3 rounded-md border border-border bg-panel p-2 text-xs text-error"
+                title={loadError}
+              >
+                Could not open the updated PDF.
+              </div>
+            )}
           </div>
         ) : compileStatus === "error" ? (
           <div className="flex-1 min-h-0" />

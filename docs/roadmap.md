@@ -82,9 +82,8 @@ No build output goes in this folder.
 
 ## Build engine and live preview
 
-**Decision:** Tectonic stays the single real build engine. Nothing smaller produces full LaTeX
-reliably (see table). Use a system `lualatex`/`latexmk` automatically **if already installed**, as an
-optional faster path; never require or bundle it.
+Tectonic is the default build engine. Documents with explicit LuaLaTeX requirements can use an
+installed `lualatex` and `latexmk` from the same TeX distribution. The installer adds no binaries.
 
 | Engine | Size | Full LaTeX? | Verdict |
 |---|---|---|---|
@@ -102,8 +101,11 @@ Sizes are approximate, from memory; H0 verifies.
 Tectonic stays an **external process**, not linked into the app, to keep the installer small.
 Speed comes from doing less work:
 
-1. **Draft and full passes:** single draft pass (with SyncTeX) while text is changing; full build
-   (reruns, bibliography, references) on idle, swapped in when done.
+1. **Draft and full passes.** Live mode defaults on in Chat and is opt-in in IDE. After 375 ms of
+   quiet, run a single draft pass seeded by the last compatible full build. After 2.5 s of quiet,
+   run the full pass for references and bibliography. Compile starts the full build immediately.
+   The viewer renders the replacement offscreen and swaps it together with its SyncTeX data
+   while preserving zoom and page-relative scroll. Export and PDF comment creation use full builds.
 2. **Section rebuilds:** a generated wrapper with the preamble, the last full build's aux data and
    only the edited section. Pages are patched into the preview at once; the full build replaces
    them shortly after. Especially strong in Chat mode, where we know which section an agent edited.
@@ -224,7 +226,7 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 |---|---|---|
 | M | Top-level IDE/Chat toggle, first-launch choice, per-project state, separate thread lists with cross-mode inspection | sol |
 | H0 | **Complete.** Seeded drafts met the compile-time budget on the synthetic article and exceeded it on PhoENICS. Proceed with H1 without new installer dependencies, defer H2 and skip H3 for this wave. Edit-to-visible timing remains an H1 acceptance check. [Spike results](live-preview-spike.md) | sol |
-| H1 | Draft/full pass live preview | sol |
+| H1 | **Implemented.** Seeded drafts and full idle builds, cancellable draft processes, offscreen PDF rendering, and artifact-scoped SyncTeX. On PhoENICS, three warm drafts took 2.52–2.73 s from watcher notification to paint (2.64–2.79 s from file write). Full previews took 8.11–8.54 s from notification, including idle time. PhoENICS remains above the <1 s draft target. | sol |
 | H2 | Section rebuilds | sol |
 | H3 | Engine snapshot, only if H0 supports it | sol |
 | K | Comment registry, gutter marks, review panel, PDF-click anchoring via SyncTeX | sol |

@@ -1,6 +1,4 @@
-import { shouldFocusSearch } from "../../lib/editor/search-focus";
-
-("use client");
+"use client";
 
 import type { FileNode } from "@orchestratex/shared";
 import {
@@ -16,6 +14,7 @@ import { type ComponentProps, useEffect, useMemo, useRef, useState } from "react
 import { EditorErrorBoundary } from "@/components/editor/editor-error-boundary";
 import { type FileOperations, FileTree, type FileVoiceDot } from "@/components/editor/file-tree";
 import { createSearchPattern } from "@/lib/editor/project-search";
+import { shouldFocusSearch } from "@/lib/editor/search-focus";
 
 type FileSidebarPanelProps = Pick<
   ComponentProps<typeof FileTree>,

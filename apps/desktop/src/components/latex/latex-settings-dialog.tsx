@@ -12,8 +12,8 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { getVersion } from "@tauri-apps/api/app";
 import { platform } from "@tauri-apps/plugin-os";
 import { useCallback, useEffect, useId, useState } from "react";
-import { ProjectMemory } from "@/components/agent/project-memory";
 import { ProviderIcon } from "@/components/agent/icons";
+import { ProjectMemory } from "@/components/agent/project-memory";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Select,
@@ -42,6 +42,7 @@ import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import {
   COMPILER_DISPLAY_NAMES,
   DEFAULT_LATEX_SETTINGS,
+  type LaTeXBuildProfile,
   type LaTeXCompiler,
   type LaTeXCompilersStatus,
   type LaTeXSettings,
@@ -57,7 +58,8 @@ interface LaTeXSettingsDialogProps {
   open: boolean;
   onClose: () => void;
   settings: LaTeXSettings;
-  onUpdateSettings: (updates: Partial<LaTeXSettings>) => void;
+  onUpdateSettings: (updates: Partial<LaTeXSettings>) => Promise<boolean>;
+  legacyBuildSettings?: LaTeXBuildProfile | null;
   compilersStatus?: LaTeXCompilersStatus | null;
   onCleanAuxFiles?: () => Promise<unknown> | undefined;
   editorSettings: EditorSettings;
@@ -292,6 +294,96 @@ function SelectField({
   );
 }
 
+function formatCompilerArgs(args: string[]) {
+  return args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ");
+}
+
+function AdvancedBuildSettings({
+  saved,
+  legacy,
+  onSave,
+}: {
+  saved: LaTeXBuildProfile;
+  legacy?: LaTeXBuildProfile | null;
+  onSave: (updates: Partial<LaTeXSettings>) => Promise<boolean>;
+}) {
+  const [shellEscape, setShellEscape] = useState((legacy ?? saved).shellEscape);
+  const [args, setArgs] = useState(formatCompilerArgs((legacy ?? saved).customArgs));
+  const [path, setPath] = useState((legacy ?? saved).customCompilerPath ?? "");
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const changed =
+    shellEscape !== saved.shellEscape ||
+    args !== formatCompilerArgs(saved.customArgs) ||
+    path !== (saved.customCompilerPath ?? "");
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-4 py-2">
+        <div>
+          <label htmlFor="latex-shell-escape" className={ROW_LABEL}>
+            Shell escape
+          </label>
+          <p className={ROW_HINT}>Allow LaTeX to launch programs for packages such as minted.</p>
+        </div>
+        <Switch id="latex-shell-escape" checked={shellEscape} onCheckedChange={setShellEscape} />
+      </div>
+      <div className="space-y-1.5 py-2">
+        <label htmlFor="latex-custom-args" className={`${ROW_LABEL} block`}>
+          Extra compiler arguments
+        </label>
+        <input
+          id="latex-custom-args"
+          type="text"
+          value={args}
+          onChange={(event) => setArgs(event.target.value)}
+          placeholder="-halt-on-error"
+          className={`${AGENT_INPUT} font-mono`}
+        />
+      </div>
+      <div className="space-y-1.5 py-2">
+        <label htmlFor="latex-custom-path" className={`${ROW_LABEL} block`}>
+          Custom compiler path
+        </label>
+        <input
+          id="latex-custom-path"
+          type="text"
+          value={path}
+          onChange={(event) => setPath(event.target.value)}
+          placeholder="/Library/TeX/texbin/latexmk"
+          className={`${AGENT_INPUT} font-mono`}
+        />
+      </div>
+      {(changed || saveFailed) && (
+        <div className="flex items-center justify-end gap-3 pb-2">
+          {saveFailed && (
+            <span className="text-xs text-error" role="status">
+              Compiler settings were not saved.
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={saving || !changed}
+            onClick={async () => {
+              setSaving(true);
+              const accepted = await onSave({
+                shellEscape,
+                customArgs: splitArgsString(args),
+                customCompilerPath: path.trim() || null,
+              });
+              setSaveFailed(!accepted);
+              setSaving(false);
+            }}
+          >
+            Apply compiler settings
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function LaTeXSettingsDialog({
   projectPath = null,
   onOpenProjectMemory,
@@ -301,6 +393,7 @@ export function LaTeXSettingsDialog({
   onClose,
   settings,
   onUpdateSettings,
+  legacyBuildSettings,
   compilersStatus,
   onCleanAuxFiles,
   editorSettings,
@@ -1118,7 +1211,7 @@ export function LaTeXSettingsDialog({
 
               <div className="flex items-center justify-between gap-4 py-2">
                 <div>
-                  <span className={ROW_LABEL}>Auto-compile live preview</span>
+                  <span className={ROW_LABEL}>Auto-compile on save</span>
                   <p className={ROW_HINT}>Recompile after your edits and agent changes</p>
                 </div>
                 <Switch
@@ -1145,55 +1238,13 @@ export function LaTeXSettingsDialog({
                 />
               )}
 
-              <div className="flex items-center justify-between gap-4 py-2">
-                <div>
-                  <span className={ROW_LABEL}>Shell escape</span>
-                  <p className={ROW_HINT}>
-                    <code className="font-mono">-shell-escape</code>, needed for minted and similar
-                    packages. Enable only for trusted projects.
-                  </p>
-                </div>
-                <Switch
-                  checked={settings.shellEscape}
-                  onCheckedChange={(v) => onUpdateSettings({ shellEscape: v })}
+              {open && (
+                <AdvancedBuildSettings
+                  saved={settings}
+                  legacy={legacyBuildSettings}
+                  onSave={onUpdateSettings}
                 />
-              </div>
-
-              <div className="space-y-1.5 py-2">
-                <label htmlFor="latex-custom-args" className={`${ROW_LABEL} block`}>
-                  Extra compiler arguments
-                </label>
-                <input
-                  id="latex-custom-args"
-                  type="text"
-                  value={settings.customArgs.join(" ")}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      customArgs: splitArgsString(e.target.value),
-                    })
-                  }
-                  placeholder="-halt-on-error"
-                  className={`${AGENT_INPUT} font-mono`}
-                />
-              </div>
-
-              <div className="space-y-1.5 py-2">
-                <label htmlFor="latex-custom-path" className={`${ROW_LABEL} block`}>
-                  Custom compiler path
-                </label>
-                <input
-                  id="latex-custom-path"
-                  type="text"
-                  value={settings.customCompilerPath ?? ""}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      customCompilerPath: e.target.value.trim() || null,
-                    })
-                  }
-                  placeholder="/Library/TeX/texbin/latexmk"
-                  className={`${AGENT_INPUT} font-mono`}
-                />
-              </div>
+              )}
 
               {onCleanAuxFiles && (
                 <div className="flex items-center justify-between gap-4 py-2">

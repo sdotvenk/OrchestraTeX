@@ -1,7 +1,8 @@
 "use client";
 
 import { Crosshair, MagnifyingGlassMinus, MagnifyingGlassPlus } from "@phosphor-icons/react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
@@ -18,6 +19,7 @@ export interface PdfHighlightTarget {
   width: number;
   height: number;
   nonce: number;
+  pdfPath?: string;
 }
 
 export interface PdfViewerControls {
@@ -33,6 +35,17 @@ type Props = {
   src?: string;
   pdfData?: Uint8Array | null;
   refreshKey?: number;
+  artifactId?: string;
+  canDisplay?: (artifactId: string) => boolean;
+  onDisplayed?: (artifactId: string) => void;
+  onLoadError?: (artifactId: string, error: Error) => void;
+  onArtifactSynctexClick?: (
+    artifactId: string,
+    page: number,
+    x: number,
+    y: number,
+    addComment: boolean,
+  ) => void;
   onSynctexClick?: (page: number, x: number, y: number, addComment?: boolean) => void;
   highlightTarget?: PdfHighlightTarget | null;
   compactToolbar?: boolean;
@@ -46,10 +59,238 @@ type Props = {
   controlRef?: React.MutableRefObject<PdfViewerControls | null>;
 };
 
+interface DocumentSlot {
+  key: number;
+  file: string | { data: Uint8Array };
+  artifactId?: string;
+}
+
+interface PageSize {
+  width: number;
+  height: number;
+}
+
+interface DocumentInfo {
+  pages: number;
+  firstPage: PageSize;
+}
+
+const LETTER_PAGE = { width: 612, height: 792 };
+let nextSlotKey = 0;
+
+function getPageElement(layer: HTMLDivElement | null, page: number) {
+  return layer?.querySelector<HTMLDivElement>(`[data-preview-page="${page}"]`) ?? null;
+}
+
+function pageViewport(page: PDFPageProxy) {
+  return page.getViewport({ scale: 1 });
+}
+
+interface PdfLayerProps {
+  slot: DocumentSlot;
+  active: boolean;
+  scale: number;
+  targetPage: number;
+  stagedNeighbors: { before: number; after: number };
+  viewportHeight: number;
+  activeLayerRef: React.RefObject<HTMLDivElement | null>;
+  highlight: PdfHighlightTarget | null;
+  onReady: (slot: DocumentSlot, info: DocumentInfo, page: number) => void;
+  onError: (slot: DocumentSlot, error: Error) => void;
+  onClick: (slot: DocumentSlot, page: number, x: number, y: number, addComment: boolean) => void;
+}
+
+function PdfLayer({
+  slot,
+  active,
+  scale,
+  targetPage,
+  stagedNeighbors,
+  viewportHeight,
+  activeLayerRef,
+  highlight,
+  onReady,
+  onError,
+  onClick,
+}: PdfLayerProps) {
+  const [info, setInfo] = useState<DocumentInfo | null>(null);
+  const pageProxies = useRef(new Map<number, PDFPageProxy>());
+  const rendered = useRef(new Map<number, number>());
+  const mounted = useRef(false);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const loadDocument = async (document: PDFDocumentProxy) => {
+    try {
+      const first = await document.getPage(1);
+      if (!mounted.current) return;
+      pageProxies.current.set(1, first);
+      const { width, height } = pageViewport(first);
+      setInfo({ pages: document.numPages, firstPage: { width, height } });
+    } catch (error) {
+      if (mounted.current) onError(slot, error instanceof Error ? error : new Error(String(error)));
+    }
+  };
+  const anchorPage = Math.min(targetPage, info?.pages ?? 1);
+  const pagesInViewport = Math.ceil(
+    viewportHeight / ((info?.firstPage.height ?? LETTER_PAGE.height) * scale + 16),
+  );
+  const firstStagedPage = Math.max(1, anchorPage - stagedNeighbors.before);
+  const lastStagedPage = Math.min(
+    info?.pages ?? 1,
+    anchorPage + Math.max(stagedNeighbors.after, pagesInViewport - 1),
+  );
+
+  const notifyIfReady = () => {
+    if (!mounted.current || active || !info) return;
+    for (let page = firstStagedPage; page <= lastStagedPage; page++) {
+      if (rendered.current.get(page) !== scale) return;
+    }
+    onReady(slot, info, anchorPage);
+  };
+
+  // A previously rendered page can become the anchor as the user scrolls during staging.
+  useLayoutEffect(() => {
+    if (!active) {
+      for (const page of rendered.current.keys()) {
+        if (page < firstStagedPage || page > lastStagedPage) rendered.current.delete(page);
+      }
+    }
+    notifyIfReady();
+  });
+
+  const syncClick = (event: React.MouseEvent<HTMLDivElement>, pageNumber: number) => {
+    const page = pageProxies.current.get(pageNumber);
+    if (!page) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const viewport = page.getViewport({ scale });
+    const [pdfX, pdfY] = viewport.convertToPdfPoint(
+      ((event.clientX - rect.left) / rect.width) * viewport.width,
+      ((event.clientY - rect.top) / rect.height) * viewport.height,
+    );
+    const [x, y] = page.getViewport({ scale: 1, rotation: 0 }).convertToViewportPoint(pdfX, pdfY);
+    if (x !== undefined && y !== undefined) onClick(slot, pageNumber, x, y, event.altKey);
+  };
+
+  return (
+    <div
+      ref={active ? activeLayerRef : undefined}
+      aria-hidden={!active}
+      inert={!active}
+      className={
+        active
+          ? "flex flex-col items-center"
+          : "absolute inset-0 h-full overflow-hidden opacity-0 pointer-events-none flex flex-col items-center"
+      }
+    >
+      <Document
+        file={slot.file}
+        onLoadSuccess={loadDocument}
+        onLoadError={(error) => onError(slot, error)}
+        onSourceError={(error) => onError(slot, error)}
+        loading={null}
+        error={null}
+      >
+        {info &&
+          Array.from({ length: info.pages }, (_, index) => {
+            const pageNumber = index + 1;
+            const render =
+              active || (pageNumber >= firstStagedPage && pageNumber <= lastStagedPage);
+            const proxy = pageProxies.current.get(pageNumber);
+            const dims = proxy ? pageViewport(proxy) : info.firstPage;
+            const target =
+              active &&
+              highlight?.page === pageNumber &&
+              (!highlight.pdfPath || highlight.pdfPath === slot.artifactId)
+                ? highlight
+                : null;
+            let highlightBox: { left: number; top: number; width: number; height: number } | null =
+              null;
+            if (target && proxy) {
+              const unrotated = proxy.getViewport({ scale: 1, rotation: 0 });
+              const viewport = proxy.getViewport({ scale });
+              const [x1, y1] = unrotated.convertToPdfPoint(target.x, target.y - target.height);
+              const [x2, y2] = unrotated.convertToPdfPoint(target.x + target.width, target.y);
+              const [left, top, right, bottom] = viewport.convertToViewportRectangle([
+                x1,
+                y1,
+                x2,
+                y2,
+              ]);
+              if (
+                left !== undefined &&
+                top !== undefined &&
+                right !== undefined &&
+                bottom !== undefined
+              ) {
+                highlightBox = {
+                  left: Math.max(0, Math.min(left, right) - 4),
+                  top: Math.max(0, Math.min(top, bottom) - 2),
+                  width: Math.max(48, Math.abs(right - left) + 8),
+                  height: Math.max(16, Math.abs(bottom - top) + 6),
+                };
+              }
+            }
+            return (
+              <div
+                key={pageNumber}
+                role="document"
+                data-preview-page={pageNumber}
+                onDoubleClick={(event) => syncClick(event, pageNumber)}
+                onMouseUp={(event) => {
+                  if (event.metaKey || event.ctrlKey || event.altKey) {
+                    event.preventDefault();
+                    syncClick(event, pageNumber);
+                  }
+                }}
+                className="mb-4 relative bg-white shadow-sm border border-border/60"
+                style={{ width: dims.width * scale + 2, minHeight: dims.height * scale + 2 }}
+              >
+                {render && (
+                  <Page
+                    pageNumber={pageNumber}
+                    scale={scale}
+                    onLoadSuccess={(page) => {
+                      pageProxies.current.set(pageNumber, page);
+                    }}
+                    onRenderSuccess={() => {
+                      rendered.current.set(pageNumber, scale);
+                      notifyIfReady();
+                    }}
+                    onLoadError={(error) => onError(slot, error)}
+                    onRenderError={(error) => onError(slot, error)}
+                  />
+                )}
+                {highlightBox && (
+                  <div
+                    className="pointer-events-none absolute border-2 border-foreground bg-accent-dark/30 animate-pulse z-10"
+                    style={highlightBox}
+                  >
+                    <Crosshair className="size-3 text-foreground" aria-hidden="true" />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+      </Document>
+    </div>
+  );
+}
+
 export const PdfViewer = memo(function PdfViewer({
   src,
   pdfData,
   refreshKey = 0,
+  artifactId,
+  canDisplay,
+  onDisplayed,
+  onLoadError,
+  onArtifactSynctexClick,
   onSynctexClick,
   highlightTarget,
   compactToolbar = false,
@@ -57,24 +298,22 @@ export const PdfViewer = memo(function PdfViewer({
   onStateChange,
   controlRef,
 }: Props) {
-  const [numPages, setNumPages] = useState<number>(0);
+  const [visible, setVisible] = useState<{ slot: DocumentSlot; info: DocumentInfo } | null>(null);
+  const [failedSlot, setFailedSlot] = useState<number | null>(null);
+  const [stagedViewport, setStagedViewport] = useState({ before: 0, after: 0, height: 0 });
+  const numPages = visible?.info.pages ?? 0;
   const [currentPage, setCurrentPage] = useState<number>(1);
   const currentPageRef = useRef(1);
   currentPageRef.current = currentPage;
   const [pageInput, setPageInput] = useState<string>("1");
   const [scale, setScale] = useState<number>(1.0);
   const [fitMode, setFitMode] = useState<"custom" | "width" | "page">("width");
-  const [pageBaseSize, setPageBaseSize] = useState<{ width: number; height: number }>({
-    width: 612,
-    height: 792,
-  });
+  const pageBaseSize = visible?.info.firstPage ?? LETTER_PAGE;
   const [activeHighlight, setActiveHighlight] = useState<PdfHighlightTarget | null>(null);
-
   const containerRef = useRef<HTMLDivElement>(null);
+  const visibleLayerRef = useRef<HTMLDivElement>(null);
   const fitOptionsRef = useRef<HTMLDetailsElement>(null);
-  const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const preservedScrollTopRef = useRef<number | null>(null);
-  const hasAutoFittedRef = useRef(false);
+  const anchorRef = useRef<{ page: number; offset: number; left: number } | null>(null);
 
   useEffect(() => {
     const dismissFitOptions = (event: PointerEvent) => {
@@ -98,31 +337,95 @@ export const PdfViewer = memo(function PdfViewer({
     };
   }, []);
 
-  // Clone Uint8Array so pdf.js worker transfer cannot detach caller state
-  const documentFile = useMemo(() => {
-    if (pdfData && pdfData.byteLength > 0) {
-      return { data: new Uint8Array(pdfData) };
-    }
-    if (!src) return null;
-    if (refreshKey > 0) {
+  // Clone Uint8Array so PDF.js worker transfer cannot detach caller state.
+  const incoming = useMemo<DocumentSlot | null>(() => {
+    let file: DocumentSlot["file"];
+    if (pdfData?.byteLength) file = { data: new Uint8Array(pdfData) };
+    else if (src) {
       const sep = src.includes("?") ? "&" : "?";
-      return `${src}${sep}_r=${refreshKey}`;
+      file = refreshKey > 0 ? `${src}${sep}_r=${refreshKey}` : src;
+    } else {
+      return null;
     }
-    return src;
-  }, [pdfData, refreshKey, src]);
+    nextSlotKey += 1;
+    return { key: nextSlotKey, file, artifactId };
+  }, [artifactId, pdfData, refreshKey, src]);
+  const staging =
+    incoming &&
+    incoming.key !== visible?.slot.key &&
+    (!incoming.artifactId || incoming.artifactId !== visible?.slot.artifactId) &&
+    incoming.key !== failedSlot
+      ? incoming
+      : null;
 
-  function onDocumentLoadSuccess({ numPages: total }: { numPages: number }) {
-    setNumPages(total);
-    setCurrentPage((prev) => Math.min(Math.max(1, prev), Math.max(1, total)));
-    if (preservedScrollTopRef.current !== null && containerRef.current) {
-      const targetScroll = preservedScrollTopRef.current;
-      requestAnimationFrame(() => {
-        if (containerRef.current) {
-          containerRef.current.scrollTop = targetScroll;
-        }
-      });
+  const updateStagedViewport = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const viewport = container.getBoundingClientRect();
+    const anchorPage = currentPageRef.current;
+    let first = anchorPage;
+    let last = anchorPage;
+    while (first > 1) {
+      const previous = getPageElement(visibleLayerRef.current, first - 1);
+      if (!previous || previous.getBoundingClientRect().bottom <= viewport.top) break;
+      first--;
     }
-  }
+    while (last < numPages) {
+      const next = getPageElement(visibleLayerRef.current, last + 1);
+      if (!next || next.getBoundingClientRect().top >= viewport.bottom) break;
+      last++;
+    }
+    const before = anchorPage - first;
+    const after = last - anchorPage;
+    const height = container.clientHeight;
+    setStagedViewport((previous) =>
+      previous.before === before && previous.after === after && previous.height === height
+        ? previous
+        : { before, after, height },
+    );
+  }, [numPages]);
+
+  useLayoutEffect(() => {
+    if (staging && currentPage > 0 && scale > 0) updateStagedViewport();
+  }, [currentPage, scale, staging, updateStagedViewport]);
+
+  const activate = (slot: DocumentSlot, info: DocumentInfo, page: number) => {
+    if (staging?.key !== slot.key || anchorRef.current) return;
+    if (slot.artifactId && canDisplay && !canDisplay(slot.artifactId)) return;
+    const container = containerRef.current;
+    const oldPage = getPageElement(visibleLayerRef.current, currentPageRef.current);
+    const viewportTop = container?.getBoundingClientRect().top ?? 0;
+    const bounds = oldPage?.getBoundingClientRect();
+    anchorRef.current = {
+      page,
+      offset: bounds ? (viewportTop + 16 - bounds.top) / bounds.height : 0,
+      left: container?.scrollLeft ?? 0,
+    };
+    setCurrentPage(page);
+    setPageInput(String(page));
+    setVisible({ slot, info });
+  };
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    const container = containerRef.current;
+    if (!anchor || !container || !visible) return;
+    const newPage = getPageElement(visibleLayerRef.current, anchor.page);
+    if (newPage) {
+      const bounds = newPage.getBoundingClientRect();
+      const offset = bounds.top - container.getBoundingClientRect().top;
+      container.scrollTop += offset + bounds.height * anchor.offset - 16;
+      container.scrollLeft = anchor.left;
+    }
+    anchorRef.current = null;
+    if (visible.slot.artifactId) onDisplayed?.(visible.slot.artifactId);
+  }, [onDisplayed, visible]);
+
+  const handleLoadError = (slot: DocumentSlot, error: Error) => {
+    if (slot.key !== staging?.key) return;
+    setFailedSlot(slot.key);
+    if (slot.artifactId) onLoadError?.(slot.artifactId, error);
+  };
 
   const computeFitScale = useCallback(
     (mode: "width" | "page", dims = pageBaseSize) => {
@@ -143,10 +446,7 @@ export const PdfViewer = memo(function PdfViewer({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    if (!hasAutoFittedRef.current && fitMode === "width") {
-      hasAutoFittedRef.current = true;
-      computeFitScale("width");
-    }
+    if (fitMode === "width" || fitMode === "page") computeFitScale(fitMode);
     const observer = new ResizeObserver(() => {
       if (fitMode === "width" || fitMode === "page") {
         computeFitScale(fitMode);
@@ -159,13 +459,13 @@ export const PdfViewer = memo(function PdfViewer({
   // Track currently visible page using IntersectionObserver
   useEffect(() => {
     const root = containerRef.current;
-    if (!root || numPages === 0) return;
+    if (!root || !visible) return;
 
     const visibility = new Map<number, number>();
     const io = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          const pageAttr = entry.target.getAttribute("data-page-number");
+          const pageAttr = entry.target.getAttribute("data-preview-page");
           if (!pageAttr) continue;
           const pg = Number.parseInt(pageAttr, 10);
           if (!Number.isFinite(pg)) continue;
@@ -188,22 +488,30 @@ export const PdfViewer = memo(function PdfViewer({
       { root, threshold: [0.1, 0.35, 0.65, 0.9] },
     );
 
-    for (const el of pageRefs.current.values()) {
+    for (const el of visibleLayerRef.current?.querySelectorAll("[data-preview-page]") ?? []) {
       io.observe(el);
     }
     return () => io.disconnect();
-  }, [numPages]);
+  }, [visible]);
 
   // Forward SyncTeX highlight + scroll
   useEffect(() => {
-    if (!highlightTarget) return;
+    if (
+      !highlightTarget ||
+      (highlightTarget.pdfPath && highlightTarget.pdfPath !== visible?.slot.artifactId)
+    ) {
+      setActiveHighlight(null);
+      return;
+    }
     setActiveHighlight(highlightTarget);
 
-    const targetPageEl = pageRefs.current.get(highlightTarget.page);
+    const targetPageEl = getPageElement(visibleLayerRef.current, highlightTarget.page);
     if (targetPageEl && containerRef.current) {
       const container = containerRef.current;
       const topInContainer =
-        targetPageEl.offsetTop +
+        container.scrollTop +
+        targetPageEl.getBoundingClientRect().top -
+        container.getBoundingClientRect().top +
         Math.max(0, highlightTarget.y * scale - container.clientHeight * 0.35);
       container.scrollTo({
         top: Math.max(0, topInContainer),
@@ -215,28 +523,26 @@ export const PdfViewer = memo(function PdfViewer({
       setActiveHighlight((cur) => (cur?.nonce === highlightTarget.nonce ? null : cur));
     }, 2200);
     return () => clearTimeout(timer);
-  }, [highlightTarget, scale]);
+  }, [highlightTarget, scale, visible?.slot.artifactId]);
 
-  const triggerInverseSync = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>, pageNumber: number) => {
-      if (!onSynctexClick) return;
-      const rect = e.currentTarget.getBoundingClientRect();
-      const offsetX = e.clientX - rect.left;
-      const offsetY = e.clientY - rect.top;
-      // SyncTeX uses a top-left origin in 72 DPI big points (x right, y down)
-      const xPdf = offsetX / scale;
-      const yPdf = offsetY / scale;
-      onSynctexClick(pageNumber, xPdf, yPdf, e.altKey);
-    },
-    [onSynctexClick, scale],
-  );
+  const triggerInverseSync = (
+    slot: DocumentSlot,
+    page: number,
+    x: number,
+    y: number,
+    addComment: boolean,
+  ) => {
+    if (slot.key !== visible?.slot.key) return;
+    if (slot.artifactId) onArtifactSynctexClick?.(slot.artifactId, page, x, y, addComment);
+    onSynctexClick?.(page, x, y, addComment);
+  };
 
   const jumpToPage = useCallback(
     (page: number) => {
       const clamped = Math.max(1, Math.min(Math.max(1, numPages), page));
       setCurrentPage(clamped);
       setPageInput(String(clamped));
-      const el = pageRefs.current.get(clamped);
+      const el = getPageElement(visibleLayerRef.current, clamped);
       if (el) {
         el.scrollIntoView({ behavior: "smooth", block: "start" });
       }
@@ -253,8 +559,6 @@ export const PdfViewer = memo(function PdfViewer({
     setFitMode("custom");
     setScale((s) => Math.max(Number((s - 0.2).toFixed(2)), 0.25));
   }, []);
-
-  const pageNumbers = useMemo(() => Array.from({ length: numPages }, (_, i) => i + 1), [numPages]);
 
   useEffect(() => {
     onStateChange?.({ currentPage, numPages, fitMode, scale });
@@ -281,7 +585,7 @@ export const PdfViewer = memo(function PdfViewer({
     };
   }, [controlRef, jumpToPage]);
 
-  if (!documentFile) {
+  if (!incoming && !visible) {
     return (
       <div className="flex-1 flex items-center justify-center text-xs font-mono text-muted p-4">
         No PDF available
@@ -403,85 +707,37 @@ export const PdfViewer = memo(function PdfViewer({
 
       <div
         ref={containerRef}
-        onScroll={() => {
-          if (containerRef.current) {
-            preservedScrollTopRef.current = containerRef.current.scrollTop;
-          }
-        }}
-        className="flex-1 overflow-auto bg-surface-tertiary/40 p-4"
+        onScroll={staging ? updateStagedViewport : undefined}
+        className="relative flex-1 overflow-auto bg-surface-tertiary/40 p-4 [overflow-anchor:none]"
       >
-        <div className="flex flex-col items-center">
-          <Document
-            file={documentFile}
-            onLoadSuccess={onDocumentLoadSuccess}
-            loading={
-              <div className="flex items-center justify-center h-32 text-xs font-mono text-muted">
-                Rendering PDF...
-              </div>
-            }
-            error={
-              <div className="flex items-center justify-center h-32 text-xs font-mono text-error">
-                Failed to load PDF document.
-              </div>
-            }
-          >
-            {pageNumbers.map((pageNumber) => {
-              const showHighlight = activeHighlight && activeHighlight.page === pageNumber;
-              return (
-                <div
-                  key={`pdf-page-${pageNumber}`}
-                  ref={(el) => {
-                    if (el) pageRefs.current.set(pageNumber, el);
-                    else pageRefs.current.delete(pageNumber);
-                  }}
-                  role="document"
-                  data-page-number={pageNumber}
-                  onDoubleClick={(e) => triggerInverseSync(e, pageNumber)}
-                  onMouseUp={(e) => {
-                    if (e.metaKey || e.ctrlKey || e.altKey) {
-                      e.preventDefault();
-                      triggerInverseSync(e, pageNumber);
-                    }
-                  }}
-                  className="mb-4 relative bg-white shadow-sm border border-border/60"
-                >
-                  <Page
-                    pageNumber={pageNumber}
-                    scale={scale}
-                    renderTextLayer={true}
-                    renderAnnotationLayer={true}
-                    onLoadSuccess={(page) => {
-                      if (pageNumber === 1) {
-                        const dims = {
-                          width: page.originalWidth || 612,
-                          height: page.originalHeight || 792,
-                        };
-                        setPageBaseSize(dims);
-                        if (fitMode === "width" || fitMode === "page") {
-                          computeFitScale(fitMode, dims);
-                        }
-                      }
-                    }}
-                  />
-
-                  {showHighlight && (
-                    <div
-                      className="pointer-events-none absolute border-2 border-foreground bg-accent-dark/30 animate-pulse z-10"
-                      style={{
-                        left: `${Math.max(0, activeHighlight.x * scale - 4)}px`,
-                        top: `${Math.max(0, (activeHighlight.y - activeHighlight.height) * scale - 2)}px`,
-                        width: `${Math.max(48, activeHighlight.width * scale + 8)}px`,
-                        height: `${Math.max(16, activeHighlight.height * scale + 6)}px`,
-                      }}
-                    >
-                      <Crosshair className="size-3 text-foreground" aria-hidden="true" />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </Document>
-        </div>
+        {!visible && failedSlot === incoming?.key && (
+          <div className="flex items-center justify-center h-32 text-xs text-error">
+            Failed to load PDF document.
+          </div>
+        )}
+        {!visible && staging && (
+          <div className="flex items-center justify-center h-32 text-xs text-muted">
+            Rendering PDF…
+          </div>
+        )}
+        {[visible?.slot, staging].map((slot) =>
+          slot ? (
+            <PdfLayer
+              key={slot.key}
+              slot={slot}
+              active={slot.key === visible?.slot.key}
+              scale={scale}
+              targetPage={currentPage}
+              stagedNeighbors={stagedViewport}
+              viewportHeight={stagedViewport.height}
+              activeLayerRef={visibleLayerRef}
+              highlight={activeHighlight}
+              onReady={activate}
+              onError={handleLoadError}
+              onClick={triggerInverseSync}
+            />
+          ) : null,
+        )}
       </div>
     </div>
   );

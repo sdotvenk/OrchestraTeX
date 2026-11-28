@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEFAULT_LATEX_SETTINGS,
+  type LaTeXBuildProfile,
   type LaTeXCompiler,
   type LaTeXSettings,
   type LatexmkEngine,
@@ -52,6 +53,20 @@ function parseSavedLatexSettings(raw: string): LaTeXSettings {
       : DEFAULT_LATEX_SETTINGS.customArgs,
     customCompilerPath:
       typeof parsed.customCompilerPath === "string" ? parsed.customCompilerPath : null,
+    livePreviewByMode:
+      typeof parsed.livePreviewByMode === "object" && parsed.livePreviewByMode !== null
+        ? {
+            chat:
+              "chat" in parsed.livePreviewByMode &&
+              typeof parsed.livePreviewByMode.chat === "boolean"
+                ? parsed.livePreviewByMode.chat
+                : undefined,
+            ide:
+              "ide" in parsed.livePreviewByMode && typeof parsed.livePreviewByMode.ide === "boolean"
+                ? parsed.livePreviewByMode.ide
+                : undefined,
+          }
+        : undefined,
     cleanAuxOnClose:
       typeof parsed.cleanAuxOnClose === "boolean"
         ? parsed.cleanAuxOnClose
@@ -60,7 +75,7 @@ function parseSavedLatexSettings(raw: string): LaTeXSettings {
 }
 
 export function useLatexSettings() {
-  const [settings, setSettings] = useState<LaTeXSettings>(() => {
+  const [initialSettings] = useState<LaTeXSettings>(() => {
     if (typeof window === "undefined") {
       return DEFAULT_LATEX_SETTINGS;
     }
@@ -75,6 +90,51 @@ export function useLatexSettings() {
     return DEFAULT_LATEX_SETTINGS;
   });
 
+  const [settings, setSettings] = useState<LaTeXSettings>({
+    ...initialSettings,
+    compiler: DEFAULT_LATEX_SETTINGS.compiler,
+    latexmkEngine: DEFAULT_LATEX_SETTINGS.latexmkEngine,
+    shellEscape: false,
+    customArgs: DEFAULT_LATEX_SETTINGS.customArgs,
+    customCompilerPath: null,
+  });
+  const profileWrites = useRef(Promise.resolve(true));
+  const [legacyBuildSettings, setLegacyBuildSettings] = useState<LaTeXBuildProfile | null>(
+    initialSettings.shellEscape ||
+      initialSettings.customCompilerPath ||
+      initialSettings.customArgs.length
+      ? initialSettings
+      : null,
+  );
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      let profile = await invoke<LaTeXBuildProfile | null>("latex_get_build_profile");
+      if (!profile) {
+        // Carry forward the previously selected built-in compiler. Restore executable
+        // paths, flags and shell escape only through the native settings confirmation.
+        if (initialSettings.compiler !== "auto" || initialSettings.latexmkEngine !== "pdflatex") {
+          profile = await invoke<LaTeXBuildProfile>("latex_save_build_profile", {
+            profile: {
+              compiler: initialSettings.compiler,
+              latexmkEngine: initialSettings.latexmkEngine,
+            },
+          });
+        }
+      }
+      if (active && profile) setSettings((previous) => ({ ...previous, ...profile }));
+      return true;
+    };
+    profileWrites.current = load().catch((error) => {
+      console.error("Failed to load LaTeX build settings:", error);
+      return false;
+    });
+    return () => {
+      active = false;
+    };
+  }, [initialSettings]);
+
   const [detectionResult, setDetectionResult] = useState<MainFileDetectionResult | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
 
@@ -82,26 +142,79 @@ export function useLatexSettings() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+      const { mainFile, autoCompile, autoCompileDelayMs, cleanAuxOnClose, livePreviewByMode } =
+        settings;
+      const saved = {
+        mainFile,
+        autoCompile,
+        autoCompileDelayMs,
+        cleanAuxOnClose,
+        livePreviewByMode,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...legacyBuildSettings, ...saved }));
     } catch {
       // Ignore storage errors
     }
-  }, [settings]);
+  }, [legacyBuildSettings, settings]);
 
   const updateSettings = useCallback((updates: Partial<LaTeXSettings>) => {
-    setSettings((prev) => ({ ...prev, ...updates }));
+    const { compiler, latexmkEngine, shellEscape, customArgs, customCompilerPath, ...local } =
+      updates;
+    if (Object.keys(local).length) setSettings((previous) => ({ ...previous, ...local }));
+    if (
+      compiler === undefined &&
+      latexmkEngine === undefined &&
+      shellEscape === undefined &&
+      customArgs === undefined &&
+      customCompilerPath === undefined
+    ) {
+      return Promise.resolve(true);
+    }
+    const save = async () => {
+      const current = await invoke<LaTeXBuildProfile | null>("latex_get_build_profile");
+      const requested: LaTeXBuildProfile = {
+        compiler: compiler ?? current?.compiler ?? DEFAULT_LATEX_SETTINGS.compiler,
+        latexmkEngine:
+          latexmkEngine ?? current?.latexmkEngine ?? DEFAULT_LATEX_SETTINGS.latexmkEngine,
+        shellEscape: shellEscape ?? current?.shellEscape ?? false,
+        customArgs: customArgs ?? current?.customArgs ?? [],
+        customCompilerPath:
+          customCompilerPath === undefined
+            ? (current?.customCompilerPath ?? null)
+            : customCompilerPath,
+      };
+      const saved = await invoke<LaTeXBuildProfile>("latex_save_build_profile", {
+        profile: requested,
+      });
+      setSettings((previous) => ({ ...previous, ...saved }));
+      const accepted =
+        saved.compiler === requested.compiler &&
+        saved.latexmkEngine === requested.latexmkEngine &&
+        saved.shellEscape === requested.shellEscape &&
+        saved.customCompilerPath === requested.customCompilerPath &&
+        saved.customArgs.length === requested.customArgs.length &&
+        saved.customArgs.every((arg, i) => arg === requested.customArgs[i]);
+      if (accepted && customArgs !== undefined && customCompilerPath !== undefined)
+        setLegacyBuildSettings(null);
+      return accepted;
+    };
+    profileWrites.current = profileWrites.current.then(save).catch((error) => {
+      console.error("Failed to save LaTeX build settings:", error);
+      return false;
+    });
+    return profileWrites.current;
   }, []);
 
   const setMainFile = useCallback(
     (mainFile: string | null) => {
-      updateSettings({ mainFile });
+      void updateSettings({ mainFile });
     },
     [updateSettings],
   );
 
   const resetSettings = useCallback(() => {
-    setSettings(DEFAULT_LATEX_SETTINGS);
-  }, []);
+    void updateSettings(DEFAULT_LATEX_SETTINGS);
+  }, [updateSettings]);
 
   // Detect main file in the project directory
   const detectMainFile = useCallback(
@@ -149,6 +262,7 @@ export function useLatexSettings() {
 
   return {
     settings,
+    legacyBuildSettings,
     updateSettings,
     setMainFile,
     resetSettings,

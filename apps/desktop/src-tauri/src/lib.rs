@@ -129,6 +129,9 @@ pub fn run() {
             commands::latex::latex_detect_main_file,
             commands::latex::latex_compile,
             commands::latex::latex_stop_compilation,
+            commands::latex::latex_set_preview_artifact,
+            commands::latex::profile::latex_get_build_profile,
+            commands::latex::profile::latex_save_build_profile,
             commands::latex::latex_clean_aux_files,
             commands::latex::latex_synctex_edit,
             commands::latex::latex_synctex_view,
@@ -194,7 +197,10 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             let state = app_handle.state::<AgentManagerState>();
-            tauri::async_runtime::block_on(state.shutdown_all());
+            let latex = app_handle.state::<LaTeXCompilationState>();
+            tauri::async_runtime::block_on(async {
+                tokio::join!(state.shutdown_all(), latex.shutdown());
+            });
         }
     });
 }

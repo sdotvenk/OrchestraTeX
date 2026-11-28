@@ -10,7 +10,11 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::Mutex;
 
+pub(crate) mod live;
+pub(crate) mod profile;
 mod synctex;
+
+use live::{BuildArtifacts, BuildMode, JobDirectory, SeedKey};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaTeXDistribution {
@@ -78,20 +82,22 @@ pub struct CompileOutputEvent {
     pub line: String,
     pub is_error: bool,
     pub is_warning: bool,
+    pub request_id: u64,
 }
 
+#[derive(Default)]
+struct CompilationProcess {
+    request_id: Option<u64>,
+    latest_request: u64,
+    child: Option<Child>,
+}
+
+#[derive(Default)]
 pub struct LaTeXCompilationState {
-    pub current_process: Arc<Mutex<Option<(u64, Child)>>>,
-    pub generation: Arc<AtomicU64>,
-}
-
-impl Default for LaTeXCompilationState {
-    fn default() -> Self {
-        Self {
-            current_process: Arc::new(Mutex::new(None)),
-            generation: Arc::new(AtomicU64::new(0)),
-        }
-    }
+    process: Mutex<CompilationProcess>,
+    generation: AtomicU64,
+    artifacts: Mutex<BuildArtifacts>,
+    profile_writes: Mutex<()>,
 }
 
 pub fn build_tex_env_path() -> String {
@@ -676,6 +682,7 @@ async fn stream_compile_output(
     app: AppHandle,
     collected_lines: Arc<Mutex<Vec<String>>>,
     stderr_is_error: bool,
+    request_id: Option<u64>,
 ) {
     const MAX_BATCH_LINES: usize = 32;
     const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
@@ -706,11 +713,14 @@ async fn stream_compile_output(
                                 guard.push(line.clone());
                             }
                         }
-                        batch.push(CompileOutputEvent {
-                            line,
-                            is_error,
-                            is_warning,
-                        });
+                        if let Some(id) = request_id {
+                            batch.push(CompileOutputEvent {
+                                line,
+                                is_error,
+                                is_warning,
+                                request_id: id,
+                            });
+                        }
                         if batch.len() >= MAX_BATCH_LINES {
                             let to_emit = std::mem::take(&mut batch);
                             let _ = app.emit("latex-compile-output-batch", to_emit);
@@ -730,264 +740,435 @@ async fn stream_compile_output(
     }
 }
 
+async fn stop_process(process: &mut CompilationProcess) -> bool {
+    process.request_id = None;
+    let Some(mut child) = process.child.take() else {
+        return false;
+    };
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // latexmk may have a TeX or bibliography child holding the output pipes.
+        let _ = command("/bin/kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .output()
+            .await;
+    }
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let taskkill = std::env::var_os("SystemRoot")
+            .map(|path| PathBuf::from(path).join("System32").join("taskkill.exe"));
+        if let Some(path) = taskkill {
+            if let Some(path) = path.to_str() {
+                let _ = command(path)
+                    .args(["/T", "/F", "/PID", &pid.to_string()])
+                    .output()
+                    .await;
+            }
+        }
+    }
+    let _ = child.kill().await;
+    true
+}
+
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn latex_compile(
     app: AppHandle,
     state: State<'_, LaTeXCompilationState>,
+    project_state: State<'_, std::sync::Mutex<crate::commands::fs::ProjectState>>,
     directory: String,
-    compiler: String,
     main_file: String,
-    args: Vec<String>,
-    custom_path: Option<String>,
-    latexmk_engine: Option<String>,
-    shell_escape: Option<bool>,
+    mode: BuildMode,
+    request_id: u64,
 ) -> Result<CompilationResult, String> {
     validate_relative_main_file(&main_file)?;
     let started_at = std::time::Instant::now();
-    let my_gen = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
 
-    // Stop any existing compilation
-    {
-        let mut process_guard = state.current_process.lock().await;
-        if let Some((_, mut child)) = process_guard.take() {
-            let _ = child.kill().await;
+    let my_gen = {
+        let mut process = state.process.lock().await;
+        if request_id <= process.latest_request {
+            return Ok(CompilationResult {
+                compiler: "auto".into(),
+                success: false,
+                cancelled: true,
+                exit_code: None,
+                pdf_path: None,
+                error: None,
+                duration_ms: 0,
+                errors: vec![],
+                warnings: vec![],
+            });
         }
-    }
-
-    let main_rel_path = Path::new(&main_file);
-    let work_dir: PathBuf = match main_rel_path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => Path::new(&directory).join(parent),
-        _ => Path::new(&directory).to_path_buf(),
+        process.latest_request = request_id;
+        let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        stop_process(&mut process).await;
+        process.request_id = Some(request_id);
+        generation
     };
-
-    if !tokio::fs::try_exists(&work_dir).await.unwrap_or(false)
-        || !tokio::fs::metadata(&work_dir)
-            .await
-            .map(|m| m.is_dir())
-            .unwrap_or(false)
-    {
-        return Err(format!(
-            "Working directory does not exist: {}",
-            work_dir.display()
-        ));
-    }
-
-    let file_name = main_rel_path
+    let current_project = snapshot_project_path(&project_state)?;
+    let (project, main_path) = tokio::task::spawn_blocking(move || {
+        let project = dunce::canonicalize(current_project).map_err(|e| e.to_string())?;
+        if dunce::canonicalize(directory).map_err(|e| e.to_string())? != project {
+            return Err("Build directory must be the open project".into());
+        }
+        let main =
+            crate::commands::fs::canonical_path_in_project(&project.join(main_file), &project)?;
+        if main
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("tex"))
+        {
+            return Err("Select a .tex main file".into());
+        }
+        Ok::<_, String>((project, main))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let work_dir = main_path.parent().ok_or("Missing TeX working directory")?;
+    let file_name = main_path
         .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| main_file.clone());
-
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid main filename")?;
+    let profile = profile::load(&app).await?;
+    let structure = {
+        let project = project.clone();
+        let main = main_path.clone();
+        tokio::task::spawn_blocking(move || live::source_structure(&project, &main, mode))
+            .await
+            .map_err(|e| e.to_string())??
+    };
     let env_path = build_tex_env_path();
-    let detected = resolve_installed_compiler(&compiler, &env_path).await;
-    let custom_path = custom_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty());
-    let custom_path = match custom_path {
-        Some(path) if is_executable(&work_dir.join(path)).await => {
-            Some(work_dir.join(path).to_string_lossy().into_owned())
-        }
-        _ => None,
-    };
-    let (engine, compiler_bin) = match (custom_path, detected) {
-        (Some(path), detected) => {
-            let engine = if compiler == "auto" {
-                detected.map_or_else(|| "latexmk".to_string(), |info| info.name)
-            } else {
-                compiler
-            };
-            (engine, path)
-        }
-        (None, Some(info)) => (
-            info.name,
-            info.path
-                .ok_or("No executable found for the LaTeX compiler")?,
-        ),
-        (None, None) => return Err("No executable LaTeX compiler found".to_string()),
-    };
-
-    let mut user_args = args;
-    if shell_escape.unwrap_or(false) && engine != "tectonic" {
-        user_args.insert(0, "-shell-escape".to_string());
-    }
-    let cmd_args = build_compile_args(&engine, latexmk_engine.as_deref(), &user_args, &file_name);
-
-    let mut cmd = command(&compiler_bin);
-    cmd.current_dir(&work_dir)
-        .args(&cmd_args)
-        .env("PATH", env_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to start compiler '{}': {}", compiler_bin, e))?;
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    {
-        let mut process_guard = state.current_process.lock().await;
-        if state.generation.load(Ordering::SeqCst) != my_gen {
-            let _ = child.kill().await;
-            let duration_ms = started_at.elapsed().as_millis() as u64;
-            return Ok(CompilationResult {
-                compiler: engine,
-                success: false,
-                cancelled: true,
-                exit_code: None,
-                pdf_path: None,
-                error: None,
-                duration_ms,
-                errors: Vec::new(),
-                warnings: Vec::new(),
-            });
-        }
-        *process_guard = Some((my_gen, child));
-    }
-
-    let collected_lines = Arc::new(Mutex::new(Vec::<String>::new()));
-
-    let tectonic = engine == "tectonic";
-    let stdout_handle = stdout.map(|stdout| {
-        tokio::spawn(stream_compile_output(
-            stdout,
-            app.clone(),
-            collected_lines.clone(),
-            false,
-        ))
-    });
-    let stderr_handle = stderr.map(|stderr| {
-        tokio::spawn(stream_compile_output(
-            stderr,
-            app.clone(),
-            collected_lines.clone(),
-            !tectonic,
-        ))
-    });
-
-    if let Some(handle) = stdout_handle {
-        let _ = handle.await;
-    }
-    if let Some(handle) = stderr_handle {
-        let _ = handle.await;
-    }
-
-    let exit_code;
-    {
-        let mut process_guard = state.current_process.lock().await;
-        let is_ours = process_guard
-            .as_ref()
-            .map(|(g, _)| *g == my_gen)
-            .unwrap_or(false);
-        if is_ours {
-            if let Some((_, mut child)) = process_guard.take() {
-                match child.wait().await {
-                    Ok(status) => {
-                        exit_code = status.code();
-                    }
-                    Err(e) => {
-                        return Err(format!("Failed to wait for compiler: {}", e));
-                    }
-                }
-            } else {
-                exit_code = None;
-            }
-        } else {
-            // Process was killed or replaced by a newer generation before wait()
-            let duration_ms = started_at.elapsed().as_millis() as u64;
-            return Ok(CompilationResult {
-                compiler: engine,
-                success: false,
-                cancelled: true,
-                exit_code: None,
-                pdf_path: None,
-                error: None,
-                duration_ms,
-                errors: Vec::new(),
-                warnings: Vec::new(),
-            });
-        }
-    }
-
-    let duration_ms = started_at.elapsed().as_millis() as u64;
-    if state.generation.load(Ordering::SeqCst) != my_gen {
-        return Ok(CompilationResult {
-            compiler: engine,
-            success: false,
-            cancelled: true,
-            exit_code,
-            pdf_path: None,
-            error: None,
-            duration_ms,
-            errors: Vec::new(),
-            warnings: Vec::new(),
-        });
-    }
-
-    let base_name = file_name.strip_suffix(".tex").unwrap_or(&file_name);
-    let pdf_path_buf = work_dir.join(format!("{}.pdf", base_name));
-    let log_path_buf = work_dir.join(format!("{}.log", base_name));
-    let pdf_path_str = pdf_path_buf.to_string_lossy().to_string();
-
-    let mut combined_log = tokio::fs::read_to_string(&log_path_buf)
-        .await
-        .unwrap_or_default();
-
-    {
-        let output_lines = collected_lines.lock().await;
-        if !output_lines.is_empty() {
-            if !combined_log.is_empty() {
-                combined_log.push('\n');
-            }
-            combined_log.push_str(&output_lines.join("\n"));
-        }
-    }
-
-    let (mut errors, mut warnings) = parse_latex_diagnostics(&combined_log, &file_name);
-    project_diagnostic_paths(
-        errors.iter_mut().chain(&mut warnings),
-        Path::new(&directory),
-        &work_dir,
-    )
-    .await;
-    let pdf_exists = tokio::fs::try_exists(&pdf_path_buf).await.unwrap_or(false);
-    let success = exit_code == Some(0) && pdf_exists;
-
-    Ok(CompilationResult {
-        compiler: engine,
-        success,
-        cancelled: false,
-        exit_code,
-        pdf_path: if pdf_exists { Some(pdf_path_str) } else { None },
-        error: if !success && !pdf_exists {
-            Some("PDF was not generated".to_string())
-        } else if !success {
-            Some(format!("Compilation failed with exit code {:?}", exit_code))
+    let (custom_path, mut env_path) = (profile.custom_compiler_path.as_deref(), env_path);
+    let mut latexmk_engine = profile.latexmk_engine.clone();
+    let mut lua_draft = None;
+    let detected = if profile.compiler == "auto" && custom_path.is_none() {
+        let lua_pair = if structure.needs_lua {
+            live::system_lua_pair(&env_path).await
         } else {
             None
-        },
-        duration_ms,
-        errors,
-        warnings,
-    })
+        };
+        if let Some((latexmk, lualatex)) = lua_pair {
+            if let Some(bin_dir) = latexmk
+                .path
+                .as_deref()
+                .and_then(|path| Path::new(path).parent())
+            {
+                let pinned =
+                    std::iter::once(bin_dir.to_path_buf()).chain(std::env::split_paths(&env_path));
+                env_path = std::env::join_paths(pinned)
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            latexmk_engine = "lualatex".into();
+            lua_draft = lualatex.path;
+            Some(latexmk)
+        } else {
+            let tectonic = find_compiler_on_path("tectonic", &env_path).await;
+            if tectonic.available {
+                Some(tectonic)
+            } else {
+                // Existing system-only installs remain usable when Tectonic is absent.
+                resolve_installed_compiler("auto", &env_path).await
+            }
+        }
+    } else {
+        resolve_installed_compiler(&profile.compiler, &env_path).await
+    };
+
+    let (engine, compiler_bin) = if let Some(path) = custom_path {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || !is_executable(&path).await {
+            return Err("Custom compiler path must be an absolute path to an executable".into());
+        }
+        let engine = if profile.compiler == "auto" {
+            detected.map_or_else(|| "latexmk".to_string(), |info| info.name)
+        } else {
+            profile.compiler.clone()
+        };
+        (engine, path.to_string_lossy().into_owned())
+    } else {
+        let info = detected.ok_or("No executable LaTeX compiler found")?;
+        (
+            info.name,
+            info.path.ok_or("No executable LaTeX compiler found")?,
+        )
+    };
+
+    let make_result =
+        |cancelled: bool, exit_code, pdf_path: Option<String>, error, errors, warnings| {
+            CompilationResult {
+                compiler: engine.clone(),
+                success: !cancelled && exit_code == Some(0) && pdf_path.is_some(),
+                cancelled,
+                exit_code,
+                pdf_path,
+                error,
+                duration_ms: started_at.elapsed().as_millis() as u64,
+                errors,
+                warnings,
+            }
+        };
+    let cancelled = || make_result(true, None, None, None, Vec::new(), Vec::new());
+    if state.generation.load(Ordering::SeqCst) != my_gen {
+        return Ok(cancelled());
+    }
+
+    let mut seed_key = Some(SeedKey {
+        source_structure: structure.fingerprint,
+        main_file: main_path.clone(),
+        binary: compiler_bin.clone(),
+        compiler: engine.clone(),
+        profile: profile.clone(),
+        latexmk_engine: latexmk_engine.clone(),
+    });
+    let draft_supported = (engine == "tectonic"
+        && !profile.custom_args.iter().any(|arg| arg == "--untrusted"))
+        || (lua_draft.is_some() && profile.custom_args.is_empty());
+    let seed_dir = if mode == BuildMode::Draft {
+        if !draft_supported {
+            return Ok(cancelled());
+        }
+        let artifacts = state.artifacts.lock().await;
+        // Take the copy under the artifact lock so the last successful full seed stays available.
+        let source = seed_key
+            .as_ref()
+            .and_then(|key| artifacts.seed(&project, key));
+        let Some(source) = source else {
+            return Ok(cancelled());
+        };
+        if !tokio::fs::try_exists(source.join(file_name).with_extension("aux"))
+            .await
+            .unwrap_or(false)
+        {
+            return Ok(cancelled());
+        }
+        let source = source.to_path_buf();
+        Some((artifacts, source))
+    } else {
+        None
+    };
+
+    let output = JobDirectory::create(&project).await?;
+    let output_path = output.path().to_path_buf();
+    let mut hidden_aux = Vec::new();
+    if let Some((_artifacts, seed_dir)) = seed_dir {
+        let output = output_path.clone();
+        let working = work_dir.to_path_buf();
+        hidden_aux =
+            tokio::task::spawn_blocking(move || live::stage_seed(&seed_dir, &output, &working))
+                .await
+                .map_err(|e| e.to_string())??;
+    }
+    if engine != "tectonic" {
+        for directory in structure.source_dirs {
+            tokio::fs::create_dir_all(output_path.join(directory))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let (run_engine, run_bin) = if mode == BuildMode::Draft {
+        lua_draft
+            .as_deref()
+            .map_or((engine.as_str(), compiler_bin.as_str()), |bin| {
+                ("lualatex", bin)
+            })
+    } else {
+        (engine.as_str(), compiler_bin.as_str())
+    };
+    let cmd_args = live::build_args(
+        run_engine,
+        &latexmk_engine,
+        &profile,
+        file_name,
+        &output_path,
+        mode,
+        &hidden_aux,
+    );
+    let mut cmd = command(run_bin);
+    cmd.current_dir(work_dir)
+        .args(&cmd_args)
+        .env("PATH", env_path)
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let (stdout, stderr) = {
+        let mut process = state.process.lock().await;
+        if state.generation.load(Ordering::SeqCst) != my_gen
+            || snapshot_project_path(&project_state)
+                .ok()
+                .as_deref()
+                .map(Path::new)
+                != Some(project.as_path())
+        {
+            return Ok(cancelled());
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start compiler '{run_bin}': {e}"))?;
+        let pipes = (child.stdout.take(), child.stderr.take());
+        process.child = Some(child);
+        pipes
+    };
+
+    let collected = Arc::new(Mutex::new(Vec::new()));
+    let log_request = (mode == BuildMode::Full).then_some(request_id);
+    let stdout_task = stdout.map(|pipe| {
+        tokio::spawn(stream_compile_output(
+            pipe,
+            app.clone(),
+            collected.clone(),
+            false,
+            log_request,
+        ))
+    });
+    let stderr_task = stderr.map(|pipe| {
+        tokio::spawn(stream_compile_output(
+            pipe,
+            app,
+            collected.clone(),
+            engine != "tectonic",
+            log_request,
+        ))
+    });
+    if let Some(task) = stdout_task {
+        let _ = task.await;
+    }
+    if let Some(task) = stderr_task {
+        let _ = task.await;
+    }
+
+    let exit_code = {
+        let mut process = state.process.lock().await;
+        if state.generation.load(Ordering::SeqCst) != my_gen {
+            return Ok(cancelled());
+        }
+        let Some(mut child) = process.child.take() else {
+            return Ok(cancelled());
+        };
+        process.request_id = None;
+        child
+            .wait()
+            .await
+            .map_err(|e| format!("Failed to wait for compiler: {e}"))?
+            .code()
+    };
+
+    let base = output_path.join(file_name);
+    let pdf = base.with_extension("pdf");
+    let sidecar_exists = tokio::fs::symlink_metadata(base.with_extension("synctex.gz"))
+        .await
+        .or(tokio::fs::symlink_metadata(base.with_extension("synctex")).await)
+        .is_ok_and(|metadata| metadata.is_file());
+    let pdf_exists = tokio::fs::symlink_metadata(&pdf)
+        .await
+        .is_ok_and(|m| m.is_file());
+    if exit_code == Some(0) && pdf_exists && sidecar_exists {
+        // Publish only with the matching sidecar and after a final generation/project check.
+        let process = state.process.lock().await;
+        if state.generation.load(Ordering::SeqCst) != my_gen
+            || snapshot_project_path(&project_state)
+                .ok()
+                .as_deref()
+                .is_none_or(|path| Path::new(path) != project)
+        {
+            return Ok(cancelled());
+        }
+        if mode == BuildMode::Draft || !draft_supported {
+            seed_key = None;
+        }
+        let mut artifacts = state.artifacts.lock().await;
+        artifacts.project(&project).publish(
+            output,
+            pdf.clone(),
+            work_dir.to_path_buf(),
+            structure.source_hashes,
+            seed_key,
+            mode == BuildMode::Full,
+        );
+        drop(process);
+        if mode == BuildMode::Draft {
+            return Ok(make_result(
+                false,
+                exit_code,
+                Some(pdf.to_string_lossy().into_owned()),
+                None,
+                vec![],
+                vec![],
+            ));
+        }
+    } else if mode == BuildMode::Draft {
+        return Ok(make_result(false, exit_code, None, None, vec![], vec![]));
+    }
+
+    let mut combined_log = tokio::fs::read_to_string(base.with_extension("log"))
+        .await
+        .unwrap_or_default();
+    let lines = collected.lock().await;
+    combined_log.push('\n');
+    combined_log.push_str(&lines.join("\n"));
+    drop(lines);
+    let (mut errors, mut warnings) = parse_latex_diagnostics(&combined_log, file_name);
+    project_diagnostic_paths(errors.iter_mut().chain(&mut warnings), &project, work_dir).await;
+    if state.generation.load(Ordering::SeqCst) != my_gen {
+        return Ok(cancelled());
+    }
+    let error = if exit_code != Some(0) {
+        Some(format!("Compilation failed with exit code {exit_code:?}"))
+    } else if !pdf_exists {
+        Some("PDF was not generated".to_string())
+    } else if !sidecar_exists {
+        Some("The compiler did not produce a SyncTeX sidecar".to_string())
+    } else {
+        None
+    };
+    let path = error.is_none().then(|| pdf.to_string_lossy().into_owned());
+    Ok(make_result(false, exit_code, path, error, errors, warnings))
 }
 
 #[tauri::command]
 pub async fn latex_stop_compilation(
     state: State<'_, LaTeXCompilationState>,
+    request_id: u64,
 ) -> Result<bool, String> {
-    state.generation.fetch_add(1, Ordering::SeqCst);
-    let mut process_guard = state.current_process.lock().await;
-    if let Some((_, mut child)) = process_guard.take() {
-        child
-            .kill()
-            .await
-            .map_err(|e| format!("Failed to stop compilation: {}", e))?;
-        return Ok(true);
+    let mut process = state.process.lock().await;
+    process.latest_request = process.latest_request.max(request_id);
+    if process.request_id != Some(request_id) {
+        return Ok(false);
     }
-    Ok(false)
+    state.generation.fetch_add(1, Ordering::SeqCst);
+    Ok(stop_process(&mut process).await)
+}
+
+#[tauri::command]
+pub async fn latex_set_preview_artifact(
+    state: State<'_, LaTeXCompilationState>,
+    project_state: State<'_, std::sync::Mutex<crate::commands::fs::ProjectState>>,
+    pdf_path: String,
+    elapsed_ms: Option<u32>,
+) -> Result<(), String> {
+    let path = snapshot_project_path(&project_state)?;
+    let mut artifacts = state.artifacts.lock().await;
+    if let Some(mode) = artifacts.display(Path::new(&path), PathBuf::from(pdf_path)) {
+        if let Some(elapsed_ms) = elapsed_ms.filter(|_| cfg!(debug_assertions)) {
+            eprintln!("[LaTeX preview] {mode:?} edit to visible: {elapsed_ms} ms");
+        }
+    }
+    Ok(())
+}
+
+impl LaTeXCompilationState {
+    pub async fn shutdown(&self) {
+        {
+            let mut process = self.process.lock().await;
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            stop_process(&mut process).await;
+        }
+        let artifacts = std::mem::take(&mut *self.artifacts.lock().await);
+        artifacts.cleanup().await;
+    }
 }
 
 #[tauri::command]
@@ -1069,6 +1250,8 @@ pub struct SynctexResult {
     pub file: String,
     pub line: u32,
     pub column: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1175,23 +1358,102 @@ fn snapshot_project_path(
         .ok_or_else(|| "No project open".to_string())
 }
 
+async fn sync_build_source(
+    state: &LaTeXCompilationState,
+    project: &str,
+    pdf: &str,
+) -> Result<Option<PathBuf>, String> {
+    let pdf = Path::new(pdf);
+    let dir = state
+        .artifacts
+        .lock()
+        .await
+        .source_dir(Path::new(project), pdf)
+        .map(Path::to_path_buf);
+    if dir.is_none() && is_managed_build_path(pdf) {
+        return Err("This build artifact is unavailable".into());
+    }
+    Ok(dir)
+}
+
+fn is_managed_build_path(path: &Path) -> bool {
+    path.components().any(|part| {
+        part.as_os_str()
+            .to_string_lossy()
+            .starts_with(live::BUILD_DIR_PREFIX)
+    })
+}
+
+fn validated_synctex_source(
+    mut result: SynctexResult,
+    base: &Path,
+    project: &str,
+) -> Result<SynctexResult, String> {
+    let source = dunce::canonicalize(base.join(&result.file))
+        .map_err(|_| "Could not resolve SyncTeX source path")?;
+    let source = crate::commands::fs::canonical_project_path(&source, project)?;
+    if is_managed_build_path(&source) {
+        return Err("SyncTeX position refers to a build intermediate".into());
+    }
+    result.file = source.to_string_lossy().into_owned();
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn latex_synctex_edit(
+    state: State<'_, LaTeXCompilationState>,
     project_state: State<'_, std::sync::Mutex<crate::commands::fs::ProjectState>>,
     pdf_path: String,
     page: u32,
     x: f64,
     y: f64,
+    require_current: Option<bool>,
 ) -> Result<SynctexResult, String> {
     let project_path = snapshot_project_path(&project_state)?;
-    let Some(synctex_bin) = find_compiler("synctex").await.path else {
-        return tokio::task::spawn_blocking(move || {
+    let source_dir = sync_build_source(&state, &project_path, &pdf_path).await?;
+    let require_current = require_current.unwrap_or(false);
+    if require_current && source_dir.is_none() {
+        return Err("A full build is required to add a PDF comment".into());
+    }
+    let synctex_bin = if source_dir.is_none() {
+        find_compiler("synctex").await.path
+    } else {
+        None
+    };
+    let Some(synctex_bin) = synctex_bin else {
+        let build_pdf = pdf_path.clone();
+        let build_project = project_path.clone();
+        let mut result = tokio::task::spawn_blocking(move || {
+            let pdf = Path::new(&pdf_path);
+            let project = Path::new(&project_path);
             crate::commands::fs::validate_path_within_project(&pdf_path, &project_path)?;
-            synctex::SyncMap::load_cached_in_project(Path::new(&pdf_path), Path::new(&project_path))?
-                .edit(page, x, y)
+            let (map, source_dir) = match source_dir.as_deref() {
+                Some(dir) => (synctex::SyncMap::load_build(pdf, project, dir)?, dir),
+                None => (
+                    synctex::SyncMap::load_cached_in_project(pdf, project)?,
+                    pdf.parent().unwrap_or(project),
+                ),
+            };
+            validated_synctex_source(map.edit(page, x, y)?, source_dir, &project_path)
         })
         .await
-        .map_err(|error| format!("Could not read SyncTeX data: {error}"))?;
+        .map_err(|error| format!("Could not read SyncTeX data: {error}"))??;
+        if require_current {
+            let hash = state.artifacts.lock().await.full_source_hash(
+                Path::new(&build_project),
+                Path::new(&build_pdf),
+                Path::new(&result.file),
+            );
+            let source = tokio::fs::read(&result.file)
+                .await
+                .map_err(|error| error.to_string())?;
+            if hash != Some(live::source_hash(&source)) {
+                return Err("The source has changed since this full build".into());
+            }
+            result.source_text =
+                Some(String::from_utf8(source).map_err(|error| error.to_string())?);
+        }
+        return Ok(result);
     };
 
     let pdf_check = pdf_path.clone();
@@ -1240,11 +1502,28 @@ pub async fn latex_synctex_edit(
         return Err("Could not find source location for this position".to_string());
     }
 
-    Ok(SynctexResult { file, line, column })
+    tokio::task::spawn_blocking(move || {
+        let base = Path::new(&pdf_path)
+            .parent()
+            .unwrap_or(Path::new(&project_path));
+        validated_synctex_source(
+            SynctexResult {
+                file,
+                line,
+                column,
+                source_text: None,
+            },
+            base,
+            &project_path,
+        )
+    })
+    .await
+    .map_err(|error| format!("Could not resolve SyncTeX source: {error}"))?
 }
 
 #[tauri::command]
 pub async fn latex_synctex_view(
+    state: State<'_, LaTeXCompilationState>,
     project_state: State<'_, std::sync::Mutex<crate::commands::fs::ProjectState>>,
     pdf_path: String,
     tex_path: String,
@@ -1252,12 +1531,24 @@ pub async fn latex_synctex_view(
     column: u32,
 ) -> Result<SynctexViewResult, String> {
     let project_path = snapshot_project_path(&project_state)?;
-    let Some(synctex_bin) = find_compiler("synctex").await.path else {
+    let source_dir = sync_build_source(&state, &project_path, &pdf_path).await?;
+    let synctex_bin = if source_dir.is_none() {
+        find_compiler("synctex").await.path
+    } else {
+        None
+    };
+    let Some(synctex_bin) = synctex_bin else {
         return tokio::task::spawn_blocking(move || {
+            let pdf = Path::new(&pdf_path);
+            let project = Path::new(&project_path);
             crate::commands::fs::validate_path_within_project(&pdf_path, &project_path)?;
-            crate::commands::fs::validate_path_within_project(&tex_path, &project_path)?;
-            synctex::SyncMap::load_cached_in_project(Path::new(&pdf_path), Path::new(&project_path))?
-                .view(Path::new(&tex_path), line, column)
+            let source =
+                crate::commands::fs::canonical_project_path(Path::new(&tex_path), &project_path)?;
+            let map = match source_dir.as_deref() {
+                Some(dir) => synctex::SyncMap::load_build(pdf, project, dir)?,
+                None => synctex::SyncMap::load_cached_in_project(pdf, project)?,
+            };
+            map.view(&source, line, column)
         })
         .await
         .map_err(|error| format!("Could not read SyncTeX data: {error}"))?;

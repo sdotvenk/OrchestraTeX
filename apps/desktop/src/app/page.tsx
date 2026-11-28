@@ -85,6 +85,7 @@ import {
   findTexFiles,
   type LabelEntry,
   type LatexWordCountResult,
+  LIVE_DRAFT_DELAY_MS,
   parseBibTeXEntries,
   parseLatexLabels,
   useLatexCompiler,
@@ -107,6 +108,10 @@ const PdfViewer = dynamic(
   () => import("@/components/editor/pdf-viewer").then((mod) => mod.PdfViewer),
   { ssr: false },
 );
+
+function isLatexBuildInput(path: string) {
+  return /\.(?:tex|bib|sty|cls|cfg|def|bbx|cbx|png|jpe?g|eps|svg|pdf)$/i.test(path);
+}
 
 const LivePdfPreview = dynamic(
   () => import("@/components/editor/live-pdf-preview").then((mod) => mod.LivePdfPreview),
@@ -896,18 +901,21 @@ export default function EditorPage() {
       !showUsageDashboard,
   );
 
+  const liveEnabled =
+    latexSettings.settings.livePreviewByMode?.[workspaceMode] ?? workspaceMode === "chat";
   const latexCompiler = useLatexCompiler({
     settings: latexSettings.settings,
     projectPath: daemon.projectPath,
+    liveEnabled,
     onCompileStart: (mainFile) => score.recordUser("compile", mainFile),
   });
-  const staleAgentEdits = latexCompiler.pdfPath
+  const staleAgentEdits = latexCompiler.displayedArtifact
     ? attributedEdits.filter(
         (edit) =>
           daemon.projectPath &&
           pathsEqual(edit.thread.projectPath, daemon.projectPath) &&
           edit.status !== "rejected" &&
-          edit.observedAt > (latexCompiler.lastPdfBuildStartedAt ?? 0),
+          edit.observedAt > (latexCompiler.displayedArtifact?.startedAt ?? 0),
       ).length
     : 0;
 
@@ -919,6 +927,21 @@ export default function EditorPage() {
       latexCompiler.compilersStatus.lualatex.available ||
       latexCompiler.compilersStatus.latexmk.available ||
       latexCompiler.compilersStatus.tectonic.available);
+
+  const scheduleAutoCompile = latexCompiler.scheduleAutoCompile;
+  const markSourceEdited = latexCompiler.markSourceEdited;
+  useEffect(() => {
+    const mainFile = latexSettings.settings.mainFile;
+    if (liveEnabled && daemon.projectPath && mainFile && hasAnyCompiler) {
+      scheduleAutoCompile({ directory: daemon.projectPath, mainFile });
+    }
+  }, [
+    daemon.projectPath,
+    hasAnyCompiler,
+    latexSettings.settings.mainFile,
+    liveEnabled,
+    scheduleAutoCompile,
+  ]);
 
   const undoAttributedEdit = useCallback(
     async (edit: AttributedEdit) => {
@@ -947,11 +970,15 @@ export default function EditorPage() {
             ? { ...current, content: edit.before }
             : current,
         );
-        if (hasAnyCompiler && latexSettings.settings.mainFile) {
-          latexCompiler.scheduleAutoCompile({
-            directory: projectPath,
-            mainFile: latexSettings.settings.mainFile,
-          });
+        if (isLatexBuildInput(edit.filePath)) {
+          const editedAt = markSourceEdited();
+          if (hasAnyCompiler && latexSettings.settings.mainFile) {
+            scheduleAutoCompile({
+              directory: projectPath,
+              mainFile: latexSettings.settings.mainFile,
+              editedAt,
+            });
+          }
         }
       } catch (error) {
         toast(String(error), "error");
@@ -961,7 +988,8 @@ export default function EditorPage() {
       daemon.projectPath,
       daemon.writeFileIfUnchanged,
       hasAnyCompiler,
-      latexCompiler,
+      markSourceEdited,
+      scheduleAutoCompile,
       latexSettings.settings.mainFile,
       markRejected,
       rememberAgentEditFile,
@@ -1606,12 +1634,21 @@ export default function EditorPage() {
   const runInverseSynctex = useCallback(
     async (pdfPath: string, page: number, x: number, y: number, addComment = false) => {
       if (!daemon.projectPath) return;
+      const artifact = addComment ? latexCompiler.getDisplayedArtifact() : null;
+      if (
+        addComment &&
+        (!artifact || artifact.path !== pdfPath || !latexCompiler.canCommentOnArtifact(artifact))
+      ) {
+        toast("Wait for the current full build before adding a PDF comment.", "info");
+        return;
+      }
       try {
         const result = await invoke<SynctexResult>("latex_synctex_edit", {
           pdfPath,
           page,
           x,
           y,
+          requireCurrent: addComment,
         });
 
         const normalize = (p: string) =>
@@ -1629,7 +1666,15 @@ export default function EditorPage() {
         if (addComment && commentRegistry) {
           const relative = projectRelativePath(daemon.projectPath, resolvedFile);
           if (!relative) throw new Error("SyncTeX source is outside the project");
-          const text = await daemon.readFile(relative);
+          const text = result.source_text;
+          if (
+            !artifact ||
+            !latexCompiler.canCommentOnArtifact(artifact) ||
+            sourceIsDirty(relative)
+          ) {
+            toast("Wait for the current full build before adding a PDF comment.", "info");
+            return;
+          }
           const line = text?.split("\n")[result.line - 1];
           if (!text || !line) {
             toast("No source text at this PDF position.", "error");
@@ -1648,14 +1693,21 @@ export default function EditorPage() {
         setPendingGoToLine(result.line);
       } catch (err) {
         console.error("SyncTeX lookup failed:", err);
-        toast("Could not find a source location for this PDF position.", "error");
+        toast(
+          addComment
+            ? "Could not verify the source for this PDF comment. Recompile and try again."
+            : "Could not find a source location for this PDF position.",
+          "error",
+        );
       }
     },
     [
       daemon.projectPath,
-      daemon.readFile,
       commentRegistry,
       handleFileSelect,
+      latexCompiler.canCommentOnArtifact,
+      latexCompiler.getDisplayedArtifact,
+      sourceIsDirty,
       toast,
       setPendingGoToLine,
     ],
@@ -1680,16 +1732,16 @@ export default function EditorPage() {
   );
 
   const handleLivePreviewSynctexClick = useCallback(
-    (page: number, x: number, y: number, addComment = false) => {
-      if (!latexCompiler.pdfPath) return;
-      void runInverseSynctex(latexCompiler.pdfPath, page, x, y, addComment);
+    (pdfPath: string, page: number, x: number, y: number, addComment: boolean) => {
+      void runInverseSynctex(pdfPath, page, x, y, addComment);
     },
-    [latexCompiler.pdfPath, runInverseSynctex],
+    [runInverseSynctex],
   );
 
   const handleForwardSync = useCallback(
     async (line?: number, column?: number) => {
-      if (!daemon.projectPath || !latexCompiler.pdfPath) {
+      const artifact = latexCompiler.getDisplayedArtifact();
+      if (!daemon.projectPath || artifact?.projectPath !== daemon.projectPath) {
         toast("Compile a PDF first to sync cursor position.", "error");
         return;
       }
@@ -1704,11 +1756,12 @@ export default function EditorPage() {
       const fullTexPath = pathSync.join(daemon.projectPath, targetTex);
       try {
         const res = await latexCompiler.forwardSync({
-          pdfPath: latexCompiler.pdfPath,
+          pdfPath: artifact.path,
           texPath: fullTexPath,
           line: line ?? cursorPosition.line,
           column: column ?? cursorPosition.column,
         });
+        if (latexCompiler.getDisplayedArtifact()?.path !== artifact.path) return;
         openPdfPreview();
         setPdfHighlightTarget({
           page: res.page,
@@ -1717,6 +1770,7 @@ export default function EditorPage() {
           width: res.width,
           height: res.height,
           nonce: Date.now(),
+          pdfPath: artifact.path,
         });
       } catch (err) {
         console.error("SyncTeX lookup failed:", err);
@@ -1922,6 +1976,22 @@ export default function EditorPage() {
     const { path, kind } = daemon.lastFileChange;
     if (shouldIgnoreRenameChangeRef.current?.(path)) return;
 
+    // Agent writes, git changes and deletions use the same revision as editor saves.
+    if (
+      (kind === "remove" || mayHaveNewContents(kind)) &&
+      isLatexBuildInput(path) &&
+      !isLocallyModified(path)
+    ) {
+      const editedAt = markSourceEdited();
+      if (daemon.projectPath && latexSettings.settings.mainFile && hasAnyCompiler) {
+        scheduleAutoCompile({
+          directory: daemon.projectPath,
+          mainFile: latexSettings.settings.mainFile,
+          editedAt,
+        });
+      }
+    }
+
     if (kind === "remove") {
       if (splitPane?.openTabs.includes(path)) {
         setSplitPane(null);
@@ -1983,24 +2053,13 @@ export default function EditorPage() {
             console.error("Failed to reload changed file:", err);
           });
       }
-      // Trigger OverLeaf auto-compile on external TeX/Bib edits (e.g. by AI agent or git)
-      if (
-        daemon.projectPath &&
-        latexSettings.settings.mainFile &&
-        hasAnyCompiler &&
-        /\.(tex|bib|sty|cls)$/i.test(path)
-      ) {
-        latexCompiler.scheduleAutoCompile({
-          directory: daemon.projectPath,
-          mainFile: latexSettings.settings.mainFile,
-        });
-      }
     }
   }, [
     daemon.lastFileChange,
     daemon.projectPath,
     hasAnyCompiler,
-    latexCompiler,
+    markSourceEdited,
+    scheduleAutoCompile,
     latexSettings.settings.mainFile,
     selectedFile,
     getFileType,
@@ -2268,45 +2327,53 @@ export default function EditorPage() {
 
       const fileToSave = splitPane?.selectedFile;
       if (!fileToSave) return;
+      const editedAt = fileToSave && isLatexBuildInput(fileToSave) ? markSourceEdited() : undefined;
       pendingSourceWritesRef.current.split = fileToSave;
 
-      const timer = setTimeout(async () => {
-        let saved = false;
-        try {
-          saved = await daemon.writeFile(fileToSave, content);
-          if (!saved || currentProjectRef.current !== daemon.projectPath) return;
-          lastSaveTimesRef.current.set(fileToSave, Date.now());
-          rememberAgentEditFile(fileToSave, content, daemon.projectPath);
-          score.recordUser("edit", fileToSave);
-          if (
-            daemon.projectPath &&
-            latexSettings.settings.mainFile &&
-            hasAnyCompiler &&
-            /\.(tex|bib|sty|cls)$/i.test(fileToSave)
-          ) {
-            latexCompiler.scheduleAutoCompile({
-              directory: daemon.projectPath,
-              mainFile: latexSettings.settings.mainFile,
-            });
-          }
-        } catch (error) {
-          console.error("Failed to save split pane file:", error);
-        } finally {
-          if (splitContentSaveTimeoutRef.current === timer) {
-            splitContentSaveTimeoutRef.current = null;
-            pendingSourceWritesRef.current.split = undefined;
-            if (currentProjectRef.current === daemon.projectPath) {
-              rememberSaveResult(fileToSave, content, saved);
+      const timer = setTimeout(
+        async () => {
+          let saved = false;
+          try {
+            saved = await daemon.writeFile(fileToSave, content);
+            if (!saved || currentProjectRef.current !== daemon.projectPath) return;
+            lastSaveTimesRef.current.set(fileToSave, Date.now());
+            rememberAgentEditFile(fileToSave, content, daemon.projectPath);
+            score.recordUser("edit", fileToSave);
+            if (
+              splitContentSaveTimeoutRef.current === timer &&
+              daemon.projectPath &&
+              latexSettings.settings.mainFile &&
+              hasAnyCompiler &&
+              editedAt !== undefined
+            ) {
+              scheduleAutoCompile({
+                directory: daemon.projectPath,
+                mainFile: latexSettings.settings.mainFile,
+                editedAt,
+              });
+            }
+          } catch (error) {
+            console.error("Failed to save split pane file:", error);
+          } finally {
+            if (splitContentSaveTimeoutRef.current === timer) {
+              splitContentSaveTimeoutRef.current = null;
+              pendingSourceWritesRef.current.split = undefined;
+              if (currentProjectRef.current === daemon.projectPath) {
+                rememberSaveResult(fileToSave, content, saved);
+              }
             }
           }
-        }
-      }, 500);
+        },
+        liveEnabled && editedAt !== undefined ? LIVE_DRAFT_DELAY_MS : 500,
+      );
       splitContentSaveTimeoutRef.current = timer;
     },
     [
       daemon,
       hasAnyCompiler,
-      latexCompiler,
+      liveEnabled,
+      markSourceEdited,
+      scheduleAutoCompile,
       latexSettings.settings.mainFile,
       rememberAgentEditFile,
       rememberSaveResult,
@@ -2793,53 +2860,61 @@ export default function EditorPage() {
       }
 
       const fileToSave = selectedFile;
+      const editedAt = fileToSave && isLatexBuildInput(fileToSave) ? markSourceEdited() : undefined;
       pendingSourceWritesRef.current.primary = fileToSave;
-      const timer = setTimeout(async () => {
-        let saved = false;
-        if (fileToSave) {
-          try {
-            saved = await daemon.writeFile(fileToSave, content);
-            if (saved && currentProjectRef.current === daemon.projectPath) {
-              lastSaveTimesRef.current.set(fileToSave, Date.now());
-              rememberAgentEditFile(fileToSave, content, daemon.projectPath);
-              score.recordUser("edit", fileToSave);
+      const timer = setTimeout(
+        async () => {
+          let saved = false;
+          if (fileToSave) {
+            try {
+              saved = await daemon.writeFile(fileToSave, content);
+              if (saved && currentProjectRef.current === daemon.projectPath) {
+                lastSaveTimesRef.current.set(fileToSave, Date.now());
+                rememberAgentEditFile(fileToSave, content, daemon.projectPath);
+                score.recordUser("edit", fileToSave);
+              }
+              if (
+                contentSaveTimeoutRef.current === timer &&
+                saved &&
+                currentProjectRef.current === daemon.projectPath &&
+                daemon.projectPath &&
+                latexSettings.settings.mainFile &&
+                hasAnyCompiler &&
+                editedAt !== undefined
+              ) {
+                scheduleAutoCompile({
+                  directory: daemon.projectPath,
+                  mainFile: latexSettings.settings.mainFile,
+                  editedAt,
+                });
+              }
+            } catch (error) {
+              console.error("Failed to save file:", error);
             }
-            if (
-              saved &&
-              currentProjectRef.current === daemon.projectPath &&
-              daemon.projectPath &&
-              latexSettings.settings.mainFile &&
-              hasAnyCompiler &&
-              /\.(tex|bib|sty|cls)$/i.test(fileToSave)
-            ) {
-              latexCompiler.scheduleAutoCompile({
-                directory: daemon.projectPath,
-                mainFile: latexSettings.settings.mainFile,
-              });
-            }
-          } catch (error) {
-            console.error("Failed to save file:", error);
           }
-        }
-        if (contentSaveTimeoutRef.current !== timer) return;
-        contentSaveTimeoutRef.current = null;
-        pendingSourceWritesRef.current.primary = undefined;
-        if (fileToSave && currentProjectRef.current === daemon.projectPath) {
-          rememberSaveResult(fileToSave, content, saved);
-        }
-        if (savingVisualTimeoutRef.current) {
-          clearTimeout(savingVisualTimeoutRef.current);
-          savingVisualTimeoutRef.current = null;
-        }
-        setIsSaving(false);
-      }, 500);
+          if (contentSaveTimeoutRef.current !== timer) return;
+          contentSaveTimeoutRef.current = null;
+          pendingSourceWritesRef.current.primary = undefined;
+          if (fileToSave && currentProjectRef.current === daemon.projectPath) {
+            rememberSaveResult(fileToSave, content, saved);
+          }
+          if (savingVisualTimeoutRef.current) {
+            clearTimeout(savingVisualTimeoutRef.current);
+            savingVisualTimeoutRef.current = null;
+          }
+          setIsSaving(false);
+        },
+        liveEnabled && editedAt !== undefined ? LIVE_DRAFT_DELAY_MS : 500,
+      );
       contentSaveTimeoutRef.current = timer;
     },
     [
       selectedFile,
       daemon,
       hasAnyCompiler,
-      latexCompiler,
+      liveEnabled,
+      markSourceEdited,
+      scheduleAutoCompile,
       latexSettings.settings.mainFile,
       rememberAgentEditFile,
       rememberSaveResult,
@@ -2883,11 +2958,13 @@ export default function EditorPage() {
         projectPath &&
         hasAnyCompiler &&
         latexSettings.settings.mainFile &&
-        /\.(tex|bib|sty|cls)$/i.test(path)
+        isLatexBuildInput(path)
       ) {
-        latexCompiler.scheduleAutoCompile({
+        const editedAt = markSourceEdited();
+        scheduleAutoCompile({
           directory: projectPath,
           mainFile: latexSettings.settings.mainFile,
+          editedAt,
         });
       }
     } catch (error) {
@@ -3197,7 +3274,8 @@ export default function EditorPage() {
         await handleFileSelect(selectedFileRef.current);
       }
       if (nextMainFile && records.length && hasAnyCompiler) {
-        latexCompiler.scheduleAutoCompile({ directory: projectPath, mainFile: nextMainFile });
+        const editedAt = markSourceEdited();
+        scheduleAutoCompile({ directory: projectPath, mainFile: nextMainFile, editedAt });
       }
     },
     [
@@ -3206,7 +3284,8 @@ export default function EditorPage() {
       failedSourceWrites,
       handleFileSelect,
       hasAnyCompiler,
-      latexCompiler,
+      markSourceEdited,
+      scheduleAutoCompile,
       latexSettings,
       texFiles,
     ],
@@ -3680,6 +3759,15 @@ export default function EditorPage() {
       autoCompile: !latexSettings.settings.autoCompile,
     });
   }, [latexSettings]);
+
+  const handleToggleLive = useCallback(() => {
+    void latexSettings.updateSettings({
+      livePreviewByMode: {
+        ...latexSettings.settings.livePreviewByMode,
+        [workspaceMode]: !liveEnabled,
+      },
+    });
+  }, [latexSettings, liveEnabled, workspaceMode]);
 
   const handleCleanAuxFiles = useCallback(async () => {
     const removed = await latexCompiler.cleanAuxFiles();
@@ -5379,16 +5467,23 @@ export default function EditorPage() {
                             }
                           >
                             <LivePdfPreview
+                              key={daemon.projectPath}
                               projectPath={daemon.projectPath}
                               mainFile={latexSettings.settings.mainFile}
                               pdfPath={latexCompiler.pdfPath}
-                              pdfVersion={latexCompiler.pdfVersion}
+                              candidate={latexCompiler.previewArtifact}
+                              displayedArtifact={latexCompiler.displayedArtifact}
+                              canDisplayArtifact={latexCompiler.canDisplayArtifact}
+                              onDisplayed={latexCompiler.acknowledgePreview}
+                              liveEnabled={liveEnabled}
+                              onToggleLive={handleToggleLive}
                               compileStatus={latexCompiler.compileStatus}
                               compileLog={latexCompiler.compileLog}
                               diagnostics={latexCompiler.diagnostics}
                               lastResult={latexCompiler.lastResult}
                               lastCompileDurationMs={latexCompiler.lastCompileDurationMs}
                               autoCompile={latexSettings.settings.autoCompile}
+                              autoCompileDebounceMs={latexSettings.settings.autoCompileDelayMs}
                               staleAgentEdits={staleAgentEdits}
                               compiler={latexSettings.settings.compiler}
                               compilersStatus={latexCompiler.compilersStatus}
@@ -6061,6 +6156,7 @@ export default function EditorPage() {
         onClose={() => setShowLatexSettings(false)}
         settings={latexSettings.settings}
         onUpdateSettings={latexSettings.updateSettings}
+        legacyBuildSettings={latexSettings.legacyBuildSettings}
         compilersStatus={latexCompiler.compilersStatus}
         onCleanAuxFiles={async () => {
           const removed = await latexCompiler.cleanAuxFiles();

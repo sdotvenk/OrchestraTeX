@@ -125,15 +125,27 @@ impl SyncMap {
         pdf: &Path,
         project_root: &Path,
     ) -> Result<Arc<Self>, String> {
-        Self::load_cached_inner(pdf, Some(project_root))
+        Self::load_cached_inner(pdf, Some(project_root), pdf.parent())
+    }
+
+    pub(super) fn load_build(
+        pdf: &Path,
+        project_root: &Path,
+        source_dir: &Path,
+    ) -> Result<Arc<Self>, String> {
+        Self::load_cached_inner(pdf, Some(project_root), Some(source_dir))
     }
 
     #[cfg(test)]
     pub(super) fn load_cached(pdf: &Path) -> Result<Arc<Self>, String> {
-        Self::load_cached_inner(pdf, None)
+        Self::load_cached_inner(pdf, None, pdf.parent())
     }
 
-    fn load_cached_inner(pdf: &Path, project_root: Option<&Path>) -> Result<Arc<Self>, String> {
+    fn load_cached_inner(
+        pdf: &Path,
+        project_root: Option<&Path>,
+        source_dir: Option<&Path>,
+    ) -> Result<Arc<Self>, String> {
         let (sidecar_path, is_gz, key) = resolve_sidecar_key(pdf, project_root)?;
         let slot = {
             let mut cache = global_sync_cache()
@@ -165,7 +177,7 @@ impl SyncMap {
         if let Some(cached) = slot_guard.as_ref() {
             return Ok(Arc::clone(cached));
         }
-        let loaded = match Self::load_sidecar(&sidecar_path, is_gz, pdf) {
+        let loaded = match Self::load_sidecar(&sidecar_path, is_gz, pdf, source_dir) {
             Ok(map) => Arc::new(map),
             Err(err) => {
                 if let Ok(mut cache) = global_sync_cache().lock() {
@@ -182,10 +194,15 @@ impl SyncMap {
     #[cfg(test)]
     pub(super) fn load(pdf: &Path) -> Result<Self, String> {
         let (sidecar_path, is_gz, _) = resolve_sidecar_key(pdf, None)?;
-        Self::load_sidecar(&sidecar_path, is_gz, pdf)
+        Self::load_sidecar(&sidecar_path, is_gz, pdf, pdf.parent())
     }
 
-    fn load_sidecar(sidecar_path: &Path, is_gz: bool, pdf: &Path) -> Result<Self, String> {
+    fn load_sidecar(
+        sidecar_path: &Path,
+        is_gz: bool,
+        pdf: &Path,
+        source_dir: Option<&Path>,
+    ) -> Result<Self, String> {
         let file = File::open(sidecar_path).map_err(|error| {
             format!("Could not open SyncTeX data for {}: {error}", pdf.display())
         })?;
@@ -206,7 +223,7 @@ impl SyncMap {
 
         Self::parse(
             &String::from_utf8_lossy(&data),
-            pdf.parent().unwrap_or(Path::new("")),
+            source_dir.unwrap_or(Path::new("")),
         )
     }
 
@@ -407,6 +424,7 @@ impl SyncMap {
             file: file.to_string_lossy().into_owned(),
             line: location.line,
             column: location.column,
+            source_text: None,
         })
     }
 }
@@ -542,6 +560,24 @@ Postamble:\n";
         assert_eq!(map.edit(1, 65.0, 96.0).unwrap().line, 2);
         assert_eq!(map.view(&source, 16, 1).unwrap().page, 2);
         assert!(map.edit(3, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn resolves_managed_build_paths_against_the_source_directory() {
+        let project = tempfile::tempdir().unwrap();
+        let source_dir = project.path().join("paper");
+        let build_dir = project.path().join(".orchestratex-build-test");
+        std::fs::create_dir(&source_dir).unwrap();
+        std::fs::create_dir(&build_dir).unwrap();
+        let pdf = build_dir.join("main.pdf");
+        std::fs::write(pdf.with_extension("synctex"), SAMPLE).unwrap();
+
+        let map = SyncMap::load_build(&pdf, project.path(), &source_dir).unwrap();
+        let source = source_dir.join("sections/étude with spaces.tex");
+        let position = map.view(&source, 14, 12).unwrap();
+        let edit = map.edit(position.page, position.x, position.y).unwrap();
+        assert_eq!(Path::new(&edit.file), source);
+        assert_eq!((edit.line, edit.column), (14, 12));
     }
 
     #[test]

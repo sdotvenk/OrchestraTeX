@@ -5,10 +5,11 @@ import type {
   CompilationResult,
   CompilationStatus,
   CompileOutputEvent,
-  ConcreteLaTeXCompiler,
   LaTeXCompilersStatus,
   LaTeXSettings,
+  LatexBuildMode,
   LatexDiagnostic,
+  LatexPreviewArtifact,
   SynctexResult,
   SynctexViewResult,
 } from "./types";
@@ -16,18 +17,33 @@ import type {
 export interface UseLatexCompilerOptions {
   settings: LaTeXSettings;
   projectPath: string | null;
+  liveEnabled: boolean;
   onCompileStart?: (mainFile: string) => void;
 }
 
 export interface CompileInvocationOptions {
   directory?: string;
   mainFile: string;
-  compilerOverride?: ConcreteLaTeXCompiler;
+  editedAt?: number;
+}
+
+export const LIVE_DRAFT_DELAY_MS = 375;
+const FULL_DELAY_MS = 2500;
+let lastRequestId = 0;
+
+function nextRequestId() {
+  // Preserve invocation order even if Tauri dispatches cancellation before its build.
+  lastRequestId = Math.max(
+    lastRequestId + 1,
+    Math.round((performance.timeOrigin + performance.now()) * 1000),
+  );
+  return lastRequestId;
 }
 
 export function useLatexCompiler({
   settings,
   projectPath,
+  liveEnabled,
   onCompileStart,
 }: UseLatexCompilerOptions) {
   const [compilersStatus, setCompilersStatus] = useState<LaTeXCompilersStatus | null>(null);
@@ -39,6 +55,10 @@ export function useLatexCompiler({
   const [lastResult, setLastResult] = useState<CompilationResult | null>(null);
   const [pdfPath, setPdfPath] = useState<string | null>(null);
   const [pdfVersion, setPdfVersion] = useState(0);
+  const [previewArtifact, setPreviewArtifact] = useState<LatexPreviewArtifact | null>(null);
+  const previewArtifactRef = useRef<LatexPreviewArtifact | null>(null);
+  const [displayedArtifact, setDisplayedArtifact] = useState<LatexPreviewArtifact | null>(null);
+  const displayedArtifactRef = useRef<LatexPreviewArtifact | null>(null);
   const [lastCompileDurationMs, setLastCompileDurationMs] = useState<number | null>(null);
   const [lastPdfBuildStartedAt, setLastPdfBuildStartedAt] = useState<number | null>(null);
 
@@ -46,6 +66,12 @@ export function useLatexCompiler({
   const onCompileStartRef = useRef(onCompileStart);
   onCompileStartRef.current = onCompileStart;
   const projectPathRef = useRef(projectPath);
+  const liveEnabledRef = useRef(liveEnabled);
+  liveEnabledRef.current = liveEnabled;
+  const activeBuildRef = useRef<{ requestId: number; mode: LatexBuildMode } | null>(null);
+  const revisionRef = useRef(0);
+  const editedAtRef = useRef<number | null>(null);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoCompileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingLogRef = useRef<CompileOutputEvent[]>([]);
   const logRafRef = useRef<number | null>(null);
@@ -75,6 +101,7 @@ export function useLatexCompiler({
     const enqueue = (items: CompileOutputEvent[]) => {
       if (!active || items.length === 0) return;
       for (const item of items) {
+        if (item.request_id !== activeBuildRef.current?.requestId) continue;
         logSeqRef.current += 1;
         pendingLogRef.current.push({ ...item, seq: logSeqRef.current });
       }
@@ -103,14 +130,29 @@ export function useLatexCompiler({
     };
   }, [flushCompileLog]);
 
-  // Reset build state when project changes
+  const clearTimers = useCallback(() => {
+    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+    if (autoCompileTimerRef.current !== null) clearTimeout(autoCompileTimerRef.current);
+    draftTimerRef.current = null;
+    autoCompileTimerRef.current = null;
+  }, []);
+
+  const cancelBuild = useCallback((requestId: number) => {
+    return invoke<boolean>("latex_stop_compilation", { requestId }).catch((error) => {
+      console.error("Failed to stop LaTeX compilation:", error);
+      return false;
+    });
+  }, []);
+
+  // Reset build and preview state when the project changes.
   useEffect(() => {
     void projectPath;
-    generationRef.current += 1;
-    if (autoCompileTimerRef.current) {
-      clearTimeout(autoCompileTimerRef.current);
-      autoCompileTimerRef.current = null;
-    }
+    revisionRef.current += 1;
+    editedAtRef.current = null;
+    displayedArtifactRef.current = null;
+    setDisplayedArtifact(null);
+    previewArtifactRef.current = null;
+    setPreviewArtifact(null);
     if (logRafRef.current !== null) {
       cancelAnimationFrame(logRafRef.current);
       logRafRef.current = null;
@@ -123,15 +165,47 @@ export function useLatexCompiler({
     setPdfPath(null);
     setLastCompileDurationMs(null);
     setLastPdfBuildStartedAt(null);
-  }, [projectPath]);
+    return () => {
+      clearTimers();
+      generationRef.current += 1;
+      const build = activeBuildRef.current;
+      activeBuildRef.current = null;
+      if (build) void cancelBuild(build.requestId);
+    };
+  }, [cancelBuild, clearTimers, projectPath]);
 
   useEffect(() => {
-    return () => {
-      if (autoCompileTimerRef.current) {
-        clearTimeout(autoCompileTimerRef.current);
+    if (liveEnabled) return;
+    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = null;
+    const build = activeBuildRef.current;
+    if (build?.mode === "draft") {
+      activeBuildRef.current = null;
+      void cancelBuild(build.requestId);
+    }
+    if (previewArtifactRef.current?.mode === "draft") {
+      previewArtifactRef.current = null;
+      setPreviewArtifact(null);
+    }
+  }, [cancelBuild, liveEnabled]);
+
+  // Called before local autosave so a superseded draft stops as soon as typing resumes.
+  const markSourceEdited = useCallback(
+    (editedAt = performance.now()) => {
+      revisionRef.current += 1;
+      editedAtRef.current = editedAt;
+      clearTimers();
+      previewArtifactRef.current = null;
+      setPreviewArtifact(null);
+      const build = activeBuildRef.current;
+      if (build?.mode === "draft") {
+        activeBuildRef.current = null;
+        void cancelBuild(build.requestId);
       }
-    };
-  }, []);
+      return editedAt;
+    },
+    [cancelBuild, clearTimers],
+  );
 
   const detectCompilers = useCallback(async () => {
     setIsDetecting(true);
@@ -151,120 +225,220 @@ export function useLatexCompiler({
     void detectCompilers();
   }, [detectCompilers]);
 
-  const compile = useCallback(
-    async ({
-      directory,
-      mainFile,
-      compilerOverride,
-    }: CompileInvocationOptions): Promise<CompilationResult | null> => {
+  const runBuild = useCallback(
+    async (
+      { directory, mainFile, editedAt }: CompileInvocationOptions,
+      mode: LatexBuildMode,
+      manual = false,
+    ): Promise<CompilationResult | null> => {
       const targetDir = directory ?? projectPathRef.current;
-      if (!targetDir || !mainFile) return null;
+      if (!targetDir || !mainFile || targetDir !== projectPathRef.current) return null;
+      if (mode === "draft" && (activeBuildRef.current || !liveEnabledRef.current)) return null;
       const generation = ++generationRef.current;
+      const revision = revisionRef.current;
+      const requestId = nextRequestId();
       const startedAt = Date.now();
+      activeBuildRef.current = { requestId, mode };
 
-      if (autoCompileTimerRef.current) {
-        clearTimeout(autoCompileTimerRef.current);
-        autoCompileTimerRef.current = null;
+      if (mode === "full") {
+        clearTimers();
+        if (logRafRef.current !== null) {
+          cancelAnimationFrame(logRafRef.current);
+          logRafRef.current = null;
+        }
+        pendingLogRef.current = [];
+        setCompileStatus("compiling");
+        setCompileLog([]);
+        if (manual) onCompileStartRef.current?.(mainFile);
       }
-
-      const curSettings = settingsRef.current;
-      const compiler = compilerOverride ?? curSettings.compiler;
-
-      if (logRafRef.current !== null) {
-        cancelAnimationFrame(logRafRef.current);
-        logRafRef.current = null;
-      }
-      pendingLogRef.current = [];
-      setCompileStatus("compiling");
-      setCompileLog([]);
-      onCompileStartRef.current?.(mainFile);
 
       try {
         const result = await invoke<CompilationResult>("latex_compile", {
           directory: targetDir,
-          compiler,
           mainFile,
-          args: curSettings.customArgs,
-          customPath: curSettings.customCompilerPath ?? undefined,
-          latexmkEngine: curSettings.latexmkEngine,
-          shellEscape: curSettings.shellEscape,
+          mode,
+          requestId,
         });
-
-        if (generationRef.current !== generation) return null;
-        flushCompileLog();
-        setLastResult(result);
-        if (result.cancelled) {
-          setCompileStatus("idle");
-          return result;
+        if (
+          generationRef.current !== generation ||
+          activeBuildRef.current?.requestId !== requestId
+        ) {
+          return null;
         }
 
-        const mergedDiags = [...result.errors, ...result.warnings];
-        setDiagnostics(mergedDiags);
-        setLastCompileDurationMs(result.duration_ms);
-        setCompileStatus(result.success ? "success" : "error");
+        if (mode === "full") {
+          flushCompileLog();
+          setLastResult(result);
+          if (result.cancelled) {
+            setCompileStatus("idle");
+            return result;
+          }
+          setDiagnostics([...result.errors, ...result.warnings]);
+          setLastCompileDurationMs(result.duration_ms);
+          setCompileStatus(result.success ? "success" : "error");
+        }
 
         if (result.success && result.pdf_path) {
-          setPdfPath(result.pdf_path);
-          setPdfVersion((v) => v + 1);
-          setLastPdfBuildStartedAt(startedAt);
+          if (mode === "full") {
+            setPdfPath(result.pdf_path);
+            setPdfVersion((version) => version + 1);
+            setLastPdfBuildStartedAt(startedAt);
+          }
+          if (revisionRef.current === revision && (mode === "full" || liveEnabledRef.current)) {
+            const artifact: LatexPreviewArtifact = {
+              path: result.pdf_path,
+              projectPath: targetDir,
+              mainFile,
+              mode,
+              revision,
+              // Manual compile measures an outstanding edit when one exists.
+              editedAt: editedAt ?? editedAtRef.current,
+              startedAt,
+            };
+            previewArtifactRef.current = artifact;
+            setPreviewArtifact(artifact);
+          }
         }
         return result;
       } catch (error) {
-        if (generationRef.current !== generation) return null;
-        const msg = error instanceof Error ? error.message : String(error);
-        const failResult: CompilationResult = {
+        if (
+          generationRef.current !== generation ||
+          activeBuildRef.current?.requestId !== requestId
+        ) {
+          return null;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        if (mode === "draft") {
+          console.debug("[LaTeX preview] Draft failed", message);
+          return null;
+        }
+        const failed: CompilationResult = {
           success: false,
           cancelled: false,
           exit_code: null,
           pdf_path: null,
-          error: msg,
+          error: message,
           duration_ms: 0,
-          errors: [
-            {
-              file: mainFile,
-              line: 0,
-              message: msg,
-              severity: "error",
-            },
-          ],
+          errors: [{ file: mainFile, line: 0, message, severity: "error" }],
           warnings: [],
         };
-        setLastResult(failResult);
-        setDiagnostics(failResult.errors);
+        setLastResult(failed);
+        setDiagnostics(failed.errors);
         setCompileStatus("error");
-        return failResult;
+        return failed;
+      } finally {
+        if (activeBuildRef.current?.requestId === requestId) activeBuildRef.current = null;
       }
     },
-    [flushCompileLog],
+    [clearTimers, flushCompileLog],
+  );
+
+  const compile = useCallback(
+    (options: CompileInvocationOptions) => runBuild(options, "full", true),
+    [runBuild],
   );
 
   const scheduleAutoCompile = useCallback(
     (options: CompileInvocationOptions, delayOverrideMs?: number) => {
-      const curSettings = settingsRef.current;
-      if (!curSettings.autoCompile) return;
-      if (!options.mainFile) return;
-
-      if (autoCompileTimerRef.current) {
-        clearTimeout(autoCompileTimerRef.current);
+      const current = settingsRef.current;
+      const live = liveEnabledRef.current;
+      if ((!live && !current.autoCompile) || !options.mainFile) return;
+      if (options.editedAt === undefined && activeBuildRef.current?.mode === "full") return;
+      clearTimers();
+      const editedAt =
+        options.editedAt === undefined
+          ? undefined
+          : Math.max(options.editedAt, editedAtRef.current ?? 0);
+      const elapsed = editedAt === undefined ? 0 : performance.now() - editedAt;
+      const invocation = { ...options, editedAt };
+      const revision = revisionRef.current;
+      if (live) {
+        draftTimerRef.current = setTimeout(
+          () => {
+            draftTimerRef.current = null;
+            if (revisionRef.current === revision) void runBuild(invocation, "draft");
+          },
+          Math.max(0, LIVE_DRAFT_DELAY_MS - elapsed),
+        );
       }
-      const delay = delayOverrideMs ?? curSettings.autoCompileDelayMs;
-      autoCompileTimerRef.current = setTimeout(() => {
-        autoCompileTimerRef.current = null;
-        void compile(options);
-      }, delay);
+      const fullDelay = live
+        ? FULL_DELAY_MS - elapsed
+        : (delayOverrideMs ?? current.autoCompileDelayMs);
+      autoCompileTimerRef.current = setTimeout(
+        () => {
+          autoCompileTimerRef.current = null;
+          if (
+            revisionRef.current === revision &&
+            (liveEnabledRef.current || settingsRef.current.autoCompile)
+          ) {
+            void runBuild(invocation, "full");
+          }
+        },
+        Math.max(0, fullDelay),
+      );
     },
-    [compile],
+    [clearTimers, runBuild],
   );
 
   const stopCompilation = useCallback(async () => {
-    if (autoCompileTimerRef.current) {
-      clearTimeout(autoCompileTimerRef.current);
-      autoCompileTimerRef.current = null;
-    }
-    const stopped = await invoke<boolean>("latex_stop_compilation");
+    clearTimers();
+    generationRef.current += 1;
+    const build = activeBuildRef.current;
+    activeBuildRef.current = null;
     setCompileStatus("idle");
-    return stopped;
+    return build ? cancelBuild(build.requestId) : false;
+  }, [cancelBuild, clearTimers]);
+
+  const canDisplayArtifact = useCallback((artifact: LatexPreviewArtifact) => {
+    if (artifact.projectPath !== projectPathRef.current) return false;
+    if (artifact.path === displayedArtifactRef.current?.path) return true;
+    return (
+      artifact.path === previewArtifactRef.current?.path &&
+      (!settingsRef.current.mainFile || artifact.mainFile === settingsRef.current.mainFile) &&
+      artifact.revision === revisionRef.current &&
+      (artifact.mode === "full" || liveEnabledRef.current)
+    );
   }, []);
+
+  const acknowledgePreview = useCallback((artifact: LatexPreviewArtifact) => {
+    if (displayedArtifactRef.current?.path === artifact.path) return;
+    displayedArtifactRef.current = artifact;
+    setDisplayedArtifact(artifact);
+    const pin = (elapsedMs?: number) => {
+      void invoke("latex_set_preview_artifact", { pdfPath: artifact.path, elapsedMs }).catch(
+        console.error,
+      );
+    };
+    if (artifact.editedAt === null) {
+      pin();
+      return;
+    }
+    const editedAt = artifact.editedAt;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (displayedArtifactRef.current?.path !== artifact.path) return;
+        const elapsedMs = Math.round(performance.now() - editedAt);
+        pin(elapsedMs);
+        console.info("[LaTeX preview] Edit to visible", {
+          mode: artifact.mode,
+          elapsedMs,
+          mainFile: artifact.mainFile,
+          revision: artifact.revision,
+        });
+      }),
+    );
+  }, []);
+
+  const getDisplayedArtifact = useCallback(() => displayedArtifactRef.current, []);
+  const canCommentOnArtifact = useCallback(
+    (artifact: LatexPreviewArtifact) =>
+      artifact.projectPath === projectPathRef.current &&
+      artifact.mode === "full" &&
+      artifact.mainFile === settingsRef.current.mainFile &&
+      artifact.revision === revisionRef.current &&
+      artifact.path === displayedArtifactRef.current?.path,
+    [],
+  );
 
   const cleanAuxFiles = useCallback(async (directory?: string) => {
     const targetDir = directory ?? projectPathRef.current;
@@ -324,6 +498,13 @@ export function useLatexCompiler({
     lastResult,
     pdfPath,
     pdfVersion,
+    previewArtifact,
+    displayedArtifact,
+    canDisplayArtifact,
+    acknowledgePreview,
+    getDisplayedArtifact,
+    canCommentOnArtifact,
+    markSourceEdited,
     lastCompileDurationMs,
     lastPdfBuildStartedAt,
     compile,

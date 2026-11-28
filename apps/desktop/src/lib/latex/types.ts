@@ -19,16 +19,32 @@ export interface LaTeXCompilersStatus {
   tectonic: CompilerInfo;
 }
 
-export interface LaTeXSettings {
-  mainFile: string | null;
+export interface LaTeXBuildProfile {
   compiler: LaTeXCompiler;
   latexmkEngine: LatexmkEngine;
-  autoCompile: boolean;
-  autoCompileDelayMs: number;
   shellEscape: boolean;
   customArgs: string[];
   customCompilerPath: string | null;
+}
+
+export interface LaTeXSettings extends LaTeXBuildProfile {
+  mainFile: string | null;
+  autoCompile: boolean;
+  autoCompileDelayMs: number;
+  livePreviewByMode?: { chat?: boolean; ide?: boolean };
   cleanAuxOnClose: boolean;
+}
+
+export type LatexBuildMode = "draft" | "full";
+
+export interface LatexPreviewArtifact {
+  path: string;
+  projectPath: string;
+  mainFile: string;
+  mode: LatexBuildMode;
+  revision: number;
+  editedAt: number | null;
+  startedAt: number;
 }
 
 export type CompilationStatus = "idle" | "compiling" | "success" | "error";
@@ -57,6 +73,7 @@ export interface CompileOutputEvent {
   is_error: boolean;
   is_warning: boolean;
   seq?: number;
+  request_id?: number;
 }
 
 export const DEFAULT_LATEX_SETTINGS: LaTeXSettings = {
@@ -91,7 +108,7 @@ export const COMPILER_DISPLAY_NAMES: Record<LaTeXCompiler, string> = {
 };
 
 export const COMPILER_DESCRIPTIONS: Record<LaTeXCompiler, string> = {
-  auto: "Automatically chooses latexmk or the best installed compiler",
+  auto: "Uses Tectonic by default and system LuaLaTeX for documents that require it",
   latexmk: "Automated multi-pass build tool for references & BibTeX/Biber",
   pdflatex: "Standard fast LaTeX compiler",
   xelatex: "Recommended for Unicode, custom system fonts, and CJK documents",
@@ -125,6 +142,7 @@ export interface SynctexResult {
   file: string;
   line: number;
   column: number;
+  source_text?: string;
 }
 
 // SyncTeX forward search result (source -> PDF)
