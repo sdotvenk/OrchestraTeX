@@ -33,6 +33,7 @@ export interface LaTeXSettings extends LaTeXBuildProfile {
   autoCompileDelayMs: number;
   livePreviewByMode?: { chat?: boolean; ide?: boolean };
   cleanAuxOnClose: boolean;
+  experimentalTexpresso: boolean;
 }
 
 export type LatexBuildMode = "draft" | "full";
@@ -86,6 +87,7 @@ export const DEFAULT_LATEX_SETTINGS: LaTeXSettings = {
   customArgs: [],
   customCompilerPath: null,
   cleanAuxOnClose: false,
+  experimentalTexpresso: false,
 };
 
 export const COMPILE_PROMPT = `Please compile the LaTeX document.

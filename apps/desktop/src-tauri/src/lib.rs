@@ -50,6 +50,7 @@ pub fn run() {
         .manage(commands::agent_image::ImageApprovals::default())
         .manage(artifact_preview::Previews::default())
         .manage(LaTeXCompilationState::default())
+        .manage(commands::latex::texpresso::Supervisor::default())
         .manage(Mutex::new(WatcherState::default()))
         .manage(Mutex::new(ProjectState::default()))
         .register_uri_scheme_protocol(artifact_preview::SCHEME, artifact_preview::serve)
@@ -154,6 +155,7 @@ pub fn run() {
             commands::agent::agent_shutdown_all,
             commands::latex::latex_detect_compilers,
             commands::latex::texpresso::latex_detect_texpresso,
+            commands::latex::texpresso::latex_texpresso_update,
             commands::latex::latex_detect_main_file,
             commands::latex::latex_compile,
             commands::latex::latex_stop_compilation,
@@ -226,8 +228,9 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             let state = app_handle.state::<AgentManagerState>();
             let latex = app_handle.state::<LaTeXCompilationState>();
+            let texpresso = app_handle.state::<commands::latex::texpresso::Supervisor>();
             tauri::async_runtime::block_on(async {
-                tokio::join!(state.shutdown_all(), latex.shutdown());
+                tokio::join!(state.shutdown_all(), latex.shutdown(), texpresso.shutdown());
             });
         }
     });

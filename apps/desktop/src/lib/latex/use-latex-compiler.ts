@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { platform } from "@tauri-apps/plugin-os";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CompilationResult,
@@ -21,10 +22,14 @@ export interface UseLatexCompilerOptions {
   onCompileStart?: (mainFile: string) => void;
 }
 
+type SourceBuffer = { path: string; text: string };
+
 export interface CompileInvocationOptions {
   directory?: string;
   mainFile: string;
   editedAt?: number;
+  savedSource?: SourceBuffer;
+  removedSource?: string;
 }
 
 export const LIVE_DRAFT_DELAY_MS = 375;
@@ -78,6 +83,9 @@ export function useLatexCompiler({
   const logSeqRef = useRef(0);
   const generationRef = useRef(0);
 
+  const texpressoEnabledRef = useRef(false);
+  const texpressoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const texpressoBuffersRef = useRef(new Map<string, string>());
   settingsRef.current = settings;
   projectPathRef.current = projectPath;
 
@@ -189,9 +197,72 @@ export function useLatexCompiler({
     }
   }, [cancelBuild, liveEnabled]);
 
+  const clearTexpressoTimer = useCallback(() => {
+    if (texpressoTimerRef.current !== null) clearTimeout(texpressoTimerRef.current);
+    texpressoTimerRef.current = null;
+  }, []);
+
+  const updateTexpresso = useCallback(
+    (enabled: boolean, source?: { rescan: boolean; restart: boolean }) => {
+      const directory = projectPathRef.current;
+      const mainFile = settingsRef.current.mainFile;
+      const request =
+        source && directory && mainFile
+          ? {
+              directory,
+              mainFile,
+              buffers: Object.fromEntries(texpressoBuffersRef.current),
+              ...source,
+            }
+          : null;
+      void invoke("latex_texpresso_update", {
+        generation: nextRequestId(),
+        enabled,
+        request,
+      }).catch((error) => console.debug("[TeXpresso preview]", error));
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!settings.experimentalTexpresso || !liveEnabled || !projectPath || !settings.mainFile)
+      return;
+    try {
+      if (platform() !== "macos") return;
+    } catch {
+      return;
+    }
+    texpressoEnabledRef.current = true;
+    updateTexpresso(true, { rescan: false, restart: false });
+    return () => {
+      texpressoEnabledRef.current = false;
+      clearTexpressoTimer();
+      texpressoBuffersRef.current.clear();
+      updateTexpresso(false);
+    };
+  }, [
+    clearTexpressoTimer,
+    liveEnabled,
+    projectPath,
+    settings.experimentalTexpresso,
+    settings.mainFile,
+    updateTexpresso,
+  ]);
+
   // Called before local autosave so a superseded draft stops as soon as typing resumes.
   const markSourceEdited = useCallback(
-    (editedAt = performance.now()) => {
+    (editedAt = performance.now(), source?: SourceBuffer) => {
+      if (texpressoEnabledRef.current) {
+        clearTexpressoTimer();
+        updateTexpresso(true);
+        if (source) {
+          texpressoBuffersRef.current.set(source.path, source.text);
+          texpressoTimerRef.current = setTimeout(() => {
+            texpressoTimerRef.current = null;
+            updateTexpresso(true, { rescan: false, restart: false });
+          }, 150);
+        }
+      }
       revisionRef.current += 1;
       editedAtRef.current = editedAt;
       clearTimers();
@@ -204,7 +275,7 @@ export function useLatexCompiler({
       }
       return editedAt;
     },
-    [cancelBuild, clearTimers],
+    [cancelBuild, clearTexpressoTimer, clearTimers, updateTexpresso],
   );
 
   const detectCompilers = useCallback(async () => {
@@ -342,6 +413,18 @@ export function useLatexCompiler({
     (options: CompileInvocationOptions, delayOverrideMs?: number) => {
       const current = settingsRef.current;
       const live = liveEnabledRef.current;
+      if (
+        texpressoEnabledRef.current &&
+        (options.directory ?? projectPathRef.current) === projectPathRef.current &&
+        options.mainFile === current.mainFile
+      ) {
+        const { savedSource, removedSource } = options;
+        if (savedSource && texpressoBuffersRef.current.get(savedSource.path) === savedSource.text)
+          texpressoBuffersRef.current.delete(savedSource.path);
+        if (removedSource) texpressoBuffersRef.current.delete(removedSource);
+        clearTexpressoTimer();
+        updateTexpresso(true, { rescan: true, restart: removedSource !== undefined });
+      }
       if ((!live && !current.autoCompile) || !options.mainFile) return;
       if (options.editedAt === undefined && activeBuildRef.current?.mode === "full") return;
       clearTimers();
@@ -377,7 +460,7 @@ export function useLatexCompiler({
         Math.max(0, fullDelay),
       );
     },
-    [clearTimers, runBuild],
+    [clearTexpressoTimer, clearTimers, runBuild, updateTexpresso],
   );
 
   const stopCompilation = useCallback(async () => {

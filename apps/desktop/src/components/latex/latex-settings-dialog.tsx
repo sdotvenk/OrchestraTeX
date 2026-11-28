@@ -1220,6 +1220,22 @@ export function LaTeXSettingsDialog({
                 />
               </div>
 
+              {isMacOS && (
+                <div className="flex items-center justify-between gap-4 py-2">
+                  <div>
+                    <span className={ROW_LABEL}>Experimental: TeXpresso live preview</span>
+                    <p className={ROW_HINT}>Uses a local TeXpresso installation and TeX Live.</p>
+                  </div>
+                  <Switch
+                    aria-label="Experimental: TeXpresso live preview"
+                    checked={settings.experimentalTexpresso}
+                    onCheckedChange={(experimentalTexpresso) =>
+                      onUpdateSettings({ experimentalTexpresso })
+                    }
+                  />
+                </div>
+              )}
+
               {settings.autoCompile && (
                 <SelectField
                   label="Auto-compile delay"

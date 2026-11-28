@@ -1,7 +1,4 @@
-//! Discovery for the optional, independently installed TeXpresso runtime.
-//!
-//! TODO(H3c): connect a supervised session, generation-aware image transport,
-//! dirty-buffer replay and H1 fallback before exposing an opt-in switch.
+//! Discovery and supervision for the independently installed TeXpresso runtime.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -13,23 +10,9 @@ pub struct TexpressoStatus {
     pub available: bool,
     pub path: Option<String>,
     pub version: Option<String>,
+    pub svg: bool,
+    pub parent_watch: bool,
     pub reason: Option<String>,
-}
-
-fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
-    for word in text.split_whitespace() {
-        let word = word.trim_start_matches('v');
-        let mut parts = word.split('.');
-        let (Some(major), Some(minor), Some(patch), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        if let (Ok(major), Ok(minor), Ok(patch)) = (major.parse(), minor.parse(), patch.parse()) {
-            return Some((major, minor, patch));
-        }
-    }
-    None
 }
 
 async fn probe(path: &Path, arg: &str, env_path: &str) -> Result<Vec<u8>, String> {
@@ -73,6 +56,8 @@ pub async fn latex_detect_texpresso(configured_path: Option<String>) -> Texpress
         available: false,
         path: None,
         version: None,
+        svg: false,
+        parent_watch: false,
         reason: None,
     };
     if !cfg!(target_os = "macos") {
@@ -94,44 +79,49 @@ pub async fn latex_detect_texpresso(configured_path: Option<String>) -> Texpress
         }
     };
     let headless = capabilities.as_ref().is_some_and(|value| {
-        value.get("previewProtocol").and_then(|v| v.as_u64()) == Some(1)
-            && value
-                .get("codecs")
-                .and_then(|v| v.as_array())
-                .is_some_and(|codecs| codecs.iter().any(|codec| codec.as_str() == Some("png")))
+        value["previewProtocol"].as_u64() == Some(1) && supports_codec(value, "png")
     });
     if !headless {
         status.reason =
             Some("TeXpresso does not advertise the required headless PNG protocol".into());
         return status;
     }
-    let version = match probe(&path, "--version", &env_path).await {
-        Ok(output) => String::from_utf8(output)
-            .ok()
-            .and_then(|text| parse_version(&text)),
-        Err(_) => None,
-    };
-    if let Some((major, minor, patch)) = version {
-        status.version = Some(format!("{major}.{minor}.{patch}"));
-    }
-    match version {
-        Some(v) if v >= (2, 0, 3) => status.available = true,
-        Some(_) => status.reason = Some("TeXpresso 2.0.3 or newer is required".into()),
-        None => status.reason = Some("Could not verify the TeXpresso release version".into()),
-    }
+    // The downstream v2.0.3 binaries advertise protocol support without
+    // publishing the extension package version.
+    status.available = true;
+    status.svg = capabilities
+        .as_ref()
+        .is_some_and(|value| supports_codec(value, "svg"));
+    status.parent_watch = capabilities
+        .as_ref()
+        .is_some_and(|value| value["parentWatch"].as_bool() == Some(true));
     status
 }
 
-#[cfg(test)]
-mod tests {
-    use super::parse_version;
+fn supports_codec(value: &serde_json::Value, codec: &str) -> bool {
+    value["codecs"].as_array().is_some_and(|codecs| {
+        codecs
+            .iter()
+            .any(|supported| supported.as_str() == Some(codec))
+    })
+}
 
-    #[test]
-    fn parses_release_versions_without_accepting_partial_or_prerelease_versions() {
-        assert_eq!(parse_version("texpresso v2.0.3"), Some((2, 0, 3)));
-        assert_eq!(parse_version("texpresso 12.10.9"), Some((12, 10, 9)));
-        assert_eq!(parse_version("texpresso 2.0"), None);
-        assert_eq!(parse_version("texpresso 2.0.3-rc1"), None);
-        assert_eq!(parse_version(""), None);
-    }
+#[cfg(target_os = "macos")]
+mod supervisor;
+#[cfg(target_os = "macos")]
+pub use supervisor::*;
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+pub struct Supervisor;
+
+#[cfg(not(target_os = "macos"))]
+impl Supervisor {
+    pub async fn shutdown(&self) {}
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub fn latex_texpresso_update() -> Result<(), String> {
+    Err("TeXpresso preview is supported only on macOS".into())
 }

@@ -67,6 +67,7 @@ function parseSavedLatexSettings(raw: string): LaTeXSettings {
                 : undefined,
           }
         : undefined,
+    experimentalTexpresso: parsed.experimentalTexpresso === true,
     cleanAuxOnClose:
       typeof parsed.cleanAuxOnClose === "boolean"
         ? parsed.cleanAuxOnClose
@@ -142,14 +143,21 @@ export function useLatexSettings() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const { mainFile, autoCompile, autoCompileDelayMs, cleanAuxOnClose, livePreviewByMode } =
-        settings;
+      const {
+        mainFile,
+        autoCompile,
+        autoCompileDelayMs,
+        cleanAuxOnClose,
+        livePreviewByMode,
+        experimentalTexpresso,
+      } = settings;
       const saved = {
         mainFile,
         autoCompile,
         autoCompileDelayMs,
         cleanAuxOnClose,
         livePreviewByMode,
+        experimentalTexpresso,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...legacyBuildSettings, ...saved }));
     } catch {

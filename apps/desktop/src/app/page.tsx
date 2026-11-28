@@ -2137,6 +2137,7 @@ export default function EditorPage() {
           directory: daemon.projectPath,
           mainFile: latexSettings.settings.mainFile,
           editedAt,
+          removedSource: kind === "remove" ? path : undefined,
         });
       }
     }
@@ -2476,7 +2477,10 @@ export default function EditorPage() {
 
       const fileToSave = splitPane?.selectedFile;
       if (!fileToSave) return;
-      const editedAt = fileToSave && isLatexBuildInput(fileToSave) ? markSourceEdited() : undefined;
+      const editedAt =
+        fileToSave && isLatexBuildInput(fileToSave)
+          ? markSourceEdited(undefined, { path: fileToSave, text: content })
+          : undefined;
       pendingSourceWritesRef.current.split = fileToSave;
 
       const timer = setTimeout(
@@ -2499,6 +2503,7 @@ export default function EditorPage() {
                 directory: daemon.projectPath,
                 mainFile: latexSettings.settings.mainFile,
                 editedAt,
+                savedSource: { path: fileToSave, text: content },
               });
             }
           } catch (error) {
@@ -3009,7 +3014,10 @@ export default function EditorPage() {
       }
 
       const fileToSave = selectedFile;
-      const editedAt = fileToSave && isLatexBuildInput(fileToSave) ? markSourceEdited() : undefined;
+      const editedAt =
+        fileToSave && isLatexBuildInput(fileToSave)
+          ? markSourceEdited(undefined, { path: fileToSave, text: content })
+          : undefined;
       pendingSourceWritesRef.current.primary = fileToSave;
       const timer = setTimeout(
         async () => {
@@ -3035,6 +3043,7 @@ export default function EditorPage() {
                   directory: daemon.projectPath,
                   mainFile: latexSettings.settings.mainFile,
                   editedAt,
+                  savedSource: { path: fileToSave, text: content },
                 });
               }
             } catch (error) {
@@ -3114,6 +3123,7 @@ export default function EditorPage() {
           directory: projectPath,
           mainFile: latexSettings.settings.mainFile,
           editedAt,
+          savedSource: { path, text: content },
         });
       }
     } catch (error) {
@@ -3424,7 +3434,12 @@ export default function EditorPage() {
       }
       if (nextMainFile && records.length && hasAnyCompiler) {
         const editedAt = markSourceEdited();
-        scheduleAutoCompile({ directory: projectPath, mainFile: nextMainFile, editedAt });
+        scheduleAutoCompile({
+          directory: projectPath,
+          mainFile: nextMainFile,
+          editedAt,
+          removedSource: node.path,
+        });
       }
     },
     [
