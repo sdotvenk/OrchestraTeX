@@ -32,6 +32,9 @@ describe("comment dispatch", () => {
     expect(prompt).toContain("2. other.tex:3");
     expect(prompt).toContain("4: three");
     expect(prompt).toContain("Clarify this");
+    expect(prompt).toContain('Comment ID: "a"');
+    expect(prompt).toContain('Use status "open"');
+    expect(prompt).toContain("ORCHESTRATEX_COMMENT_RESULTS:");
   });
   it("updates only selected comments and records the receiving thread", () => {
     const result = transitionComments([comment, { ...comment, id: "b" }], ["a"], "sent", "thread");

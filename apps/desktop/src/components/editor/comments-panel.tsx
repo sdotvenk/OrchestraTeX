@@ -82,6 +82,7 @@ export function CommentsPanel({
   }));
   const renderRow = ({ comment, range }: (typeof rows)[number]) => {
     const sent = comment.sentAt ? formatSentTime(comment.sentAt) : null;
+    const inFlight = comment.status === "sent" && Boolean(comment.dispatchMessageId);
     return (
       <article
         id={`comment-${comment.id}`}
@@ -108,13 +109,21 @@ export function CommentsPanel({
             </>
           )}
         </p>
+        {comment.status === "resolved" && comment.resolvedByAgent && (
+          <span className="inline-block rounded-full bg-accent-soft px-2 py-0.5 text-xs text-accent">
+            Resolved by agent
+          </span>
+        )}
+        {comment.agentNote && (
+          <p className="text-xs text-muted break-words">Agent note: {comment.agentNote}</p>
+        )}
         {comment.replies.map((reply) => (
           <p key={reply.id} className="text-xs whitespace-pre-wrap pl-3 border-l border-border">
             {reply.author}: {reply.body}
           </p>
         ))}
         <div className="flex gap-2 text-xs">
-          {onAddress && comment.status !== "resolved" && (
+          {onAddress && comment.status !== "resolved" && !inFlight && (
             <>
               <button
                 type="button"
@@ -135,7 +144,7 @@ export function CommentsPanel({
               )}
             </>
           )}
-          {comment.status === "sent" && (
+          {comment.status === "sent" && !inFlight && (
             <button
               type="button"
               className="hover:underline"
@@ -148,10 +157,12 @@ export function CommentsPanel({
             type="button"
             className="hover:underline"
             onClick={() =>
-              void registry.resolve(comment.id, comment.status !== "resolved").catch(onError)
+              void registry
+                .resolve(comment.id, !inFlight && comment.status !== "resolved")
+                .catch(onError)
             }
           >
-            {comment.status === "resolved" ? "Reopen" : "Resolve"}
+            {inFlight || comment.status === "resolved" ? "Reopen" : "Resolve"}
           </button>
           <button
             type="button"

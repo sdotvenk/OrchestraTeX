@@ -1,3 +1,10 @@
+import {
+  applyCommentTurnCompletion,
+  type CommentTurnCompletion,
+  commentResolutionInstructions,
+  isCommentResultNote,
+} from "./resolution";
+
 export type CommentStatus = "open" | "queued" | "sent" | "resolved";
 
 export interface CommentRange {
@@ -28,6 +35,9 @@ export interface ReviewComment {
   status: CommentStatus;
   threadId?: string;
   sentAt?: string;
+  dispatchMessageId?: string;
+  resolvedByAgent?: boolean;
+  agentNote?: string;
   replies: CommentReply[];
 }
 
@@ -158,6 +168,9 @@ export function parseComments(raw: string): ReviewComment[] {
       ["open", "queued", "sent", "resolved"].includes(String(value.status)) &&
       (value.threadId === undefined || isString(value.threadId)) &&
       (value.sentAt === undefined || isString(value.sentAt)) &&
+      (value.dispatchMessageId === undefined || isString(value.dispatchMessageId)) &&
+      (value.resolvedByAgent === undefined || typeof value.resolvedByAgent === "boolean") &&
+      (value.agentNote === undefined || isCommentResultNote(value.agentNote)) &&
       value.replies.every(
         (reply: unknown) =>
           isRecord(reply) && [reply.id, reply.body, reply.author, reply.createdAt].every(isString),
@@ -173,6 +186,7 @@ export const COMMENTS_FILE_PATH = ".orchestratex/comments.json";
 export type CommentStorage = {
   read: (path: string) => Promise<string | null>;
   write: (path: string, value: string) => Promise<boolean>;
+  writeIfUnchanged?: (path: string, expected: string, value: string) => Promise<void>;
   createDirectory: (path: string) => Promise<void>;
 };
 
@@ -232,8 +246,9 @@ export class CommentRegistry {
     const operation = this.queue.then(async () => {
       if (!this.ready) throw new Error("Comments have not been loaded");
       await this.ready;
-      const { comments: disk } = await this.readDiskState();
+      const { comments: disk, raw } = await this.readDiskState();
       const next = update(disk);
+      if (next === disk) return;
       await this.storage.createDirectory(".orchestratex");
       try {
         await this.storage.read(".orchestratex/README.md");
@@ -247,12 +262,31 @@ export class CommentRegistry {
         )
           throw new Error("Could not write project data README");
       }
-      const serialized = serializeComments(next);
-      if (!(await this.storage.write(COMMENTS_FILE_PATH, serialized)))
-        throw new Error("Could not save comments");
-      this.lastSyncedRaw = serialized;
-      this.comments = next;
-      this.emit();
+      let expected = raw;
+      let updated = next;
+      for (let attempt = 0; ; attempt++) {
+        const serialized = serializeComments(updated);
+        try {
+          if (expected !== null && this.storage.writeIfUnchanged) {
+            await this.storage.writeIfUnchanged(COMMENTS_FILE_PATH, expected, serialized);
+          } else if (!(await this.storage.write(COMMENTS_FILE_PATH, serialized))) {
+            throw new Error("Could not save comments");
+          }
+        } catch (error) {
+          if (attempt >= 2 || !String(error).includes("The file has changed since this edit")) {
+            throw error;
+          }
+          const latest = await this.readDiskState();
+          expected = latest.raw;
+          updated = update(latest.comments);
+          if (updated === latest.comments) return;
+          continue;
+        }
+        this.lastSyncedRaw = serialized;
+        this.comments = updated;
+        this.emit();
+        return;
+      }
     });
     this.queue = operation.catch(() => {});
     return operation;
@@ -277,13 +311,38 @@ export class CommentRegistry {
     return this.mutate((comments) =>
       comments.map((c) =>
         c.id === id
-          ? { ...c, status: resolved ? "resolved" : "open", updatedAt: new Date().toISOString() }
+          ? {
+              ...c,
+              status: resolved ? "resolved" : "open",
+              updatedAt: new Date().toISOString(),
+              resolvedByAgent: undefined,
+              agentNote: undefined,
+            }
           : c,
       ),
     );
   }
   setStatus(ids: string[], status: CommentStatus, threadId?: string): Promise<void> {
     return this.mutate((comments) => transitionComments(comments, ids, status, threadId));
+  }
+  beginDispatch(ids: string[], threadId: string, messageId: string): Promise<void> {
+    return this.mutate((comments) => {
+      const selected = new Set(ids);
+      if (
+        comments.filter((comment) => selected.has(comment.id) && canDispatch(comment)).length !==
+        selected.size
+      ) {
+        throw new Error("Selected comments changed before dispatch");
+      }
+      return transitionComments(comments, ids, "sent", threadId).map((comment) =>
+        selected.has(comment.id)
+          ? { ...comment, dispatchMessageId: messageId, agentNote: undefined }
+          : comment,
+      );
+    });
+  }
+  completeDispatch(completion: CommentTurnCompletion, ids: ReadonlySet<string>): Promise<void> {
+    return this.mutate((comments) => applyCommentTurnCompletion(comments, completion, ids));
   }
   reply(id: string, body: string, author = "you"): Promise<void> {
     return this.mutate((comments) =>
@@ -328,7 +387,7 @@ export function transitionComments(
 }
 
 export function buildCommentPrompt(items: { comment: ReviewComment; text: string }[]): string {
-  return `Please address the following review comments:\n\n${items
+  return `Please address the following review comments.\n\n${commentResolutionInstructions()}\n\n${items
     .map(({ comment, text }, index) => {
       const range = reanchor(comment, text) ?? comment.range;
       const lines = text.split("\n");
@@ -338,9 +397,13 @@ export function buildCommentPrompt(items: { comment: ReviewComment; text: string
         .slice(start - 1, end)
         .map((line, i) => `${start + i}: ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`)
         .join("\n");
-      return `${index + 1}. ${comment.file}:${range.startLine}\n${comment.body}\nSource context:\n${excerpt}`;
+      return `${index + 1}. ${comment.file}:${range.startLine}\nComment ID: ${JSON.stringify(comment.id)}\n${comment.body}\nSource context:\n${excerpt}`;
     })
     .join("\n\n")}`;
+}
+
+function canDispatch(comment: ReviewComment): boolean {
+  return comment.status !== "resolved" && !(comment.status === "sent" && comment.dispatchMessageId);
 }
 
 export function reconcileDispatchComments(
@@ -350,7 +413,7 @@ export function reconcileDispatchComments(
   const byId = new Map(latest.map((comment) => [comment.id, comment]));
   return requested.flatMap((item) => {
     const current = byId.get(item.id);
-    return current && current.status !== "resolved" ? [current] : [];
+    return current && canDispatch(current) ? [current] : [];
   });
 }
 
