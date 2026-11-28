@@ -29,6 +29,7 @@ import type {
   ProviderCustomSettings,
   ProviderStatus,
   RuntimeMode,
+  WorkspaceMode,
 } from "@/lib/agent/types";
 import { splitArgsString } from "@/lib/agent/use-agent-settings";
 import {
@@ -48,6 +49,8 @@ import {
 import { checkForUpdate, RELEASES_URL, type UpdateCheckResult } from "@/lib/update";
 
 interface LaTeXSettingsDialogProps {
+  workspaceMode?: WorkspaceMode;
+  onChangeWorkspaceMode?: (mode: WorkspaceMode) => void;
   open: boolean;
   onClose: () => void;
   settings: LaTeXSettings;
@@ -287,6 +290,8 @@ function SelectField({
 }
 
 export function LaTeXSettingsDialog({
+  workspaceMode = "ide",
+  onChangeWorkspaceMode,
   open,
   onClose,
   settings,
@@ -386,6 +391,20 @@ export function LaTeXSettingsDialog({
               value="editor"
               className="flex-1 overflow-y-auto border-y border-border bg-panel px-5 py-3"
             >
+              <SectionHeader>Workspace mode</SectionHeader>
+              <fieldset aria-label="Workspace mode" className="flex gap-2 pb-3">
+                {(["ide", "chat"] as const).map((mode) => (
+                  <button
+                    type="button"
+                    key={mode}
+                    aria-pressed={workspaceMode === mode}
+                    className={`btn btn-secondary btn-sm ${workspaceMode === mode ? "bg-accent-soft" : ""}`}
+                    onClick={() => onChangeWorkspaceMode?.(mode)}
+                  >
+                    {mode === "ide" ? "IDE" : "Chat"}
+                  </button>
+                ))}
+              </fieldset>
               <SectionHeader>Keybindings</SectionHeader>
 
               <div className="flex items-center justify-between gap-4 py-2">

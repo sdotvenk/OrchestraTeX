@@ -62,7 +62,7 @@ import { useAgent, useAgentSettings } from "@/lib/agent";
 import { type AttributedEdit, projectRelativePath } from "@/lib/agent/edit-attribution";
 import { formatProviderDisplayName } from "@/lib/agent/model-display";
 import type { ScoreMark } from "@/lib/agent/score";
-import type { AgentProviderId, AgentThread, ThreadSummary } from "@/lib/agent/types";
+import type { AgentProviderId, AgentThread, ThreadSummary, WorkspaceMode } from "@/lib/agent/types";
 import { computeDateRange, queryUsageLog } from "@/lib/agent/usage-dashboard";
 import { useAgentEdits } from "@/lib/agent/use-agent-edits";
 import { useOrchestration } from "@/lib/agent/use-orchestration";
@@ -392,6 +392,47 @@ export default function EditorPage() {
   const [showUsageDashboard, setShowUsageDashboard] = useState(false);
   const [usageTopBarState, setUsageTopBarState] = useState<UsageDashboardTopBarState | null>(null);
   const [showHomeWorkspace, setShowHomeWorkspace] = useState(false);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("ide");
+  const [welcomeModeChoice, setWelcomeModeChoice] = useState(false);
+  const [inspectingChatThread, setInspectingChatThread] = useState(false);
+  useEffect(() => {
+    try {
+      const saved =
+        localStorage.getItem(
+          daemon.projectPath ? `workspace-mode:${daemon.projectPath}` : "workspace-mode:last",
+        ) ?? localStorage.getItem("workspace-mode:last");
+      setWorkspaceMode(saved === "chat" ? "chat" : "ide");
+      setWelcomeModeChoice(localStorage.getItem("workspace-mode:chosen") !== "yes");
+    } catch {
+      /* Storage may be unavailable. */
+    }
+    setInspectingChatThread(false);
+  }, [daemon.projectPath]);
+  const changeWorkspaceMode = useCallback(
+    (mode: WorkspaceMode) => {
+      setWorkspaceMode(mode);
+      setInspectingChatThread(false);
+      setWelcomeModeChoice(false);
+      try {
+        localStorage.setItem("workspace-mode:last", mode);
+        localStorage.setItem("workspace-mode:chosen", "yes");
+        if (daemon.projectPath) localStorage.setItem(`workspace-mode:${daemon.projectPath}`, mode);
+      } catch {
+        /* Keep the choice for this session. */
+      }
+    },
+    [daemon.projectPath],
+  );
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m") {
+        event.preventDefault();
+        changeWorkspaceMode(workspaceMode === "ide" ? "chat" : "ide");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [changeWorkspaceMode, workspaceMode]);
   const [showThreadHistory, setShowThreadHistory] = useState(false);
   const [checkoutMenuOpen, setCheckoutMenuOpen] = useState(false);
   const [showCloneDialog, setShowCloneDialog] = useState(false);
@@ -472,9 +513,51 @@ export default function EditorPage() {
   const [agentUsageOpen, setAgentUsageOpen] = useState(false);
   const agent = useAgent({
     projectPath: daemon.projectPath,
+    workspaceMode,
     settings: agentSettings.settings,
     onOpenUsage: () => handleAgentUsageOpenChange(true),
   });
+  const modeThreads = useMemo(
+    () => agent.threads.filter((thread) => (thread.mode ?? "ide") === workspaceMode),
+    [agent.threads, workspaceMode],
+  );
+  const filteredAgent = useMemo(
+    () => ({
+      ...agent,
+      threads: modeThreads,
+      activeThread:
+        inspectingChatThread || (agent.activeThread?.summary.mode ?? "ide") === workspaceMode
+          ? agent.activeThread
+          : null,
+    }),
+    [agent, inspectingChatThread, modeThreads, workspaceMode],
+  );
+  const selectedModeThreads = useRef<Partial<Record<WorkspaceMode, string>>>({});
+  useEffect(() => {
+    void daemon.projectPath;
+    selectedModeThreads.current = {};
+  }, [daemon.projectPath]);
+  useEffect(() => {
+    if (inspectingChatThread || agent.loadingThreads) return;
+    const active = agent.activeThread;
+    if (active && (active.summary.mode ?? "ide") === workspaceMode) {
+      selectedModeThreads.current[workspaceMode] = active.summary.id;
+      return;
+    }
+    const target =
+      modeThreads.find((thread) => thread.id === selectedModeThreads.current[workspaceMode]) ??
+      modeThreads.find((thread) => !thread.archived);
+    if (target) void agent.loadThread(target.id);
+    else if (active) agent.clearActiveThread();
+  }, [
+    workspaceMode,
+    modeThreads,
+    agent.activeThread,
+    agent.loadingThreads,
+    agent.loadThread,
+    agent.clearActiveThread,
+    inspectingChatThread,
+  ]);
   const { ensureProviders } = agent;
   const handleAgentUsageOpenChange = useCallback(
     (open: boolean) => {
@@ -4003,8 +4086,27 @@ export default function EditorPage() {
           )}
         </div>
 
+        {daemon.projectPath && !isHomeVisible && !showUsageDashboard && (
+          <fieldset
+            aria-label="Workspace mode"
+            className="inline-flex rounded-lg bg-sunken p-0.5 shrink-0"
+          >
+            {(["ide", "chat"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={workspaceMode === mode}
+                title="Switch mode (Cmd/Ctrl+Shift+M)"
+                onClick={() => changeWorkspaceMode(mode)}
+                className={`rounded-md px-3 py-1 text-xs ${workspaceMode === mode ? "bg-panel text-foreground-strong shadow-xs" : "text-muted hover:text-foreground"}`}
+              >
+                {mode === "ide" ? "IDE" : "Chat"}
+              </button>
+            ))}
+          </fieldset>
+        )}
         {/* Center: Write / Agents / History Navigation */}
-        {(daemon.projectPath && !isHomeVisible) || showUsageDashboard ? (
+        {(daemon.projectPath && !isHomeVisible && workspaceMode === "ide") || showUsageDashboard ? (
           <div
             aria-label="Workspace"
             role="tablist"
@@ -4377,6 +4479,16 @@ export default function EditorPage() {
         ) : isHomeVisible ? (
           <div className="min-w-0 flex-1">
             <HomeWorkspace
+              welcomeModeChoice={welcomeModeChoice}
+              onChooseMode={changeWorkspaceMode}
+              onSkipModeChoice={() => {
+                setWelcomeModeChoice(false);
+                try {
+                  localStorage.setItem("workspace-mode:chosen", "yes");
+                } catch {
+                  /* Session only. */
+                }
+              }}
               recentProjects={recentProjects.projects}
               threadCounts={threadCountsByProject}
               compilersStatus={latexCompiler.compilersStatus}
@@ -4398,13 +4510,14 @@ export default function EditorPage() {
         {(() => {
           const isWriteView = Boolean(
             daemon.projectPath &&
+              workspaceMode === "ide" &&
               workspaceView === "write" &&
               !showUsageDashboard &&
               !showHomeWorkspace,
           );
           const isAgentsView = Boolean(
             daemon.projectPath &&
-              workspaceView === "agents" &&
+              (workspaceMode === "chat" || workspaceView === "agents") &&
               !showUsageDashboard &&
               !showHomeWorkspace,
           );
@@ -4727,10 +4840,38 @@ export default function EditorPage() {
                 </AnimatePresence>
               )}
 
-              {isAgentsView && (
+              {isAgentsView && workspaceMode === "chat" && (
+                <aside className="ox-frame w-[230px] shrink-0 overflow-auto p-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold">Chat threads</h2>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void agent.createThread()}
+                    >
+                      New
+                    </button>
+                  </div>
+                  {modeThreads
+                    .filter((thread) => !thread.archived)
+                    .map((thread) => (
+                      <button
+                        type="button"
+                        key={thread.id}
+                        onClick={() => void agent.loadThread(thread.id)}
+                        className={`block w-full truncate rounded-lg px-2 py-2 text-left text-xs ${thread.id === agent.activeThread?.summary.id ? "bg-accent-soft" : "hover:bg-subtle"}`}
+                      >
+                        {thread.title}
+                      </button>
+                    ))}
+                </aside>
+              )}
+              {isAgentsView && workspaceMode === "ide" && (
                 <div className="w-[284px] max-xl:w-[248px] shrink-0 overflow-hidden">
                   <OrchestrationSidebar
-                    threads={mergedOrchestrationThreads}
+                    threads={mergedOrchestrationThreads.filter(
+                      (thread) => (thread.mode ?? "ide") === workspaceMode,
+                    )}
                     activeThreadId={activeWorkspaceThread?.id}
                     activeProjectPath={daemon.projectPath}
                     prByThreadId={orchestration.pullRequests}
@@ -4798,6 +4939,31 @@ export default function EditorPage() {
                     )}
                   </div>
 
+                  {isWriteView &&
+                    workspaceMode === "ide" &&
+                    agent.threads.some((thread) => thread.mode === "chat" && !thread.archived) && (
+                      <details className="absolute top-2 right-2 z-30 rounded-lg border border-border bg-panel p-2 text-xs shadow-sm">
+                        <summary className="cursor-pointer">Open chat threads</summary>
+                        {agent.threads
+                          .filter((thread) => thread.mode === "chat" && !thread.archived)
+                          .map((thread) => (
+                            <div key={thread.id} className="flex items-center gap-2 py-1">
+                              <span className="max-w-40 truncate">{thread.title}</span>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => {
+                                  setInspectingChatThread(true);
+                                  openDockedAgentPanel();
+                                  void agent.loadThread(thread.id);
+                                }}
+                              >
+                                Open
+                              </button>
+                            </div>
+                          ))}
+                      </details>
+                    )}
                   {/* Single persistent AgentPanel across Write (docked), Agents (full), and History (hidden) */}
                   <div
                     aria-hidden={!isAgentVisible}
@@ -4856,7 +5022,9 @@ export default function EditorPage() {
                     >
                       <AgentErrorBoundary onReset={handleResetAgentBoundary}>
                         <AgentPanel
-                          agent={agent}
+                          agent={filteredAgent}
+                          readOnly={inspectingChatThread}
+                          onCloseInspection={() => setInspectingChatThread(false)}
                           agentSettings={agentSettings.settings}
                           onUpdateAgentSettings={agentSettings.updateSettings}
                           onSetDefaultModel={agentSettings.setDefaultModel}
@@ -4893,98 +5061,100 @@ export default function EditorPage() {
                     </aside>
                   </div>
 
-                  {isWriteView && daemon.projectPath && showLivePreviewEffective && (
-                    <>
-                      <div className="relative group w-1 flex-shrink-0 -mx-1">
-                        <div
-                          onPointerDown={(event) => startResize("preview", event)}
-                          onPointerMove={handleResizeDrag}
-                          onPointerUp={endResize}
-                          onPointerCancel={endResize}
-                          onLostPointerCapture={endResize}
-                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none"
-                        />
-                        <div
-                          className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
-                            resizing === "preview" ? "bg-accent" : "group-hover:bg-border-dark"
-                          }`}
-                        />
-                      </div>
-                      <div
-                        ref={previewPanelRef}
-                        style={{
-                          width:
-                            resizing === "preview"
-                              ? "var(--preview-panel-width)"
-                              : showRightPanel
-                                ? threePanePdfWidth
-                                : livePreviewWidth,
-                        }}
-                        className="flex-shrink-0 min-w-0 max-w-[55%] h-full rounded-[10px] border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)]"
-                      >
-                        <div
-                          style={
-                            resizing === "preview"
-                              ? {
-                                  width: "var(--preview-original-width)",
-                                  height: "100%",
-                                  transformOrigin: "top left",
-                                  transform: "scaleX(var(--preview-drag-scale))",
-                                  pointerEvents: "none",
-                                }
-                              : {
-                                  width: "100%",
-                                  height: "100%",
-                                  pointerEvents: resizing ? "none" : undefined,
-                                }
-                          }
-                        >
-                          <LivePdfPreview
-                            projectPath={daemon.projectPath}
-                            mainFile={latexSettings.settings.mainFile}
-                            pdfPath={latexCompiler.pdfPath}
-                            pdfVersion={latexCompiler.pdfVersion}
-                            compileStatus={latexCompiler.compileStatus}
-                            compileLog={latexCompiler.compileLog}
-                            diagnostics={latexCompiler.diagnostics}
-                            lastResult={latexCompiler.lastResult}
-                            lastCompileDurationMs={latexCompiler.lastCompileDurationMs}
-                            autoCompile={latexSettings.settings.autoCompile}
-                            staleAgentEdits={staleAgentEdits}
-                            compiler={latexSettings.settings.compiler}
-                            compilersStatus={latexCompiler.compilersStatus}
-                            shellEscape={latexSettings.settings.shellEscape}
-                            highlightTarget={pdfHighlightTarget}
-                            onCompile={handleCompileShortcut}
-                            onStopCompile={handleStopCompile}
-                            onToggleAutoCompile={handleToggleAutoCompile}
-                            onChangeCompiler={(nextCompiler) => {
-                              void latexSettings.updateSettings({ compiler: nextCompiler });
-                            }}
-                            onToggleShellEscape={() => {
-                              void latexSettings.updateSettings({
-                                shellEscape: !latexSettings.settings.shellEscape,
-                              });
-                            }}
-                            onOpenBuildSettings={() => {
-                              setSettingsInitialTab("build");
-                              setShowLatexSettings(true);
-                            }}
-                            onSelectMainFile={() => setShowMainFileDialog(true)}
-                            onCleanAuxFiles={handleCleanAuxFiles}
-                            onForwardSync={handleLivePreviewForwardSync}
-                            onSynctexClick={handleLivePreviewSynctexClick}
-                            onJumpToDiagnostic={handleJumpToDiagnostic}
-                            onFixDiagnosticsWithAi={handleFixDiagnosticsWithAi}
-                            onOpenBuildActivity={openBuildActivity}
-                            onClose={handleCloseLivePreview}
+                  {((isWriteView && showLivePreviewEffective) ||
+                    (isAgentsView && workspaceMode === "chat")) &&
+                    daemon.projectPath && (
+                      <>
+                        <div className="relative group w-1 flex-shrink-0 -mx-1">
+                          <div
+                            onPointerDown={(event) => startResize("preview", event)}
+                            onPointerMove={handleResizeDrag}
+                            onPointerUp={endResize}
+                            onPointerCancel={endResize}
+                            onLostPointerCapture={endResize}
+                            className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none"
+                          />
+                          <div
+                            className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
+                              resizing === "preview" ? "bg-accent" : "group-hover:bg-border-dark"
+                            }`}
                           />
                         </div>
-                      </div>
-                    </>
-                  )}
+                        <div
+                          ref={previewPanelRef}
+                          style={{
+                            width:
+                              resizing === "preview"
+                                ? "var(--preview-panel-width)"
+                                : showRightPanel
+                                  ? threePanePdfWidth
+                                  : livePreviewWidth,
+                          }}
+                          className="flex-shrink-0 min-w-0 max-w-[55%] h-full rounded-[10px] border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)]"
+                        >
+                          <div
+                            style={
+                              resizing === "preview"
+                                ? {
+                                    width: "var(--preview-original-width)",
+                                    height: "100%",
+                                    transformOrigin: "top left",
+                                    transform: "scaleX(var(--preview-drag-scale))",
+                                    pointerEvents: "none",
+                                  }
+                                : {
+                                    width: "100%",
+                                    height: "100%",
+                                    pointerEvents: resizing ? "none" : undefined,
+                                  }
+                            }
+                          >
+                            <LivePdfPreview
+                              projectPath={daemon.projectPath}
+                              mainFile={latexSettings.settings.mainFile}
+                              pdfPath={latexCompiler.pdfPath}
+                              pdfVersion={latexCompiler.pdfVersion}
+                              compileStatus={latexCompiler.compileStatus}
+                              compileLog={latexCompiler.compileLog}
+                              diagnostics={latexCompiler.diagnostics}
+                              lastResult={latexCompiler.lastResult}
+                              lastCompileDurationMs={latexCompiler.lastCompileDurationMs}
+                              autoCompile={latexSettings.settings.autoCompile}
+                              staleAgentEdits={staleAgentEdits}
+                              compiler={latexSettings.settings.compiler}
+                              compilersStatus={latexCompiler.compilersStatus}
+                              shellEscape={latexSettings.settings.shellEscape}
+                              highlightTarget={pdfHighlightTarget}
+                              onCompile={handleCompileShortcut}
+                              onStopCompile={handleStopCompile}
+                              onToggleAutoCompile={handleToggleAutoCompile}
+                              onChangeCompiler={(nextCompiler) => {
+                                void latexSettings.updateSettings({ compiler: nextCompiler });
+                              }}
+                              onToggleShellEscape={() => {
+                                void latexSettings.updateSettings({
+                                  shellEscape: !latexSettings.settings.shellEscape,
+                                });
+                              }}
+                              onOpenBuildSettings={() => {
+                                setSettingsInitialTab("build");
+                                setShowLatexSettings(true);
+                              }}
+                              onSelectMainFile={() => setShowMainFileDialog(true)}
+                              onCleanAuxFiles={handleCleanAuxFiles}
+                              onForwardSync={handleLivePreviewForwardSync}
+                              onSynctexClick={handleLivePreviewSynctexClick}
+                              onJumpToDiagnostic={handleJumpToDiagnostic}
+                              onFixDiagnosticsWithAi={handleFixDiagnosticsWithAi}
+                              onOpenBuildActivity={openBuildActivity}
+                              onClose={handleCloseLivePreview}
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
 
-                  {isAgentsView && (
+                  {isAgentsView && workspaceMode === "ide" && (
                     <div className="w-[308px] max-xl:w-[264px] shrink-0 overflow-hidden">
                       <ProjectInspector
                         key={activeWorkspaceThread?.id ?? daemon.projectPath}
@@ -5302,6 +5472,7 @@ export default function EditorPage() {
         })()}
 
         {daemon.projectPath &&
+          workspaceMode === "ide" &&
           workspaceView === "history" &&
           !showUsageDashboard &&
           !showHomeWorkspace && (
@@ -5636,6 +5807,8 @@ export default function EditorPage() {
         onRefreshAgentProviders={agent.refreshProviders}
         agentProvidersLoading={agent.loadingProviders}
         initialTab={settingsInitialTab}
+        workspaceMode={workspaceMode}
+        onChangeWorkspaceMode={changeWorkspaceMode}
       />
 
       {mainFileDetectionResult && (

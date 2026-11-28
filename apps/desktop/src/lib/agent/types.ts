@@ -238,8 +238,11 @@ export interface ThreadSchedule {
   lastRunAt?: number | null;
 }
 
+export type WorkspaceMode = "ide" | "chat";
+
 export interface ThreadSummary {
   id: string;
+  mode?: WorkspaceMode;
   projectPath: string;
   title: string;
   providerId: AgentProviderId;

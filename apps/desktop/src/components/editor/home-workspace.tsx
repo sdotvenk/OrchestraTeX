@@ -6,7 +6,7 @@ import { ProviderIcon } from "@/components/agent/icons";
 import { LaTeXInstallPrompt } from "@/components/latex/latex-install-prompt";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { OrchestraTeXWordmark } from "@/components/ui/orchestratex-wordmark";
-import type { AgentProviderId, ProviderStatus } from "@/lib/agent/types";
+import type { AgentProviderId, ProviderStatus, WorkspaceMode } from "@/lib/agent/types";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import { COMPILER_DISPLAY_NAMES, type LaTeXCompilersStatus } from "@/lib/latex/types";
 import type { RecentProject } from "@/lib/recent-projects";
@@ -19,6 +19,9 @@ export interface ProjectThreadCounts {
 }
 
 export interface HomeWorkspaceProps {
+  welcomeModeChoice?: boolean;
+  onChooseMode?: (mode: WorkspaceMode) => void;
+  onSkipModeChoice?: () => void;
   recentProjects: RecentProject[];
   threadCounts?: Record<string, ProjectThreadCounts>;
   compilersStatus: LaTeXCompilersStatus | null;
@@ -67,6 +70,9 @@ function detectIsMac(): boolean {
 }
 
 export function HomeWorkspace({
+  welcomeModeChoice,
+  onChooseMode,
+  onSkipModeChoice,
   recentProjects,
   threadCounts,
   compilersStatus,
@@ -126,6 +132,40 @@ export function HomeWorkspace({
             <OrchestraTeXWordmark prominent />
           </h1>
 
+          {welcomeModeChoice && (
+            <section className="ox-frame bg-panel p-4" aria-labelledby="mode-choice-title">
+              <div className="flex items-center justify-between">
+                <h2 id="mode-choice-title" className="text-sm font-semibold">
+                  How do you want to work?
+                </h2>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onSkipModeChoice}>
+                  Skip
+                </button>
+              </div>
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  className="btn-secondary rounded-lg p-3 text-left"
+                  onClick={() => onChooseMode?.("ide")}
+                >
+                  <strong>IDE</strong>
+                  <span className="mt-1 block text-xs text-muted">
+                    Editor-first, with optional agents.
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary rounded-lg p-3 text-left"
+                  onClick={() => onChooseMode?.("chat")}
+                >
+                  <strong>Chat</strong>
+                  <span className="mt-1 block text-xs text-muted">
+                    Agent-first, with a live document beside the chat.
+                  </span>
+                </button>
+              </div>
+            </section>
+          )}
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"

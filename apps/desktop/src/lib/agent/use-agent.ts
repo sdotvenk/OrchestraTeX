@@ -18,6 +18,7 @@ import type {
   RuntimeMode,
   SlashCommandInfo,
   ThreadSummary,
+  WorkspaceMode,
 } from "./types";
 import {
   type AgentState,
@@ -54,6 +55,7 @@ export interface UseAgentOptions {
   projectPath: string | null;
   settings: AgentSettings;
   onOpenUsage?: () => void;
+  workspaceMode?: WorkspaceMode;
 }
 
 export interface CreateThreadOptions {
@@ -111,7 +113,12 @@ export function resolvePreferredEffort(
   return supported[0] ?? undefined;
 }
 
-export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions) {
+export function useAgent({
+  projectPath,
+  settings,
+  onOpenUsage,
+  workspaceMode = "ide",
+}: UseAgentOptions) {
   const [state, setState] = useState<AgentState>(createInitialAgentState);
 
   const customProviders = settings.customProviders;
@@ -120,6 +127,12 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     [customProviders],
   );
 
+  const workspaceModeRef = useRef(workspaceMode);
+  workspaceModeRef.current = workspaceMode;
+  const clearActiveThread = useCallback(
+    () => setState((prev) => ({ ...prev, activeThread: null })),
+    [],
+  );
   const projectPathRef = useRef(projectPath);
   const settingsRef = useRef(settings);
   const customConfigsRef = useRef(customConfigs);
@@ -429,6 +442,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
           interactionMode: opts?.interactionMode ?? settingsRef.current.defaultInteractionMode,
           runtimeMode: opts?.runtimeMode ?? settingsRef.current.defaultRuntimeMode,
           title: opts?.title,
+          mode: workspaceModeRef.current,
         }),
       );
       setState((prev) => ({
@@ -684,7 +698,11 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
             : stateRef.current.activeThread;
       }
 
-      if (!thread || thread.summary.projectPath !== targetProject) {
+      if (
+        !thread ||
+        thread.summary.projectPath !== targetProject ||
+        (!opts?.targetThreadId && (thread.summary.mode ?? "ide") !== workspaceModeRef.current)
+      ) {
         thread = await createThread();
       }
       if (!thread) return;
@@ -836,6 +854,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       refreshRateLimits,
       refreshThreads,
       loadThread,
+      clearActiveThread,
       createThread,
       updateThread,
       deleteThread,
@@ -852,6 +871,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       runOneShotPrompt,
     }),
     [
+      clearActiveThread,
       state.providers,
       state.threads,
       state.activeThread,

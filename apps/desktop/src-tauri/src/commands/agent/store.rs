@@ -376,6 +376,7 @@ impl ThreadStore {
         let thread = AgentThread {
             summary: ThreadSummary {
                 id: uuid::Uuid::new_v4().to_string(),
+                mode: "ide".to_string(),
                 project_path,
                 title: title.unwrap_or_else(|| "New Chat".to_string()),
                 provider_id,
