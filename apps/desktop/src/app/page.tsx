@@ -5727,6 +5727,11 @@ export default function EditorPage() {
                               canDisplayArtifact={latexCompiler.canDisplayArtifact}
                               onDisplayed={latexCompiler.acknowledgePreview}
                               liveEnabled={liveEnabled}
+                              texpressoEnabled={latexSettings.settings.experimentalTexpresso}
+                              texpressoStatus={latexCompiler.texpressoStatus}
+                              texpressoPreview={latexCompiler.texpressoPreview}
+                              onTexpressoPage={latexCompiler.setTexpressoPage}
+                              onTexpressoPaint={latexCompiler.onTexpressoPaint}
                               onToggleLive={handleToggleLive}
                               compileStatus={latexCompiler.compileStatus}
                               compileLog={latexCompiler.compileLog}

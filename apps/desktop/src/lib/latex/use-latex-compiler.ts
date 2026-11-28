@@ -2,6 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { platform } from "@tauri-apps/plugin-os";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  emptyTexpressoPreview,
+  type TexpressoPage,
+  type TexpressoStateEvent,
+  type TexpressoStatus,
+  updateTexpressoPreview,
+} from "./texpresso-preview";
 import type {
   CompilationResult,
   CompilationStatus,
@@ -83,6 +90,11 @@ export function useLatexCompiler({
   const logSeqRef = useRef(0);
   const generationRef = useRef(0);
 
+  const [texpressoStatus, setTexpressoStatus] = useState<TexpressoStatus | null>(null);
+  const [texpressoPreview, setTexpressoPreview] = useState(emptyTexpressoPreview);
+  const [texpressoListenersReady, setTexpressoListenersReady] = useState(false);
+  const texpressoPageRef = useRef(0);
+  const texpressoEditTimesRef = useRef(new Map<number, number>());
   const texpressoEnabledRef = useRef(false);
   const texpressoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const texpressoBuffersRef = useRef(new Map<string, string>());
@@ -197,6 +209,59 @@ export function useLatexCompiler({
     }
   }, [cancelBuild, liveEnabled]);
 
+  useEffect(() => {
+    let active = true;
+    const subscriptions = Promise.all([
+      listen<TexpressoPage>("latex-texpresso-page", ({ payload }) => {
+        if (active)
+          setTexpressoPreview((current) =>
+            updateTexpressoPreview(current, { type: "page", page: payload }),
+          );
+      }),
+      listen<TexpressoStateEvent>("latex-texpresso-state", ({ payload }) => {
+        if (active)
+          setTexpressoPreview((current) =>
+            updateTexpressoPreview(current, { type: "state", state: payload }),
+          );
+      }),
+    ]);
+    void subscriptions.then(() => {
+      if (active) setTexpressoListenersReady(true);
+    });
+    return () => {
+      active = false;
+      void subscriptions.then((items) =>
+        items.forEach((unlisten) => {
+          unlisten();
+        }),
+      );
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!settings.experimentalTexpresso || !liveEnabled) {
+      setTexpressoStatus(null);
+      return;
+    }
+    try {
+      if (platform() !== "macos") return;
+    } catch {
+      return;
+    }
+    let active = true;
+    void invoke<TexpressoStatus>("latex_detect_texpresso")
+      .then((status) => {
+        if (active) setTexpressoStatus(status);
+      })
+      .catch(() => {
+        if (active)
+          setTexpressoStatus({ available: false, version: null, reason: "Detection failed" });
+      });
+    return () => {
+      active = false;
+    };
+  }, [settings.experimentalTexpresso, liveEnabled]);
+
   const clearTexpressoTimer = useCallback(() => {
     if (texpressoTimerRef.current !== null) clearTimeout(texpressoTimerRef.current);
     texpressoTimerRef.current = null;
@@ -213,10 +278,18 @@ export function useLatexCompiler({
               mainFile,
               buffers: Object.fromEntries(texpressoBuffersRef.current),
               ...source,
+              page: texpressoPageRef.current,
             }
           : null;
+      const generation = nextRequestId();
+      setTexpressoPreview((current) =>
+        updateTexpressoPreview(current, { type: "request", generation }),
+      );
+      texpressoEditTimesRef.current.clear();
+      if (enabled && source && editedAtRef.current !== null)
+        texpressoEditTimesRef.current.set(generation, editedAtRef.current);
       void invoke("latex_texpresso_update", {
-        generation: nextRequestId(),
+        generation,
         enabled,
         request,
       }).catch((error) => console.debug("[TeXpresso preview]", error));
@@ -225,7 +298,14 @@ export function useLatexCompiler({
   );
 
   useEffect(() => {
-    if (!settings.experimentalTexpresso || !liveEnabled || !projectPath || !settings.mainFile)
+    if (
+      !settings.experimentalTexpresso ||
+      !liveEnabled ||
+      !projectPath ||
+      !settings.mainFile ||
+      !texpressoStatus?.available ||
+      !texpressoListenersReady
+    )
       return;
     try {
       if (platform() !== "macos") return;
@@ -233,6 +313,7 @@ export function useLatexCompiler({
       return;
     }
     texpressoEnabledRef.current = true;
+    texpressoPageRef.current = 0;
     updateTexpresso(true, { rescan: false, restart: false });
     return () => {
       texpressoEnabledRef.current = false;
@@ -246,12 +327,15 @@ export function useLatexCompiler({
     projectPath,
     settings.experimentalTexpresso,
     settings.mainFile,
+    texpressoStatus?.available,
+    texpressoListenersReady,
     updateTexpresso,
   ]);
 
   // Called before local autosave so a superseded draft stops as soon as typing resumes.
   const markSourceEdited = useCallback(
     (editedAt = performance.now(), source?: SourceBuffer) => {
+      editedAtRef.current = editedAt;
       if (texpressoEnabledRef.current) {
         clearTexpressoTimer();
         updateTexpresso(true);
@@ -566,12 +650,40 @@ export function useLatexCompiler({
     [],
   );
 
+  const setTexpressoPage = useCallback(
+    (page: number) => {
+      texpressoPageRef.current = Math.max(0, page);
+      if (texpressoEnabledRef.current) updateTexpresso(true, { rescan: false, restart: false });
+    },
+    [updateTexpresso],
+  );
+
+  const onTexpressoPaint = useCallback((generation: number) => {
+    const editedAt = texpressoEditTimesRef.current.get(generation);
+    if (process.env.NODE_ENV !== "production" && editedAt !== undefined) {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (texpressoEditTimesRef.current.has(generation))
+            console.info("[TeXpresso preview] Edit to image paint", {
+              generation,
+              elapsedMs: Math.round(performance.now() - editedAt),
+            });
+          texpressoEditTimesRef.current.delete(generation);
+        }),
+      );
+    }
+  }, []);
+
   const clearCompileLog = useCallback(() => {
     setCompileLog([]);
   }, []);
 
   return {
     compilersStatus,
+    texpressoStatus,
+    texpressoPreview,
+    setTexpressoPage,
+    onTexpressoPaint,
     isDetecting,
     detectCompilers,
     compileStatus,

@@ -20,6 +20,11 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import type { CommentMarker } from "@/lib/comments/markers";
+import {
+  type TexpressoPreview,
+  type TexpressoStatus,
+  texpressoImageMode,
+} from "@/lib/latex/texpresso-preview";
 import type {
   CompilationResult,
   CompilationStatus,
@@ -40,6 +45,11 @@ interface LivePdfPreviewProps {
   canDisplayArtifact: (artifact: LatexPreviewArtifact) => boolean;
   onDisplayed: (artifact: LatexPreviewArtifact) => void;
   liveEnabled: boolean;
+  texpressoEnabled: boolean;
+  texpressoStatus: TexpressoStatus | null;
+  texpressoPreview: TexpressoPreview;
+  onTexpressoPage: (page: number) => void;
+  onTexpressoPaint: (generation: number) => void;
   onToggleLive: () => void;
   compileStatus: CompilationStatus;
   compileLog: CompileOutputEvent[];
@@ -87,6 +97,11 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   canDisplayArtifact,
   onDisplayed,
   liveEnabled,
+  texpressoEnabled,
+  texpressoStatus,
+  texpressoPreview,
+  onTexpressoPage,
+  onTexpressoPaint,
   onToggleLive,
   compileStatus,
   compileLog,
@@ -119,6 +134,15 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   onClose: _onClose,
 }: LivePdfPreviewProps) {
   const [commentMode, setCommentMode] = useState(false);
+  const imageMode = texpressoImageMode(
+    texpressoEnabled && liveEnabled,
+    !!texpressoStatus?.available,
+    texpressoPreview,
+  );
+  const imagePage = imageMode ? texpressoPreview.page : null;
+  useEffect(() => {
+    if (imageMode) setCommentMode(false);
+  }, [imageMode]);
   const [loaded, setLoaded] = useState<{ artifact: LatexPreviewArtifact; data: Uint8Array } | null>(
     null,
   );
@@ -232,6 +256,8 @@ export const LivePdfPreview = memo(function LivePdfPreview({
             type="button"
             className="btn-secondary px-2 py-1 text-xs"
             aria-pressed={commentMode}
+            disabled={imageMode}
+            title={imageMode ? "switch to PDF to comment" : undefined}
             onClick={() => setCommentMode((value) => !value)}
           >
             {commentMode ? "Cancel comment" : "Comment"}
@@ -483,7 +509,15 @@ export const LivePdfPreview = memo(function LivePdfPreview({
             </span>
             <span>Live</span>
           </button>
-          {displayedArtifact?.mode === "draft" && (
+          {texpressoEnabled && liveEnabled && !imageMode && (
+            <span
+              className="text-[11px] text-muted"
+              title={texpressoPreview.state?.reason ?? undefined}
+            >
+              Preview: fallback (Tectonic) · stale
+            </span>
+          )}
+          {!imageMode && displayedArtifact?.mode === "draft" && (
             <span
               className="text-[11.5px] text-muted"
               title="Draft PDF. References update after the full build."
@@ -501,20 +535,33 @@ export const LivePdfPreview = memo(function LivePdfPreview({
               <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => pdfControlRef.current?.prevPage()}
-                  disabled={pdfState.currentPage <= 1}
+                  onClick={() =>
+                    imageMode && imagePage
+                      ? onTexpressoPage(imagePage.page - 1)
+                      : pdfControlRef.current?.prevPage()
+                  }
+                  disabled={imageMode ? (imagePage?.page ?? 0) <= 0 : pdfState.currentPage <= 1}
                   className="hidden @[410px]:inline-flex size-6 rounded-md items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
                   aria-label="Previous page"
                 >
                   <CaretLeft className="size-3.5" aria-hidden="true" />
                 </button>
                 <span className="font-mono text-[12px] text-foreground tabular-nums px-1 whitespace-nowrap">
-                  {pdfState.currentPage} / {pdfState.numPages}
+                  {imageMode ? (imagePage?.page ?? 0) + 1 : pdfState.currentPage} /{" "}
+                  {pdfState.numPages}
                 </span>
                 <button
                   type="button"
-                  onClick={() => pdfControlRef.current?.nextPage()}
-                  disabled={pdfState.currentPage >= pdfState.numPages}
+                  onClick={() =>
+                    imageMode && imagePage
+                      ? onTexpressoPage(imagePage.page + 1)
+                      : pdfControlRef.current?.nextPage()
+                  }
+                  disabled={
+                    imageMode
+                      ? (imagePage?.page ?? 0) + 1 >= pdfState.numPages
+                      : pdfState.currentPage >= pdfState.numPages
+                  }
                   className="hidden @[410px]:inline-flex size-6 rounded-md items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
                   aria-label="Next page"
                 >
@@ -526,7 +573,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
         </div>
 
         <div className="ml-auto flex items-center gap-0.5 shrink-0">
-          {displayedArtifact && (
+          {displayedArtifact && !imageMode && (
             <div ref={fitMenuRef} className="relative">
               <button
                 type="button"
@@ -625,10 +672,14 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
           <button
             type="button"
-            disabled={!displayedArtifact}
+            disabled={!displayedArtifact || imageMode}
             onClick={onForwardSync}
             className="size-7 rounded-lg inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
-            title="Sync from cursor position to PDF"
+            title={
+              imageMode
+                ? "Sync is unavailable in TeXpresso preview"
+                : "Sync from cursor position to PDF"
+            }
             aria-label="Forward sync to PDF"
           >
             <Crosshair className="size-3.5" aria-hidden="true" />
@@ -715,7 +766,18 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           </div>
         )}
 
-        {loaded ? (
+        {imagePage ? (
+          <div className="flex-1 min-h-0 overflow-auto p-4">
+            {/* The backend supplies an in-memory data URL for the current rendered page. */}
+            {/* biome-ignore lint/performance/noImgElement: dynamic Tauri image data cannot use Next image optimization. */}
+            <img
+              src={imagePage.dataUrl}
+              alt={`TeXpresso preview page ${imagePage.page + 1}`}
+              className="block w-full h-auto mx-auto"
+              onLoad={() => onTexpressoPaint(imagePage.generation)}
+            />
+          </div>
+        ) : loaded ? (
           <div className="flex-1 min-h-0">
             <PdfViewer
               commentMode={commentMode}

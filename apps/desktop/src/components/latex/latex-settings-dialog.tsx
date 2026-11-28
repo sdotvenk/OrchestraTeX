@@ -10,6 +10,7 @@ import {
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Tabs from "@radix-ui/react-tabs";
 import { getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 import { platform } from "@tauri-apps/plugin-os";
 import { useCallback, useEffect, useId, useState } from "react";
 import { ProviderIcon } from "@/components/agent/icons";
@@ -39,6 +40,7 @@ import {
   type MinimapSettings,
 } from "@/lib/editor/types";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
+import type { TexpressoStatus } from "@/lib/latex/texpresso-preview";
 import {
   COMPILER_DISPLAY_NAMES,
   DEFAULT_LATEX_SETTINGS,
@@ -410,6 +412,23 @@ export function LaTeXSettingsDialog({
 }: LaTeXSettingsDialogProps) {
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const [isMacOS, setIsMacOS] = useState(false);
+  const [texpressoStatus, setTexpressoStatus] = useState<TexpressoStatus | null>(null);
+  useEffect(() => {
+    if (!open || !isMacOS) return;
+    let active = true;
+    setTexpressoStatus(null);
+    void invoke<TexpressoStatus>("latex_detect_texpresso")
+      .then((status) => {
+        if (active) setTexpressoStatus(status);
+      })
+      .catch(() => {
+        if (active)
+          setTexpressoStatus({ available: false, version: null, reason: "Detection failed" });
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, isMacOS]);
   const canResetActiveTab = activeTab === "build" || activeTab === "editor";
 
   useEffect(() => {
@@ -1224,7 +1243,14 @@ export function LaTeXSettingsDialog({
                 <div className="flex items-center justify-between gap-4 py-2">
                   <div>
                     <span className={ROW_LABEL}>Experimental: TeXpresso live preview</span>
-                    <p className={ROW_HINT}>Uses a local TeXpresso installation and TeX Live.</p>
+                    <p className={ROW_HINT}>
+                      TeXpresso is a separate install and uses TeX Live.{" "}
+                      {texpressoStatus
+                        ? texpressoStatus.available
+                          ? `Found${texpressoStatus.version ? ` · ${texpressoStatus.version}` : " · version unavailable"}`
+                          : `Missing or incompatible${texpressoStatus.reason ? ` · ${texpressoStatus.reason}` : ""}`
+                        : "Checking…"}
+                    </p>
                   </div>
                   <Switch
                     aria-label="Experimental: TeXpresso live preview"
