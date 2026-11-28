@@ -40,7 +40,7 @@ export function allowedWindowsCleanTargets({
   return new Set(candidates.map((candidate) => normalizeComparePath(candidate, isWindows)));
 }
 
-export function isSafeWindowsCleanTarget(candidateDir, options = {}) {
+export function isSafeWindowsFullCleanTarget(candidateDir, options = {}) {
   const isWindows = options.isWindows ?? windows;
   const allowed = allowedWindowsCleanTargets(options);
   return allowed.has(normalizeComparePath(candidateDir, isWindows));
@@ -87,19 +87,17 @@ function windowsDiskUsage() {
 }
 
 function windowsClean() {
-  if (!isSafeWindowsCleanTarget(targetDir)) {
-    console.error(
-      `Refusing to clean CARGO_TARGET_DIR (${targetDir}): only the repo target (${defaultTargetDir}) or an OrchestraTeX-specific cache target may be cleaned automatically.`,
-    );
-    return false;
+  if (windowsTargetLocation() !== targetDir) return;
+  const fullClean = isSafeWindowsFullCleanTarget(targetDir);
+  if (!fullClean) {
+    console.log(`Cleaning OrchestraTeX artifacts in CARGO_TARGET_DIR (${targetDir}).`);
   }
-  if (windowsTargetLocation() !== targetDir) return true;
-  run("cargo", ["clean"], tauriDir, {
+  const args = fullClean ? ["clean"] : ["clean", "-p", "orchestratex"];
+  run("cargo", args, tauriDir, {
     ...windowsBuildEnv(),
     CARGO_BUILD_BUILD_DIR: targetDir,
     CARGO_CACHE_AUTO_CLEAN_FREQUENCY: "never",
   });
-  return true;
 }
 
 function budgetGiB(name, fallback) {
@@ -165,9 +163,7 @@ if (isInvokedAsCli()) {
       }
       case "clean":
       case "stale":
-        if (!windowsClean()) {
-          process.exitCode = 1;
-        }
+        windowsClean();
         break;
       case "report": {
         const { target, free } = windowsDiskUsage();

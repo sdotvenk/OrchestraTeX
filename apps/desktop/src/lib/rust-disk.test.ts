@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isSafeWindowsCleanTarget } from "../../../../scripts/rust-disk.mjs";
+import { isSafeWindowsFullCleanTarget } from "../../../../scripts/rust-disk.mjs";
 
-describe("isSafeWindowsCleanTarget", () => {
+describe("isSafeWindowsFullCleanTarget", () => {
   const repoDefaultTarget = join("/repo", "apps", "desktop", "src-tauri", "target");
   const options = {
     repoDefaultTarget,
@@ -13,19 +13,21 @@ describe("isSafeWindowsCleanTarget", () => {
   };
 
   it("allows the repo default target and OrchestraTeX-specific cache targets", () => {
-    expect(isSafeWindowsCleanTarget(repoDefaultTarget, options)).toBe(true);
-    expect(isSafeWindowsCleanTarget("/Users/test/AppData/Local/OrchestraTeX/target", options)).toBe(
+    expect(isSafeWindowsFullCleanTarget(repoDefaultTarget, options)).toBe(true);
+    expect(
+      isSafeWindowsFullCleanTarget("/Users/test/AppData/Local/OrchestraTeX/target", options),
+    ).toBe(true);
+    expect(isSafeWindowsFullCleanTarget("/Users/test/.cache/OrchestraTeX/target", options)).toBe(
       true,
     );
-    expect(isSafeWindowsCleanTarget("/Users/test/.cache/OrchestraTeX/target", options)).toBe(true);
     expect(
-      isSafeWindowsCleanTarget("/Users/test/Library/Caches/OrchestraTeX/target", options),
+      isSafeWindowsFullCleanTarget("/Users/test/Library/Caches/OrchestraTeX/target", options),
     ).toBe(true);
   });
 
-  it("refuses shared or arbitrary CARGO_TARGET_DIR paths", () => {
-    expect(isSafeWindowsCleanTarget("/Users/test/.cargo/shared-target", options)).toBe(false);
-    expect(isSafeWindowsCleanTarget("/tmp/rust-target", options)).toBe(false);
-    expect(isSafeWindowsCleanTarget("/Users/test/other-project/target", options)).toBe(false);
+  it("reserves full cleanup for app-specific CARGO_TARGET_DIR paths", () => {
+    expect(isSafeWindowsFullCleanTarget("/Users/test/.cargo/shared-target", options)).toBe(false);
+    expect(isSafeWindowsFullCleanTarget("/tmp/rust-target", options)).toBe(false);
+    expect(isSafeWindowsFullCleanTarget("/Users/test/other-project/target", options)).toBe(false);
   });
 });

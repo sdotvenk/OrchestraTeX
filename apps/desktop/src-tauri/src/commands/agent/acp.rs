@@ -6,7 +6,7 @@ use super::types::{
     PermissionOption, PlanTaskItem, ProviderCustomConfig, ProviderStatus, SlashCommandInfo,
     ThreadSummary, TokenUsageSnapshot,
 };
-use crate::commands::fs::{canonical_project_path_with_root, write_project_file};
+use crate::commands::fs::{canonical_path_in_project, write_project_file};
 use crate::commands::util::approval_dialog;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1710,16 +1710,12 @@ async fn validate_acp_path(path_str: &str, project_root: &str) -> Result<PathBuf
 }
 
 async fn write_acp_file(path_str: &str, project_root: &str, content: &str) -> Result<(), String> {
-    let project_root = dunce::simplified(Path::new(project_root))
-        .to_str()
-        .ok_or("Invalid ACP project path")?;
     let target = resolve_acp_path(path_str, project_root)?;
-    let project_root = project_root.to_owned();
+    let project_root = dunce::simplified(Path::new(project_root)).to_owned();
     let content = content.to_owned();
     tokio::task::spawn_blocking(move || {
-        let (canonical_root, target) = canonical_project_path_with_root(&target, &project_root)?;
-        write_project_file(&canonical_root, &target, content.as_bytes())
-            .map_err(|e| e.to_string())
+        let target = canonical_path_in_project(&target, &project_root)?;
+        write_project_file(&project_root, &target, content.as_bytes()).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1753,20 +1749,23 @@ async fn validate_acp_terminal_cwd(
     }
 
     let cwd = resolve_acp_path(requested_cwd, workspace)?;
-    let thread_project = thread_project.to_owned();
+    let canonical_project = tokio::fs::canonicalize(thread_project)
+        .await
+        .map_err(|e| e.to_string())?;
+    // Worktree creation uses the native canonical spelling as the storage key.
+    let expected_worktrees_dir = store.worktrees_dir(&canonical_project.to_string_lossy());
+    let project_root = dunce::simplified(Path::new(thread_project)).to_owned();
     let thread_worktree = thread_worktree.map(str::to_owned);
-    let expected_worktrees_dir = store.worktrees_dir(&thread_project);
     tokio::task::spawn_blocking(move || {
         let cwd = dunce::canonicalize(cwd).map_err(|e| e.to_string())?;
-        let canonical_project =
-            dunce::canonicalize(&thread_project).map_err(|e| e.to_string())?;
-        let project_root = dunce::simplified(Path::new(&thread_project));
-        let project_valid = project_root.is_absolute() && canonical_project == project_root;
-
-        let valid_worktree = if let Some(ref wt) = thread_worktree {
-            let wt_path = dunce::simplified(Path::new(wt));
-            if !wt_path.is_absolute() {
-                return Err("Thread worktree must be an absolute path".into());
+        let canonical_project = dunce::simplified(&canonical_project);
+        let in_project = canonical_project == project_root && cwd.starts_with(canonical_project);
+        if !in_project {
+            let outside_scope = "The terminal working directory is outside the thread's project and worktree";
+            let worktree = thread_worktree.as_deref().ok_or(outside_scope)?;
+            let wt_path = dunce::simplified(Path::new(worktree));
+            if !wt_path.is_absolute() || !cwd.starts_with(wt_path) {
+                return Err(outside_scope.into());
             }
             let canonical_wt = dunce::canonicalize(wt_path).map_err(|e| e.to_string())?;
             if canonical_wt != wt_path {
@@ -1781,21 +1780,6 @@ async fn validate_acp_terminal_cwd(
                     "Thread worktree must reside inside the store's worktrees directory".into(),
                 );
             }
-            Some(canonical_wt)
-        } else {
-            None
-        };
-
-        let in_project = project_valid && cwd.starts_with(&canonical_project);
-        let in_worktree = valid_worktree
-            .as_ref()
-            .is_some_and(|wt| cwd.starts_with(wt));
-
-        if !in_project && !in_worktree {
-            return Err(
-                "The terminal working directory is outside the thread's project and worktree"
-                    .into(),
-            );
         }
         if !std::fs::symlink_metadata(&cwd).is_ok_and(|metadata| metadata.is_dir()) {
             return Err("The terminal working directory must be an existing directory".into());
@@ -2281,14 +2265,16 @@ mod tests {
         tokio::fs::create_dir(&external_dir).await.unwrap();
         let project_path = project.to_str().unwrap();
         let store = ThreadStore::new(root.join("agent_threads"));
-        let worktrees = store.worktrees_dir(project_path);
+        let native_project = tokio::fs::canonicalize(&project).await.unwrap();
+        let worktrees = store.worktrees_dir(&native_project.to_string_lossy());
         let own = worktrees.join("own-thread");
         let other = worktrees.join("other-thread");
         tokio::fs::create_dir_all(own.join("sections"))
             .await
             .unwrap();
         tokio::fs::create_dir_all(&other).await.unwrap();
-        let workspace = own.to_str().unwrap();
+        let native_worktree = tokio::fs::canonicalize(&own).await.unwrap();
+        let workspace = native_worktree.to_str().unwrap();
         let thread_id = create_test_thread(&store, project_path, Some(workspace)).await;
 
         for (request, expected) in [
@@ -2357,6 +2343,21 @@ mod tests {
         )
         .await
         .is_err());
+
+        tokio::fs::remove_dir_all(&own).await.unwrap();
+        assert_eq!(
+            validate_acp_terminal_cwd(
+                &store,
+                &thread_id,
+                project_path,
+                workspace,
+                project_path,
+                Some(workspace),
+            )
+            .await
+            .unwrap(),
+            project,
+        );
     }
 
     #[tokio::test]
