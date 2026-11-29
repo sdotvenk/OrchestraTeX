@@ -271,7 +271,7 @@ function PdfLayer({
                     syncClick(event, pageNumber);
                   }
                 }}
-                className="mb-4 relative bg-white shadow-sm border border-border/60"
+                className={`mb-4 relative bg-white shadow-sm border border-border/60 ${commentMode ? "cursor-crosshair" : ""}`}
                 style={{ width: dims.width * scale + 2, minHeight: dims.height * scale + 2 }}
               >
                 {render && (

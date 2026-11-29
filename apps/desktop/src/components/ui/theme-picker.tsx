@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckIcon } from "@phosphor-icons/react";
+import { CheckIcon, CircleHalfIcon, MoonIcon, SunIcon } from "@phosphor-icons/react";
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useId, useRef } from "react";
 
@@ -37,20 +37,21 @@ function ThemePreview({ dark }: { dark: boolean }) {
 export function ThemePicker({
   open,
   onOpenChange,
-  returnFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  returnFocus: () => void;
 }) {
   const { theme, setTheme } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const selected = THEMES.find((option) => option.value === theme) ?? THEMES[2];
+  const Icon =
+    selected.value === "lux" ? SunIcon : selected.value === "nocturne" ? MoonIcon : CircleHalfIcon;
   const dismissAndFocus = useCallback(() => {
     onOpenChange(false);
-    returnFocus();
-  }, [onOpenChange, returnFocus]);
+    triggerRef.current?.focus();
+  }, [onOpenChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -80,7 +81,20 @@ export function ThemePicker({
   }, [open, onOpenChange, dismissAndFocus]);
 
   return (
-    <div ref={containerRef} className="absolute right-0 top-full">
+    <div ref={containerRef} className="relative shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        className="inline-flex size-8 items-center justify-center rounded-lg text-foreground hover:bg-subtle focus-visible:outline-2 focus-visible:outline-accent"
+        title={`Theme: ${selected.label}`}
+        aria-label={`Choose theme, current theme: ${selected.label}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? popoverId : undefined}
+        onClick={() => onOpenChange(!open)}
+      >
+        <Icon className="size-4" aria-hidden="true" />
+      </button>
       {open && (
         <section
           id={popoverId}

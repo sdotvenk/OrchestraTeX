@@ -4,6 +4,7 @@ import {
   Broom,
   CaretLeft,
   CaretRight,
+  ChatCircle,
   Check,
   Crosshair,
   DownloadSimple,
@@ -347,28 +348,6 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
   return (
     <div className="h-full w-full flex flex-col bg-stage min-w-0">
-      {enableComments && (
-        <div className="flex items-center gap-2 px-2 py-1 bg-panel border-b border-border">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm shrink-0"
-            aria-pressed={commentMode}
-            disabled={imageMode || showingProposal}
-            title={imageMode ? "switch to PDF to comment" : undefined}
-            onClick={() => setCommentMode((value) => !value)}
-          >
-            {commentMode ? "Cancel comment" : "Comment"}
-          </button>
-          {commentMode && (
-            <span
-              className="min-w-0 truncate text-xs text-muted"
-              title="Click a location in the PDF"
-            >
-              Click a location in the PDF
-            </span>
-          )}
-        </div>
-      )}
       {proposal && (
         <ProposalPreviewControls
           view={proposalView}
@@ -382,11 +361,23 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           {enableComments && (
             <button
               type="button"
-              className="btn btn-secondary btn-sm shrink-0 whitespace-nowrap"
-              disabled={!projectPath || compileStatus === "compiling"}
-              onClick={onCompile}
+              className="btn btn-primary btn-sm shrink-0 whitespace-nowrap"
+              disabled={!projectPath}
+              onClick={compileStatus === "compiling" ? onStopCompile : onCompile}
+              title={compileStatus === "compiling" ? "Stop compilation" : "Compile PDF"}
+              aria-label={compileStatus === "compiling" ? "Compiling, stop compilation" : undefined}
             >
-              Compile
+              {compileStatus === "compiling" ? (
+                <>
+                  <SpinnerGap
+                    className="size-3.5 animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  Compiling…
+                </>
+              ) : (
+                "Compile"
+              )}
             </button>
           )}
           <div
@@ -402,7 +393,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
               aria-controls={compileMenuOpen ? compileMenuId : undefined}
               aria-label="Compile options"
               title="Compile options"
-              className="inline-flex size-7 items-center justify-center rounded-lg border border-border-dark bg-panel hover:bg-subtle disabled:opacity-40"
+              className="btn btn-ghost btn-icon size-7!"
             >
               <GearSix className="size-3.5" aria-hidden="true" />
             </button>
@@ -433,7 +424,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                 }}
                 className="ox-popover absolute left-0 top-full mt-1.5 w-[264px] p-1.5 z-50 text-[12.5px]"
               >
-                {!enableComments && compileStatus !== "compiling" && (
+                {!enableComments && (
                   <button
                     type="button"
                     role="menuitem"
@@ -441,10 +432,11 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                     onClick={() => {
                       setCompileMenuOpen(false);
                       compileMenuButton.current?.focus();
-                      onCompile();
+                      if (compileStatus === "compiling") onStopCompile();
+                      else onCompile();
                     }}
                   >
-                    Compile PDF
+                    {compileStatus === "compiling" ? "Stop compilation" : "Compile PDF"}
                   </button>
                 )}
 
@@ -561,19 +553,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                   <Broom className="size-3.5 text-muted" aria-hidden="true" />
                   <span>Clean auxiliary files</span>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={compileStatus !== "compiling"}
-                  onClick={() => {
-                    setCompileMenuOpen(false);
-                    compileMenuButton.current?.focus();
-                    onStopCompile();
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between text-foreground hover:bg-subtle disabled:opacity-45 transition-colors"
-                >
-                  <span>Stop compilation</span>
-                </button>
+
                 {onOpenBuildSettings && (
                   <button
                     type="button"
@@ -592,15 +572,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
             )}
           </div>
 
-          {compileStatus === "compiling" ? (
-            <span
-              className="inline-flex min-w-0 h-6 items-center gap-1.5 rounded-full bg-subtle px-2 text-[11.5px] text-muted"
-              title="Compiling…"
-            >
-              <SpinnerGap className="size-3 animate-spin shrink-0" aria-hidden="true" />
-              <span className="truncate">Compiling…</span>
-            </span>
-          ) : compileStatus === "error" || errorDiags.length > 0 ? (
+          {compileStatus !== "compiling" && (compileStatus === "error" || errorDiags.length > 0) ? (
             <button
               type="button"
               onClick={() => {
@@ -641,6 +613,19 @@ export const LivePdfPreview = memo(function LivePdfPreview({
             </span>
             <span>Live</span>
           </button>
+          {enableComments && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon size-7! shrink-0 aria-pressed:bg-accent-soft!"
+              aria-pressed={commentMode}
+              disabled={imageMode || showingProposal}
+              aria-label={commentMode ? "Cancel comment" : "Add PDF comment"}
+              title={commentMode ? "Click a location in the PDF, or cancel" : "Add PDF comment"}
+              onClick={() => setCommentMode((value) => !value)}
+            >
+              <ChatCircle className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
           {previewLabel && (imageMode || displayedArtifact) && (
             <span className="badge min-w-0 gap-1.5 whitespace-nowrap" title={previewDetail}>
               <span
@@ -877,15 +862,11 @@ export const LivePdfPreview = memo(function LivePdfPreview({
               <div role="alert" className="max-w-xs text-xs text-error">
                 Couldn’t open the PDF. Compile again.
               </div>
-            ) : compileStatus === "compiling" ? (
-              <div role="status" className="text-[13px] font-medium text-foreground-strong">
-                Compiling <span className="font-mono">{mainFile}</span>…
-              </div>
-            ) : (
+            ) : compileStatus !== "compiling" ? (
               <div className="max-w-xs text-[13.5px] font-semibold text-foreground-strong">
                 Compile to preview the PDF
               </div>
-            )}
+            ) : null}
           </div>
         )}
       </div>

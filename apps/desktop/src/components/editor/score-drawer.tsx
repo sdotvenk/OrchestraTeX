@@ -102,7 +102,7 @@ export const ScoreDrawer = memo(function ScoreDrawer({
       className={`relative text-xs ${chat ? "@container py-2" : "overflow-auto py-1.5 pl-1 pr-3"}`}
     >
       <div className={`flex items-center h-5 ${chat ? "" : "min-w-[400px]"}`}>
-        <span className={`shrink-0 ${label}`} />
+        <span className={`shrink-0 pl-2 text-muted ${label}`}>{chat ? "Actor" : null}</span>
         <div className="relative flex-1 mx-3 font-mono text-[10px] text-muted">
           {(chat ? [0, 1 / 3, 0.5, 2 / 3, 1] : [0, 1 / 3, 2 / 3, 1]).map((fraction) => (
             <span
@@ -124,7 +124,7 @@ export const ScoreDrawer = memo(function ScoreDrawer({
 
       <div className="relative">
         <div
-          className="pointer-events-none absolute right-3 top-0 bottom-0 w-px bg-border"
+          className={`pointer-events-none absolute right-3 top-0 bottom-0 w-px bg-border ${chat ? "hidden" : ""}`}
           aria-hidden="true"
         />
         {timeline.map(({ lane, groups, positions }) => {
@@ -141,7 +141,7 @@ export const ScoreDrawer = memo(function ScoreDrawer({
           return (
             <div
               key={lane.id}
-              className={`flex items-center ${row} ${chat ? "border-t border-border" : "min-w-[400px]"}`}
+              className={`flex items-center ${row} ${chat ? "border-t border-border even:bg-subtle/40" : "min-w-[400px]"}`}
             >
               <div
                 className={`flex items-center shrink-0 gap-2 pr-2 ${label} ${lane.nested ? "pl-4" : "pl-2"}`}
@@ -167,6 +167,17 @@ export const ScoreDrawer = memo(function ScoreDrawer({
                 )}
               </div>
               <div className={`relative mx-3 min-w-0 flex-1 ${row}`}>
+                {chat && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 flex border-x border-border"
+                  >
+                    <span className="flex-1 border-r border-border @[420px]:hidden" />
+                    <span className="hidden flex-1 border-r border-border @[420px]:block" />
+                    <span className="hidden flex-1 border-r border-border @[420px]:block" />
+                    <span className="flex-1" />
+                  </div>
+                )}
                 <div
                   className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-border"
                   aria-hidden="true"
@@ -256,11 +267,6 @@ export const ScoreDrawer = memo(function ScoreDrawer({
             </button>
           ))}
         </div>
-      )}
-      {chat && !visibleLanes.some((lane) => lane.marks.length) && (
-        <p className="border-t border-border px-2 py-3 text-muted">
-          No recent activity in this view.
-        </p>
       )}
     </section>
   );

@@ -143,8 +143,8 @@ const LivePdfPreview = dynamic(
 
 import {
   ArrowLeftIcon,
+  CaretRightIcon,
   DotsThreeIcon,
-  FolderSimpleIcon,
   GearIcon,
   HouseIcon,
   MagnifyingGlassIcon,
@@ -368,10 +368,12 @@ const MIN_WRITE_PANE_WIDTH = MIN_SOURCE_WIDTH + PDF_SPLITTER_SPACE;
 function SidebarRailButton({
   icon: Icon,
   label,
+  shortcut,
   onClick,
 }: {
   icon: typeof GearIcon;
   label: string;
+  shortcut?: string;
   onClick: () => void;
 }) {
   return (
@@ -379,6 +381,7 @@ function SidebarRailButton({
       type="button"
       onClick={onClick}
       aria-label={label}
+      title={shortcut ? `${label} (${shortcut})` : undefined}
       className="group relative inline-flex size-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-subtle hover:text-foreground active:bg-accent-soft active:text-accent focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none"
     >
       <Icon className="size-4" aria-hidden="true" />
@@ -387,6 +390,7 @@ function SidebarRailButton({
         className="pointer-events-none invisible absolute left-full top-1/2 z-30 ml-2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-border bg-panel px-2 py-1 text-xs text-foreground shadow-sm group-hover:visible group-focus-visible:visible"
       >
         {label}
+        {shortcut ? ` (${shortcut})` : ""}
       </span>
     </button>
   );
@@ -4013,12 +4017,27 @@ export default function EditorPage() {
     void latexCompiler.stopCompilation();
   }, [latexCompiler]);
 
+  const openSettings = useCallback(() => {
+    setSettingsInitialTab("editor");
+    setShowLatexSettings(true);
+  }, []);
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.repeat) return;
       const isMod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
       const target = e.target instanceof Element ? e.target : null;
+
+      if (
+        (isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        key === ","
+      ) {
+        e.preventDefault();
+        openSettings();
+        return;
+      }
 
       if (isMod && !e.shiftKey && key === "k" && showCommandPalette) {
         e.preventDefault();
@@ -4105,6 +4124,8 @@ export default function EditorPage() {
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, [
+    isMac,
+    openSettings,
     changeWorkspaceMode,
     closePalette,
     handleOpenFolder,
@@ -4420,19 +4441,18 @@ export default function EditorPage() {
     }
   };
 
+  const commentToggle = commentRegistry && (
+    <button
+      type="button"
+      className="btn btn-ghost btn-sm whitespace-nowrap"
+      aria-expanded={showComments}
+      onClick={() => setShowComments((open) => !open)}
+    >
+      Comments ({comments.filter((comment) => comment.status === "open").length})
+    </button>
+  );
   const commentControls = (
     <>
-      {commentRegistry && (
-        <div className="flex justify-end bg-panel border-b border-border px-2">
-          <button
-            type="button"
-            className="btn-ghost px-2 py-1 text-xs"
-            onClick={() => setShowComments(!showComments)}
-          >
-            Comments ({comments.filter((c) => c.status === "open").length})
-          </button>
-        </div>
-      )}
       {showComments && commentRegistry && (
         <button
           type="button"
@@ -4631,7 +4651,16 @@ export default function EditorPage() {
   ]);
   const primaryEditorPaneContent = (
     <div className="relative h-full min-h-0 flex flex-col overflow-hidden">
-      {workspaceMode !== "chat" && commentControls}
+      {workspaceMode !== "chat" && (
+        <>
+          {commentToggle && (
+            <div className="flex justify-end border-b border-border bg-panel px-2 py-1">
+              {commentToggle}
+            </div>
+          )}
+          {commentControls}
+        </>
+      )}
       {selectedFile && (
         <TabBar
           tabs={editorTabs}
@@ -4919,10 +4948,6 @@ export default function EditorPage() {
   const titleIconClass =
     "inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-foreground hover:bg-subtle focus-visible:outline-2 focus-visible:outline-accent";
   const workspaceLabels = { write: "Write", agents: "Agents", history: "History" };
-  const openSettings = () => {
-    setSettingsInitialTab("editor");
-    setShowLatexSettings(true);
-  };
   const goHome = () => {
     setShowHomeWorkspace(true);
     requestAnimationFrame(() => document.getElementById("home-heading")?.focus());
@@ -5018,8 +5043,6 @@ export default function EditorPage() {
   ];
   const moreItems: ToolbarMenuItem[] = [
     { id: "palette", label: "Command palette", detail: `${mod}K`, onSelect: openPalette },
-    { id: "theme", label: "Choose theme", onSelect: () => setShowThemePicker(true) },
-    { id: "settings", label: "Settings", onSelect: openSettings },
     ...(showUsageDashboard
       ? []
       : [{ id: "usage", label: "Usage & limits", onSelect: handleOpenUsageDashboard }]),
@@ -5206,7 +5229,7 @@ export default function EditorPage() {
         <div data-tauri-drag-region className="h-full" aria-hidden="true" />
         <div
           data-tauri-drag-region
-          className="flex min-w-0 items-center justify-end gap-2"
+          className="flex min-w-0 items-center justify-end gap-1"
           style={{ paddingRight: headerLayout.rightInset }}
         >
           {topBar.project && (
@@ -5233,13 +5256,24 @@ export default function EditorPage() {
             <button
               type="button"
               onClick={compiling ? handleStopCompile : handleCompileShortcut}
-              className="btn btn-solid shrink-0"
+              className="btn btn-solid h-8 shrink-0 whitespace-nowrap"
               title={compiling ? "Stop compilation" : `Compile LaTeX PDF (${modShift}B)`}
             >
-              {compiling ? "Stop compile" : "Compile"}
+              {compiling ? "Compiling…" : "Compile"}
             </button>
           )}
-          <div className="relative" ref={moreRef}>
+          <button
+            type="button"
+            className={titleIconClass}
+            onClick={openSettings}
+            aria-label="Settings"
+            aria-keyshortcuts={isMac ? "Meta+," : "Control+,"}
+            title={`Settings (${mod},)`}
+          >
+            <GearIcon className="size-4" aria-hidden="true" />
+          </button>
+          <ThemePicker open={showThemePicker} onOpenChange={setShowThemePicker} />
+          <div className="relative shrink-0" ref={moreRef}>
             <ToolbarMenu
               label="More"
               trigger={
@@ -5249,11 +5283,6 @@ export default function EditorPage() {
               open={showMoreMenu}
               onOpenChange={setShowMoreMenu}
               items={moreItems}
-            />
-            <ThemePicker
-              open={showThemePicker}
-              onOpenChange={setShowThemePicker}
-              returnFocus={focusMore}
             />
           </div>
         </div>
@@ -5448,6 +5477,17 @@ export default function EditorPage() {
                             onCreateFile={() => setCreateDialog({ type: "file" })}
                             onCreateDirectory={() => setCreateDialog({ type: "directory" })}
                             onRefreshFiles={daemon.refreshFiles}
+                            sidebarShortcut={`${mod}\\`}
+                            onCollapseSidebar={() => {
+                              toggleSidebar();
+                              requestAnimationFrame(() =>
+                                document
+                                  .querySelector<HTMLButtonElement>(
+                                    '#project-sidebar button[aria-label="Expand project sidebar"]',
+                                  )
+                                  ?.focus(),
+                              );
+                            }}
                             fileVoiceDots={fileVoiceDots}
                             mainFile={latexSettings.settings.mainFile}
                             gitStatusByPath={gitStatusByPath}
@@ -5736,11 +5776,14 @@ export default function EditorPage() {
                       style={{ width: MINIMIZED_SIDEBAR_WIDTH }}
                     >
                       <SidebarRailButton
-                        icon={FolderSimpleIcon}
-                        label="Show project files"
+                        icon={CaretRightIcon}
+                        label="Expand project sidebar"
+                        shortcut={`${mod}\\`}
                         onClick={() => {
                           toggleSidebar();
-                          layoutRef.current?.querySelector("button")?.focus();
+                          requestAnimationFrame(() =>
+                            document.getElementById("collapse-project-sidebar")?.focus(),
+                          );
                         }}
                       />
                       <SidebarRailButton
@@ -5940,7 +5983,7 @@ export default function EditorPage() {
                           </button>
                           <button
                             type="button"
-                            className="btn btn-secondary btn-sm whitespace-nowrap"
+                            className="btn btn-ghost btn-sm whitespace-nowrap"
                             aria-controls="ide-project-details"
                             aria-expanded={compactIdePane === "details"}
                             onClick={() =>
@@ -5953,13 +5996,14 @@ export default function EditorPage() {
                       )}
                       {isAgentsView && workspaceMode === "chat" && (
                         <>
-                          <div className="flex shrink-0 items-center justify-between gap-2 px-2 py-1">
+                          <div className="flex shrink-0 items-center justify-between gap-1 border-b border-border px-2 py-1">
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm whitespace-nowrap"
                               onClick={toggleChatThreads}
                               aria-pressed={showChatThreads}
                               aria-label="Threads"
+                              title="Toggle thread list"
                             >
                               <SidebarSimpleIcon className="size-4" aria-hidden="true" />
                             </button>
@@ -5978,12 +6022,13 @@ export default function EditorPage() {
                               </button>
                               <button
                                 type="button"
-                                className="btn btn-secondary btn-sm whitespace-nowrap"
+                                className="btn btn-ghost btn-sm whitespace-nowrap"
                                 onClick={toggleChatPdf}
                                 aria-pressed={showChatPdf}
                               >
                                 {showChatPdf ? "Hide PDF" : "Show PDF"}
                               </button>
+                              {commentToggle}
                             </div>
                           </div>
                           {commentControls}
@@ -6058,7 +6103,9 @@ export default function EditorPage() {
                             Boolean(daemon.projectPath && showLivePreviewEffective)
                           }
                           onSwitchToPdf={handleSwitchDockedToPdf}
-                          onDockInWrite={handleDockAgentInWrite}
+                          onDockInWrite={
+                            workspaceMode === "ide" ? handleDockAgentInWrite : undefined
+                          }
                           latestBuildLogExcerpt={latestBuildLogExcerpt}
                           spellCheck={editorSettings.settings.spellCheck}
                           onClose={isAgentsView ? handleCloseAgentsView : handleCloseRightPanel}
@@ -6124,17 +6171,6 @@ export default function EditorPage() {
                           isWriteView ? "rounded-xl" : "rounded-[10px]"
                         }`}
                       >
-                        {isAgentsView &&
-                          workspaceMode === "chat" &&
-                          liveEnabled &&
-                          latexCompiler.compileStatus === "compiling" && (
-                            <span
-                              role="status"
-                              className="absolute z-10 rounded bg-panel px-2 py-1 text-xs text-muted"
-                            >
-                              Updating…
-                            </span>
-                          )}
                         <div
                           className="pdf-pane-content size-full"
                           style={{ pointerEvents: resizing ? "none" : undefined }}

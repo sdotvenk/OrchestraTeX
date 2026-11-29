@@ -2,6 +2,7 @@
 
 import type { FileNode } from "@orchestratex/shared";
 import {
+  CaretLeftIcon,
   FilePlusIcon,
   FolderIcon,
   FolderPlusIcon,
@@ -40,6 +41,8 @@ type FileSidebarPanelProps = Pick<
   onCreateFile: () => void;
   onCreateDirectory: () => void;
   onRefreshFiles: () => void | Promise<void>;
+  sidebarShortcut: string;
+  onCollapseSidebar: () => void;
   fileOperations: FileOperations;
   fileVoiceDots?: Record<string, FileVoiceDot[]>;
 };
@@ -57,6 +60,8 @@ export function FileSidebarPanel({
   onCreateFile,
   onCreateDirectory,
   onRefreshFiles,
+  sidebarShortcut,
+  onCollapseSidebar,
   fileOperations,
   fileVoiceDots,
   ...fileActions
@@ -231,6 +236,16 @@ export function FileSidebarPanel({
             aria-label="Upload"
           >
             <UploadSimpleIcon className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+          <button
+            id="collapse-project-sidebar"
+            type="button"
+            className="inline-flex size-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-subtle hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
+            title={`Collapse project sidebar (${sidebarShortcut})`}
+            aria-label="Collapse project sidebar"
+            onClick={onCollapseSidebar}
+          >
+            <CaretLeftIcon className="size-4" aria-hidden="true" />
           </button>
         </div>
       </div>
