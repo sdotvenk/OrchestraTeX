@@ -352,7 +352,23 @@ export type AgentStreamEvent =
       message: string;
     };
 
+export interface MessageDisplay {
+  displayText?: string;
+  displayLabel?: string;
+}
+
+export interface DelegateDestination {
+  providerId: string;
+  model: string;
+  reasoningEffort: string;
+}
+
+export interface QueueMessageOptions extends MessageDisplay {
+  destination?: Readonly<DelegateDestination>;
+}
+
 export interface QueuedMessage {
+  readonly destination?: Readonly<DelegateDestination>;
   id: string;
   threadId: string;
   content: string;

@@ -78,6 +78,7 @@ function makeAgent(activeThread: AgentThread, threads: ThreadSummary[]): UseAgen
     refreshRateLimits: vi.fn(async () => null),
     refreshThreads: vi.fn(async () => threads),
     rememberThread: vi.fn(),
+    delegateMessage: vi.fn(),
     loadThread: vi.fn(async () => activeThread),
     clearActiveThread: vi.fn(),
     createThread: vi.fn(async () => activeThread),

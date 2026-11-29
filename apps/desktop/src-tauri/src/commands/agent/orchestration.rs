@@ -722,6 +722,9 @@ async fn dispatch(
                     interaction_mode: None,
                     runtime_mode: None,
                     title: Some(title),
+                    attachments: None,
+                    display_text: None,
+                    display_label: None,
                 },
             )
             .await?;

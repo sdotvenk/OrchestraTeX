@@ -3,7 +3,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::orchestration::{self, SessionScope};
 use super::types::{
-    AgentProviderId, AgentStreamEvent, InteractionMode, RuntimeMode, ThreadSummary,
+    AgentProviderId, AgentStreamEvent, AttachmentInput, InteractionMode, RuntimeMode, ThreadSummary,
 };
 use super::{agent_send_message, worktree, AgentManagerState};
 
@@ -17,6 +17,9 @@ pub struct DelegateTask {
     pub interaction_mode: Option<InteractionMode>,
     pub runtime_mode: Option<RuntimeMode>,
     pub title: Option<String>,
+    pub attachments: Option<Vec<AttachmentInput>>,
+    pub display_text: Option<String>,
+    pub display_label: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -94,7 +97,7 @@ async fn delegate(
     task: DelegateTask,
     scope: Option<&SessionScope>,
 ) -> Result<ChildResult, String> {
-    if task.brief.trim().is_empty() {
+    if task.brief.trim().is_empty() && task.attachments.as_ref().is_none_or(Vec::is_empty) {
         return Err("Delegation brief cannot be empty".to_string());
     }
     let project_path = crate::commands::fs::require_open_project(&app.state(), &task.project_path)?;
@@ -161,10 +164,10 @@ async fn delegate(
         project_path.clone(),
         summary.id.clone(),
         task.brief,
+        task.attachments,
         None,
-        None,
-        None,
-        None,
+        task.display_text,
+        task.display_label,
     )
     .await
     .err();

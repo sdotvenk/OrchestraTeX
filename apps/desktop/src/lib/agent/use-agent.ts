@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { approvedFirstTurnPrompt, projectInstructionsPrompt } from "@/lib/memory";
+import { type DelegateDraft, type DelegateResult, validateDelegateTask } from "./delegate-task";
 import type {
   AgentProviderId,
   AgentSettings,
@@ -12,8 +13,10 @@ import type {
   AttachmentInput,
   InteractionMode,
   InteractionResponse,
+  MessageDisplay,
   ProviderStatus,
   QueuedMessage,
+  QueueMessageOptions,
   RateLimitsSnapshot,
   RuntimeMode,
   SlashCommandInfo,
@@ -572,17 +575,54 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     [],
   );
 
+  const delegateMessage = useCallback(
+    async (
+      parent: ThreadSummary,
+      draft: DelegateDraft,
+      attachments: AttachmentInput[] = [],
+      display?: MessageDisplay,
+    ) => {
+      const project = projectPathRef.current;
+      if (parent.projectPath !== project) throw new Error("Open a parent thread in this project.");
+      const { prompt, ...target } = validateDelegateTask(
+        parent,
+        stateRef.current.providers,
+        draft,
+        attachments,
+      );
+      const { text } = await approvedFirstTurnPrompt(target.projectPath, prompt);
+      const brief = await projectInstructionsPrompt(target.projectPath, text);
+      if (projectPathRef.current !== project)
+        throw new Error("The project changed before sending.");
+      const child = await invoke<DelegateResult>("agent_delegate_thread", {
+        ...target,
+        brief,
+        attachments: attachments.length ? attachments : undefined,
+        displayText: display?.displayText ?? (brief !== prompt ? prompt : undefined),
+        displayLabel: display?.displayLabel,
+      });
+      rememberThread(child.summary);
+      return child;
+    },
+    [rememberThread],
+  );
+
   const queueMessage = useCallback(
     (
       threadId: string,
       content: string,
       attachments: AttachmentInput[] = [],
-      opts?: { displayText?: string; displayLabel?: string },
+      opts?: QueueMessageOptions,
     ) => {
       const trimmed = content.trim();
       if (!trimmed && attachments.length === 0) return;
       const id = `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      setState((prev) => enqueueThreadMessage(prev, threadId, content, attachments, id, opts));
+      const snapshot = opts && {
+        ...opts,
+        destination: opts.destination && { ...opts.destination },
+      };
+      const images = attachments.map((attachment) => ({ ...attachment }));
+      setState((prev) => enqueueThreadMessage(prev, threadId, content, images, id, snapshot));
     },
     [],
   );
@@ -664,28 +704,74 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     [],
   );
 
-  const steerQueuedMessage = useCallback(
-    async (threadId: string, item: QueuedMessage) => {
-      setState((prev) => removeQueuedThreadMessage(prev, threadId, item.id));
-      const threadSummary =
-        stateRef.current.activeThread?.summary.id === threadId
-          ? stateRef.current.activeThread.summary
-          : stateRef.current.threads.find((t) => t.id === threadId);
-      const provider = threadSummary
-        ? stateRef.current.providers.find((p) => p.id === threadSummary.providerId)
-        : undefined;
-      const displayOpts = {
-        displayText: item.displayText ?? undefined,
-        displayLabel: item.displayLabel ?? undefined,
-      };
-      if (provider?.supportsSteer) {
-        await steerTurn(threadId, item.content, item.attachments, displayOpts);
-      } else {
-        await interruptTurn(threadId);
-        await dispatchMessageToThread(threadId, item.content, item.attachments, displayOpts);
+  const dispatchQueuedDelegation = useCallback(
+    async (item: QueuedMessage) => {
+      if (!item.destination) return;
+      const project = projectPathRef.current;
+      const { activeThread, threads } = stateRef.current;
+      const parent =
+        activeThread?.summary.id === item.threadId
+          ? activeThread.summary
+          : threads.find((thread) => thread.id === item.threadId);
+      try {
+        if (!parent) throw new Error("Open an active thread to delegate.");
+        const child = await delegateMessage(
+          parent,
+          { ...item.destination, prompt: item.content, title: "" },
+          item.attachments,
+          {
+            displayText: item.displayText ?? undefined,
+            displayLabel: item.displayLabel ?? undefined,
+          },
+        );
+        if (child.dispatchError) throw new Error(child.dispatchError);
+      } catch (error) {
+        if (
+          projectPathRef.current === project &&
+          stateRef.current.activeThread?.summary.id === item.threadId
+        ) {
+          setState((previous) => ({
+            ...previous,
+            error: error instanceof Error ? error.message : String(error),
+          }));
+        }
       }
     },
-    [dispatchMessageToThread, interruptTurn, steerTurn],
+    [delegateMessage],
+  );
+
+  const steerQueuedMessage = useCallback(
+    async (threadId: string, item: QueuedMessage) => {
+      if (threadId !== item.threadId || dispatchingQueueIdsRef.current.has(item.id)) return;
+      dispatchingQueueIdsRef.current.add(item.id);
+      setState((prev) => removeQueuedThreadMessage(prev, threadId, item.id));
+      try {
+        if (item.destination) {
+          await dispatchQueuedDelegation(item);
+          return;
+        }
+        const threadSummary =
+          stateRef.current.activeThread?.summary.id === threadId
+            ? stateRef.current.activeThread.summary
+            : stateRef.current.threads.find((t) => t.id === threadId);
+        const provider = threadSummary
+          ? stateRef.current.providers.find((p) => p.id === threadSummary.providerId)
+          : undefined;
+        const displayOpts = {
+          displayText: item.displayText ?? undefined,
+          displayLabel: item.displayLabel ?? undefined,
+        };
+        if (provider?.supportsSteer) {
+          await steerTurn(threadId, item.content, item.attachments, displayOpts);
+        } else {
+          await interruptTurn(threadId);
+          await dispatchMessageToThread(threadId, item.content, item.attachments, displayOpts);
+        }
+      } finally {
+        dispatchingQueueIdsRef.current.delete(item.id);
+      }
+    },
+    [dispatchMessageToThread, dispatchQueuedDelegation, interruptTurn, steerTurn],
   );
 
   const sendMessage = useCallback(
@@ -831,17 +917,27 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
 
     dispatchingQueueIdsRef.current.add(nextItem.id);
     setState((prev) => removeQueuedThreadMessage(prev, activeId, nextItem.id));
-    void dispatchMessageToThread(activeId, nextItem.content, nextItem.attachments, {
-      displayText: nextItem.displayText ?? undefined,
-      displayLabel: nextItem.displayLabel ?? undefined,
-    })
+    const dispatch = nextItem.destination
+      ? dispatchQueuedDelegation(nextItem)
+      : dispatchMessageToThread(nextItem.threadId, nextItem.content, nextItem.attachments, {
+          displayText: nextItem.displayText ?? undefined,
+          displayLabel: nextItem.displayLabel ?? undefined,
+        });
+    void dispatch
       .catch(() => {
         // The dispatch handler surfaces the error on the thread.
       })
       .finally(() => {
         dispatchingQueueIdsRef.current.delete(nextItem.id);
       });
-  }, [activeId, activeQueue, activeStatus, dispatchMessageToThread, hasPendingInteraction]);
+  }, [
+    activeId,
+    activeQueue,
+    activeStatus,
+    dispatchMessageToThread,
+    dispatchQueuedDelegation,
+    hasPendingInteraction,
+  ]);
 
   const runOneShotPrompt = useCallback(
     async (prompt: string, opts?: { providerId?: AgentProviderId; model?: string }) => {
@@ -921,6 +1017,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       refreshRateLimits,
       refreshThreads,
       rememberThread,
+      delegateMessage,
       loadThread,
       clearActiveThread,
       createThread,
@@ -958,6 +1055,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       refreshRateLimits,
       refreshThreads,
       rememberThread,
+      delegateMessage,
       loadThread,
       createThread,
       updateThread,

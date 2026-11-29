@@ -64,11 +64,7 @@ import { THEMES, ThemePicker } from "@/components/ui/theme-picker";
 import { useToast } from "@/components/ui/toast";
 import { ToolbarMenu, type ToolbarMenuItem } from "@/components/ui/toolbar-menu";
 import { useAgent, useAgentSettings } from "@/lib/agent";
-import {
-  type DelegateDraft,
-  type DelegateResult,
-  validateDelegateTask,
-} from "@/lib/agent/delegate-task";
+import type { DelegateDraft } from "@/lib/agent/delegate-task";
 import { type AttributedEdit, projectRelativePath } from "@/lib/agent/edit-attribution";
 import { formatProviderDisplayName } from "@/lib/agent/model-display";
 import type { ScoreMark } from "@/lib/agent/score";
@@ -122,7 +118,6 @@ import {
   texpressoImageMode,
 } from "@/lib/latex/texpresso-preview";
 import type { LatexDiagnostic, MainFileDetectionResult, SynctexResult } from "@/lib/latex/types";
-import { approvedFirstTurnPrompt, projectInstructionsPrompt } from "@/lib/memory";
 import { pathSync, pathsEqual } from "@/lib/path";
 import { projectDataTrust, readReviewFile, writeReviewFile } from "@/lib/project-data/trust";
 import { useRecentProjects } from "@/lib/recent-projects";
@@ -3500,11 +3495,7 @@ export default function EditorPage() {
       (thread) => thread.id === delegateRequest.parent.id,
     );
     if (!parent) throw new Error("Open an active thread to delegate.");
-    const { prompt, ...target } = validateDelegateTask(parent, agent.providers, draft);
-    const { text } = await approvedFirstTurnPrompt(target.projectPath, prompt);
-    const brief = await projectInstructionsPrompt(target.projectPath, text);
-    const child = await invoke<DelegateResult>("agent_delegate_thread", { ...target, brief });
-    agent.rememberThread(child.summary);
+    const child = await agent.delegateMessage(parent, draft);
     if (child.dispatchError) toast(child.dispatchError, "error");
     delegateRequest.onCreated?.();
     setDelegateRequest((current) => (current === delegateRequest ? null : current));

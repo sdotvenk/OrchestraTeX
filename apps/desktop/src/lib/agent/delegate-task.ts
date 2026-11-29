@@ -1,4 +1,4 @@
-import type { ProviderStatus, ThreadSummary } from "./types";
+import type { AttachmentInput, DelegateDestination, ProviderStatus, ThreadSummary } from "./types";
 
 export interface DelegateResult {
   summary: ThreadSummary;
@@ -6,10 +6,7 @@ export interface DelegateResult {
   dispatchError: string | null;
 }
 
-export interface DelegateDraft {
-  providerId: string;
-  model: string;
-  reasoningEffort: string;
+export interface DelegateDraft extends DelegateDestination {
   title: string;
   prompt: string;
 }
@@ -24,6 +21,7 @@ export function validateDelegateTask(
   parent: ThreadSummary,
   providers: ProviderStatus[],
   draft: DelegateDraft,
+  attachments: AttachmentInput[] = [],
 ) {
   if (parent.archived) throw new Error("Open an active thread to delegate.");
   const provider = delegateProviders(providers).find((item) => item.id === draft.providerId);
@@ -35,7 +33,7 @@ export function validateDelegateTask(
     throw new Error("Choose an effort supported by this model.");
   }
   const prompt = draft.prompt.trim();
-  if (!prompt) throw new Error("Enter a task.");
+  if (!prompt && !attachments.length) throw new Error("Enter a task.");
   return {
     projectPath: parent.projectPath,
     parentThreadId: parent.id,

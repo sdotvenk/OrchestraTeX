@@ -2,6 +2,7 @@
 
 import type { FileNode } from "@orchestratex/shared";
 import {
+  ArrowBendUpRight,
   ArrowUp,
   CaretDown,
   FileText,
@@ -13,18 +14,31 @@ import {
 } from "@phosphor-icons/react";
 import Image from "next/image";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  activeMention,
+  type MentionItem,
+  mentionToken,
+  replaceMention,
+  resolveMentionTarget,
+  suggestMentions,
+} from "@/lib/agent/composer-mentions";
+import type { DelegateDraft, DelegateResult } from "@/lib/agent/delegate-task";
 import { buildFigurePrompt, type FigureKind } from "@/lib/agent/figure-prompt";
 import { formatModelDisplayName } from "@/lib/agent/model-display";
 import type {
   AgentProviderId,
   AgentThread,
   AttachmentInput,
+  DelegateDestination,
   InteractionMode,
+  MessageDisplay,
   ModelInfo,
   ProviderStatus,
   QueuedMessage,
+  QueueMessageOptions,
   RuntimeMode,
   SlashCommandInfo,
+  ThreadSummary,
 } from "@/lib/agent/types";
 import { BUILTIN_SLASH_COMMANDS } from "@/lib/agent/use-agent";
 import { useSystemDictation } from "@/lib/dictation/use-system-dictation";
@@ -70,11 +84,17 @@ interface AgentComposerProps {
     attachments?: AttachmentInput[],
     opts?: { displayText?: string; displayLabel?: string },
   ) => Promise<void>;
+  onDelegateMessage: (
+    parent: ThreadSummary,
+    draft: DelegateDraft,
+    attachments: AttachmentInput[],
+    display?: MessageDisplay,
+  ) => Promise<DelegateResult>;
   onQueueMessage: (
     threadId: string,
     content: string,
     attachments?: AttachmentInput[],
-    opts?: { displayText?: string; displayLabel?: string },
+    opts?: QueueMessageOptions,
   ) => void;
   onRemoveQueuedMessage: (threadId: string, queueId: string) => void;
   onSteerQueuedMessage: (threadId: string, item: QueuedMessage) => Promise<void>;
@@ -148,6 +168,7 @@ export function AgentComposer({
   onAgentInteraction,
   onSendMessage,
   onQueueMessage,
+  onDelegateMessage,
   onRemoveQueuedMessage,
   onSteerQueuedMessage,
   onSteerActiveTurn,
@@ -169,9 +190,18 @@ export function AgentComposer({
   spellCheck = true,
 }: AgentComposerProps) {
   const [text, setText] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const [mentionChoice, setMentionChoice] = useState<Extract<
+    MentionItem,
+    { kind: "agent" }
+  > | null>(null);
+  const [destination, setDestination] = useState<DelegateDestination | null>(null);
+  const [delegateError, setDelegateError] = useState<string | null>(null);
+  const [sendingDelegation, setSendingDelegation] = useState(false);
+  const delegatingRef = useRef(false);
   const [figureKind, setFigureKind] = useState<FigureKind | null>(null);
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
-  const [contextChip, setContextChip] = useState<{ label: string; snippet: string } | null>(null);
+  const [contextChip, setContextChip] = useState<{ label: string; snippet?: string } | null>(null);
   const [lightboxImage, setLightboxImage] = useState<LocalAttachment | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -274,39 +304,62 @@ export function AgentComposer({
     [files, projectPath],
   );
 
-  // Detect active `/` slash popover or `@` file mention popover
-  const popoverState = useMemo(() => {
-    const trimmedStart = text.trimStart();
-    if (trimmedStart.startsWith("/") && !/\s/.test(trimmedStart)) {
-      const q = trimmedStart.slice(1).toLowerCase();
-      const cmds = (slashCommands.length > 0 ? slashCommands : BUILTIN_SLASH_COMMANDS).filter(
-        (c) => c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q),
-      );
-      if (cmds.length > 0 && dismissedPopoverKey !== `slash:${trimmedStart}`) {
-        return { kind: "slash" as const, key: `slash:${trimmedStart}`, items: cmds.slice(0, 10) };
-      }
-    }
+  const destinationProvider = providers.find((provider) => provider.id === destination?.providerId);
+  const destinationModel = destinationProvider?.models.find(
+    (model) => model.id === destination?.model,
+  );
+  const supportedDestinationEfforts = destinationModel?.supportedEffortLevels ?? [];
+  const destinationLabel = destination
+    ? `${destinationProvider?.name ?? destination.providerId} · ${formatModelDisplayName(destination.model, destinationProvider?.models ?? [])}`
+    : "";
+  const mention = activeMention(text, cursor);
+  const mentionKey = mention ? `mention:${mention.start}:${mention.query}` : null;
+  const chosenTarget =
+    mentionChoice && activeThread && !activeThread.summary.archived
+      ? resolveMentionTarget(mentionChoice, {
+          models: defaultModelByProvider,
+          efforts: defaultEffortByProvider,
+        })
+      : null;
+  const mentionActions = chosenTarget
+    ? ["Mention in prompt", "Delegate to…"]
+    : ["Mention in prompt"];
+  const matchingMentions = useMemo(
+    () =>
+      mentionKey && mentionKey !== dismissedPopoverKey
+        ? suggestMentions(mention?.query ?? "", projectFilePaths, providers)
+        : [],
+    [dismissedPopoverKey, mentionKey, mention?.query, projectFilePaths, providers],
+  );
 
-    const cursorPos = textareaRef.current?.selectionStart ?? text.length;
-    const beforeCursor = text.slice(0, cursorPos);
-    const mentionMatch = beforeCursor.match(/(?:^|\s)@([^\s@]*)$/);
-    if (mentionMatch) {
-      const query = (mentionMatch[1] ?? "").toLowerCase();
-      const matchingFiles = projectFilePaths
-        .filter((f) => f.toLowerCase().includes(query))
-        .slice(0, 12);
-      if (matchingFiles.length > 0 && dismissedPopoverKey !== `mention:${mentionMatch[0]}`) {
-        return {
-          kind: "mention" as const,
-          key: `mention:${mentionMatch[0]}`,
-          query,
-          items: matchingFiles,
-        };
-      }
-    }
-
-    return null;
-  }, [dismissedPopoverKey, projectFilePaths, slashCommands, text]);
+  const trimmedStart = text.trimStart();
+  const slashKey = `slash:${trimmedStart}`;
+  const slashItems =
+    !destination &&
+    trimmedStart.startsWith("/") &&
+    !/\s/.test(trimmedStart) &&
+    dismissedPopoverKey !== slashKey
+      ? (slashCommands.length ? slashCommands : BUILTIN_SLASH_COMMANDS)
+          .filter((command) =>
+            `${command.name} ${command.description}`
+              .toLowerCase()
+              .includes(trimmedStart.slice(1).toLowerCase()),
+          )
+          .slice(0, 10)
+      : [];
+  const popoverState = slashItems.length
+    ? { kind: "slash" as const, key: slashKey, items: slashItems }
+    : mentionKey && matchingMentions.length
+      ? mentionChoice
+        ? { kind: "actions" as const, key: mentionKey, items: mentionActions }
+        : { kind: "mention" as const, key: mentionKey, items: matchingMentions }
+      : null;
+  const activeOption = Math.min(activePopoverIdx, (popoverState?.items.length ?? 1) - 1);
+  const mentionOptionId = `${menuId}-mention-${activeOption}`;
+  const scrollToSelectedOption = useCallback((button: HTMLButtonElement | null) => {
+    button?.scrollIntoView({ block: "nearest" });
+  }, []);
+  const popoverKind = popoverState?.kind;
 
   const applySlashCommand = useCallback(
     (cmd: SlashCommandInfo) => {
@@ -327,27 +380,41 @@ export function AgentComposer({
     [adjustTextareaHeight, onSendMessage],
   );
 
-  const applyMentionFile = useCallback(
-    (filePath: string) => {
-      const el = textareaRef.current;
-      const cursorPos = el?.selectionStart ?? text.length;
-      const before = text.slice(0, cursorPos);
-      const after = text.slice(cursorPos);
-      const replacedBefore = before.replace(/@([^\s@]*)$/, `@${filePath} `);
-      const next = replacedBefore + after;
-      setText(next);
-      setActivePopoverIdx(0);
-      requestAnimationFrame(() => {
-        adjustTextareaHeight();
-        if (textareaRef.current) {
-          textareaRef.current.focus();
-          const pos = replacedBefore.length;
-          textareaRef.current.setSelectionRange(pos, pos);
-        }
-      });
-    },
-    [adjustTextareaHeight, text],
-  );
+  const insertMention = (token: string) => {
+    if (!mention) return;
+    const next = replaceMention(text, mention, token);
+    setText(next.text);
+    setCursor(next.cursor);
+    const inserted = activeMention(next.text, next.cursor);
+    if (inserted) setDismissedPopoverKey(`mention:${inserted.start}:${inserted.query}`);
+    setMentionChoice(null);
+    setActivePopoverIdx(0);
+    requestAnimationFrame(() => {
+      adjustTextareaHeight();
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(next.cursor, next.cursor);
+    });
+  };
+
+  const selectMention = (item: MentionItem) => {
+    if (item.kind === "file") {
+      insertMention(mentionToken(item));
+      return;
+    }
+    setMentionChoice(item);
+    setActivePopoverIdx(0);
+  };
+
+  const selectMentionAction = (index: number) => {
+    if (!mentionChoice) return;
+    if (index === 1 && chosenTarget) {
+      setDestination(chosenTarget);
+      setDelegateError(null);
+      insertMention("");
+    } else if (index === 0) {
+      insertMention(mentionToken(mentionChoice));
+    }
+  };
 
   const handleAddFiles = useCallback(
     async (fileList: FileList | File[]) => {
@@ -399,6 +466,7 @@ export function AgentComposer({
 
   const handleSubmit = useCallback(
     async (mode: "auto" | "steer" | "queue" = "auto") => {
+      if (delegatingRef.current) return;
       const trimmed = text.trim();
       const activeChip = selectedLineRange ?? contextChip;
       const hasBuildLog = Boolean(includeBuildLog && latestBuildLogExcerpt?.trim());
@@ -435,10 +503,14 @@ export function AgentComposer({
       const savedFigureKind = figureKind;
       const savedText = text;
       const savedAttachments = attachments;
-      const savedContextChip = contextChip;
+      const savedContextChip = activeChip;
       const savedIncludeBuildLog = includeBuildLog;
 
       setText("");
+      setCursor(0);
+      setMentionChoice(null);
+      setDestination(null);
+      setDelegateError(null);
       setFigureKind(null);
       setAttachments([]);
       setContextChip(null);
@@ -450,6 +522,26 @@ export function AgentComposer({
       requestAnimationFrame(() => adjustTextareaHeight());
 
       try {
+        if (destination) {
+          if (!activeThread) throw new Error("Open an active thread to delegate.");
+          if (isRunning) {
+            onQueueMessage(activeThread.summary.id, composedContent, currentAtts, {
+              ...displayOpts,
+              destination,
+            });
+          } else {
+            delegatingRef.current = true;
+            setSendingDelegation(true);
+            const child = await onDelegateMessage(
+              activeThread.summary,
+              { ...destination, prompt: composedContent, title: "" },
+              currentAtts,
+              displayOpts,
+            );
+            if (child.dispatchError) setDelegateError(child.dispatchError);
+          }
+          return;
+        }
         if (mode === "steer" && activeThread && providerObj?.supportsSteer) {
           await onSteerActiveTurn(
             activeThread.summary.id,
@@ -467,13 +559,22 @@ export function AgentComposer({
 
         await onSendMessage(composedContent, currentAtts, displayOpts);
       } catch (err) {
-        if (err instanceof Error && err.name === "ThreadModeUpdateError") {
+        if (destination) {
+          setDelegateError(err instanceof Error ? err.message : String(err));
+          setDestination((current) => current ?? destination);
+        }
+        if (destination || (err instanceof Error && err.name === "ThreadModeUpdateError")) {
           setText((curr) => curr || savedText);
           setFigureKind((curr) => curr ?? savedFigureKind);
           setAttachments((curr) => (curr.length > 0 ? curr : savedAttachments));
           setContextChip((curr) => curr ?? savedContextChip);
           setIncludeBuildLog((curr) => curr || savedIncludeBuildLog);
           requestAnimationFrame(() => adjustTextareaHeight());
+        }
+      } finally {
+        if (delegatingRef.current) {
+          delegatingRef.current = false;
+          setSendingDelegation(false);
         }
       }
     },
@@ -484,6 +585,9 @@ export function AgentComposer({
       adjustTextareaHeight,
       attachments,
       contextChip,
+      destination,
+      isRunning,
+      onDelegateMessage,
       onQueueMessage,
       onRemoveSelectedLineRange,
       onSendMessage,
@@ -508,30 +612,44 @@ export function AgentComposer({
       const maxIdx = popoverState.items.length - 1;
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setActivePopoverIdx((i) => (i >= maxIdx ? 0 : i + 1));
+        setActivePopoverIdx(activeOption >= maxIdx ? 0 : activeOption + 1);
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        setActivePopoverIdx((i) => (i <= 0 ? maxIdx : i - 1));
+        setActivePopoverIdx(activeOption <= 0 ? maxIdx : activeOption - 1);
         return;
       }
       if (e.key === "Escape") {
         e.preventDefault();
         setDismissedPopoverKey(popoverState.key);
+        setMentionChoice(null);
         return;
       }
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
         e.preventDefault();
         if (popoverState.kind === "slash") {
-          const item = popoverState.items[activePopoverIdx];
+          const item = popoverState.items[activeOption];
           if (item) applySlashCommand(item);
+        } else if (popoverState.kind === "mention") {
+          const item = popoverState.items[activeOption];
+          if (item) selectMention(item);
         } else {
-          const item = popoverState.items[activePopoverIdx];
-          if (item) applyMentionFile(item);
+          selectMentionAction(activeOption);
         }
         return;
       }
+    }
+
+    if (
+      e.key === "Backspace" &&
+      destination &&
+      e.currentTarget.selectionStart === 0 &&
+      e.currentTarget.selectionEnd === 0
+    ) {
+      e.preventDefault();
+      setDestination(null);
+      return;
     }
 
     if (e.key === "Enter" && !e.shiftKey) {
@@ -546,11 +664,13 @@ export function AgentComposer({
 
   const canSend =
     Boolean(projectPath) &&
+    !sendingDelegation &&
     (!figureKind || text.trim().length > 0) &&
     (text.trim().length > 0 ||
       attachments.length > 0 ||
       Boolean(contextChip) ||
-      Boolean(selectedLineRange));
+      Boolean(selectedLineRange) ||
+      Boolean(includeBuildLog && latestBuildLogExcerpt?.trim()));
   const modelLabel = formatModelDisplayName(currentModel, models) || providerObj?.name || "Default";
   const runtimeLabel =
     RUNTIME_OPTIONS.find((r) => r.id === runtimeMode)?.label ?? "Auto-accept edits";
@@ -575,59 +695,116 @@ export function AgentComposer({
       }}
     >
       {/* Popover for `/` slash commands or `@` file mentions */}
-      {popoverState && (
+      {popoverState?.kind === "slash" && (
         <div
           className="absolute bottom-full left-3 right-3 mb-1.5 z-40 rounded-xl border border-border bg-panel max-h-56 overflow-y-auto p-1"
           style={{ boxShadow: "var(--shadow-2)" }}
         >
           <div className="px-2.5 py-1 text-[11px] font-medium text-muted flex items-center justify-between">
-            <span>{popoverState.kind === "slash" ? "Commands" : "Project files"}</span>
+            <span>Commands</span>
             <span className="font-mono text-[10px]">Tab / Enter</span>
           </div>
-          {popoverState.kind === "slash"
-            ? popoverState.items.map((cmd, idx) => (
-                <button
-                  key={cmd.name}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    applySlashCommand(cmd);
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 text-[12.5px] transition-colors ${
-                    idx === activePopoverIdx
-                      ? "bg-accent-soft text-foreground-strong"
-                      : "hover:bg-subtle text-foreground"
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono font-medium text-accent shrink-0">/{cmd.name}</span>
-                    {cmd.argumentHint && (
-                      <span className="font-mono text-[11px] text-muted truncate">
-                        {cmd.argumentHint}
-                      </span>
+          {popoverState.items.map((cmd, idx) => (
+            <button
+              key={cmd.name}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applySlashCommand(cmd);
+              }}
+              className={`w-full px-2.5 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 text-[12.5px] transition-colors ${
+                idx === activePopoverIdx
+                  ? "bg-accent-soft text-foreground-strong"
+                  : "hover:bg-subtle text-foreground"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-mono font-medium text-accent shrink-0">/{cmd.name}</span>
+                {cmd.argumentHint && (
+                  <span className="font-mono text-[11px] text-muted truncate">
+                    {cmd.argumentHint}
+                  </span>
+                )}
+              </div>
+              <span className="text-[11.5px] text-muted truncate">{cmd.description}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {(popoverState?.kind === "mention" || popoverState?.kind === "actions") && (
+        <div
+          className="absolute bottom-full left-3 right-3 z-40 mb-1.5 overflow-hidden rounded-xl border border-border bg-panel"
+          style={{ boxShadow: "var(--shadow-2)" }}
+        >
+          <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted">
+            <span className="truncate font-medium">
+              {mentionChoice?.label ?? "Mention a file or agent"}
+            </span>
+            <span className="shrink-0">Tab / Enter</span>
+          </div>
+          <div
+            id={`${menuId}-mentions`}
+            role="listbox"
+            aria-label="Mentions"
+            className="max-h-48 overflow-y-auto p-1"
+          >
+            {popoverState.items.map((item, idx) => {
+              const previous = popoverState.items[idx - 1];
+              const group =
+                typeof item === "string"
+                  ? null
+                  : item.kind === "file"
+                    ? (typeof previous !== "object" || previous.kind !== "file") && "Project files"
+                    : (typeof previous !== "object" ||
+                        previous.kind !== "agent" ||
+                        previous.provider.id !== item.provider.id) &&
+                      item.provider.name;
+              const label = typeof item === "string" ? item : item.label;
+              const selected = idx === activeOption;
+              return (
+                <div key={typeof item === "string" ? item : mentionToken(item)} role="presentation">
+                  {group && (
+                    <div className="truncate px-2 py-1 text-[11px] font-medium text-muted">
+                      {group}
+                    </div>
+                  )}
+                  <button
+                    ref={selected ? scrollToSelectedOption : undefined}
+                    id={`${menuId}-mention-${idx}`}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={selected}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() =>
+                      typeof item === "string" ? selectMentionAction(idx) : selectMention(item)
+                    }
+                    className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-xs ${selected ? "bg-accent-soft text-foreground-strong" : "text-foreground hover:bg-subtle"}`}
+                  >
+                    {typeof item !== "string" &&
+                      (item.kind === "file" ? (
+                        <FileText className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+                      ) : (
+                        <ProviderIcon
+                          providerId={item.provider.id}
+                          className="size-3.5 shrink-0 text-accent"
+                          brand
+                        />
+                      ))}
+                    <span
+                      className={`truncate ${typeof item !== "string" && item.kind === "file" ? "font-mono" : ""}`}
+                    >
+                      {label}
+                    </span>
+                    {typeof item !== "string" && item.kind === "agent" && !item.model && (
+                      <span className="ml-auto shrink-0 text-muted">Agent</span>
                     )}
-                  </div>
-                  <span className="text-[11.5px] text-muted truncate">{cmd.description}</span>
-                </button>
-              ))
-            : popoverState.items.map((filePath, idx) => (
-                <button
-                  key={filePath}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    applyMentionFile(filePath);
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-lg text-left flex items-center gap-2 text-[12px] font-mono transition-colors ${
-                    idx === activePopoverIdx
-                      ? "bg-accent-soft text-foreground-strong"
-                      : "hover:bg-subtle text-foreground"
-                  }`}
-                >
-                  <FileText className="size-3.5 text-muted shrink-0" aria-hidden="true" />
-                  <span className="truncate">{filePath}</span>
-                </button>
-              ))}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -853,6 +1030,14 @@ export function AgentComposer({
               <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-foreground-strong shrink-0">
                 Queued
               </span>
+              {q.destination && (
+                <span
+                  className="max-w-[30%] shrink-0 truncate text-accent"
+                  title={`New subthread · ${q.destination.providerId} · ${q.destination.model} · ${q.destination.reasoningEffort}`}
+                >
+                  New subthread
+                </span>
+              )}
               <span className="truncate flex-1">
                 {q.displayText
                   ? q.displayLabel
@@ -873,6 +1058,9 @@ export function AgentComposer({
                   onClick={() => {
                     onRemoveQueuedMessage(activeThread.summary.id, q.id);
                     setText(q.content);
+                    setCursor(q.content.length);
+                    setDestination(q.destination ?? null);
+                    setMentionChoice(null);
                     setActivePopoverIdx(0);
                     if (q.attachments.length > 0) {
                       setAttachments((prev) => [
@@ -1026,6 +1214,51 @@ export function AgentComposer({
             </button>
           </div>
         )}
+        {destination && (
+          <div className="mb-2 inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border border-border bg-accent-soft pl-2 pr-1 text-xs text-accent">
+            <ArrowBendUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 truncate" title={destinationLabel}>
+              {destinationLabel}
+            </span>
+            {supportedDestinationEfforts.includes(destination.reasoningEffort) ? (
+              <select
+                aria-label="Delegation effort"
+                value={destination.reasoningEffort}
+                className="max-w-20 shrink-0 truncate rounded bg-transparent text-xs outline-offset-1"
+                onChange={(event) =>
+                  setDestination({ ...destination, reasoningEffort: event.target.value })
+                }
+              >
+                {supportedDestinationEfforts.map((effort) => (
+                  <option key={effort} value={effort}>
+                    {effort}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              destination.reasoningEffort && (
+                <span className="shrink-0">{destination.reasoningEffort}</span>
+              )
+            )}
+            <span className="shrink-0 text-muted">New subthread</span>
+            <button
+              type="button"
+              aria-label="Remove delegation destination"
+              className="btn-ghost inline-flex size-5 shrink-0 items-center justify-center rounded"
+              onClick={() => {
+                setDestination(null);
+                textareaRef.current?.focus();
+              }}
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+        {delegateError && (
+          <p role="alert" className="pb-1 text-xs text-error">
+            {delegateError}
+          </p>
+        )}
         {/* Textarea */}
         <div className="mb-1.5 rounded-md px-1 focus-within:ring-1 focus-within:ring-accent">
           <textarea
@@ -1033,7 +1266,25 @@ export function AgentComposer({
             spellCheck={spellCheck}
             onFocus={onAgentInteraction}
             value={text}
+            onSelect={(event) => {
+              const position = event.currentTarget.selectionStart;
+              if (position !== cursor) {
+                setCursor(position);
+                setMentionChoice(null);
+                setActivePopoverIdx(0);
+              }
+            }}
+            aria-controls={
+              popoverKind === "mention" || popoverKind === "actions"
+                ? `${menuId}-mentions`
+                : undefined
+            }
+            aria-activedescendant={
+              popoverKind === "mention" || popoverKind === "actions" ? mentionOptionId : undefined
+            }
             onChange={(e) => {
+              setCursor(e.target.selectionStart);
+              setMentionChoice(null);
               setDismissedPopoverKey(null);
               setActivePopoverIdx(0);
               setText(e.target.value);
@@ -1043,6 +1294,7 @@ export function AgentComposer({
             onPaste={handlePaste}
             rows={1}
             disabled={!projectPath}
+            readOnly={sendingDelegation}
             placeholder={
               !projectPath
                 ? "Open a folder to start"
@@ -1182,8 +1434,20 @@ export function AgentComposer({
                   disabled={!canSend}
                   onClick={() => void handleSubmit(providerObj?.supportsSteer ? "steer" : "queue")}
                   className={`size-7 rounded-[8px] ${sendButtonStyle} inline-flex items-center justify-center disabled:opacity-40`}
-                  title={providerObj?.supportsSteer ? "Send instructions" : "Queue message"}
-                  aria-label={providerObj?.supportsSteer ? "Send instructions" : "Queue message"}
+                  title={
+                    destination
+                      ? "Queue delegation"
+                      : providerObj?.supportsSteer
+                        ? "Send instructions"
+                        : "Queue message"
+                  }
+                  aria-label={
+                    destination
+                      ? "Queue delegation"
+                      : providerObj?.supportsSteer
+                        ? "Send instructions"
+                        : "Queue message"
+                  }
                 >
                   <ArrowUp className="size-3.5" weight="bold" aria-hidden="true" />
                 </button>
@@ -1194,7 +1458,7 @@ export function AgentComposer({
                 disabled={!canSend}
                 onClick={() => void handleSubmit("auto")}
                 className={`h-7 whitespace-nowrap px-3 rounded-[8px] text-[12.5px] font-semibold ${sendButtonStyle} inline-flex items-center justify-center disabled:opacity-40 shrink-0`}
-                title="Send message (Enter)"
+                title={destination ? "Send to new subthread (Enter)" : "Send message (Enter)"}
               >
                 Send
               </button>
@@ -1204,8 +1468,8 @@ export function AgentComposer({
                 disabled={!canSend}
                 onClick={() => void handleSubmit("auto")}
                 className={`size-7 rounded-[8px] ${sendButtonStyle} inline-flex items-center justify-center disabled:opacity-40 shrink-0`}
-                title="Send message (Enter)"
-                aria-label="Send message"
+                title={destination ? "Send to new subthread (Enter)" : "Send message (Enter)"}
+                aria-label={destination ? "Send to new subthread" : "Send message"}
               >
                 <ArrowUp className="size-3.5" weight="bold" aria-hidden="true" />
               </button>
@@ -1215,7 +1479,7 @@ export function AgentComposer({
       </div>
 
       <div className="flex flex-wrap justify-center gap-x-3.5 gap-y-0.5 whitespace-nowrap text-[11px] text-muted mt-1.5 select-none">
-        <span>@ file</span>
+        <span>@ mention</span>
         <span>/ command</span>
         <span>⇧↵ newline</span>
       </div>

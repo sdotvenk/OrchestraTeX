@@ -2090,6 +2090,9 @@ pub async fn agent_delegate_thread(
     interaction_mode: Option<InteractionMode>,
     runtime_mode: Option<RuntimeMode>,
     title: Option<String>,
+    attachments: Option<Vec<AttachmentInput>>,
+    display_text: Option<String>,
+    display_label: Option<String>,
 ) -> Result<delegation::ChildResult, String> {
     delegation::delegate_task(
         &app,
@@ -2103,6 +2106,9 @@ pub async fn agent_delegate_thread(
             interaction_mode,
             runtime_mode,
             title,
+            attachments,
+            display_text,
+            display_label,
         },
     )
     .await

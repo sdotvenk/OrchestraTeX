@@ -824,6 +824,7 @@ export const AgentPanel = memo(function AgentPanel({
                   draftInjection={threadSeed ?? draftInjection}
                   onDraftConsumed={threadSeed ? () => setThreadSeed(null) : onDraftConsumed}
                   onAgentInteraction={() => void agent.ensureProviders()}
+                  onDelegateMessage={agent.delegateMessage}
                   onSendMessage={handleSend}
                   onQueueMessage={agent.queueMessage}
                   onRemoveQueuedMessage={agent.removeQueuedMessage}

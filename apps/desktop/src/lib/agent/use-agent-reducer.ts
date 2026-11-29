@@ -7,6 +7,7 @@ import type {
   AttachmentInput,
   ProviderStatus,
   QueuedMessage,
+  QueueMessageOptions,
   ThreadSummary,
 } from "./types";
 
@@ -443,14 +444,15 @@ export function enqueueThreadMessage(
   content: string,
   attachments: AttachmentInput[],
   id: string,
-  opts?: { displayText?: string; displayLabel?: string },
+  opts?: QueueMessageOptions,
 ): AgentState {
   const existing = state.queuesByThread[threadId] ?? [];
   const nextItem: QueuedMessage = {
     id,
     threadId,
     content,
-    attachments,
+    attachments: attachments.map((attachment) => ({ ...attachment })),
+    destination: opts?.destination ? { ...opts.destination } : undefined,
     createdAt: Date.now(),
     displayText: opts?.displayText ?? null,
     displayLabel: opts?.displayLabel ?? null,
