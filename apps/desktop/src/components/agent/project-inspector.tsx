@@ -2,7 +2,7 @@
 
 import type { GitStatus } from "@orchestratex/shared";
 import { invoke } from "@tauri-apps/api/core";
-import { type FormEvent, type ReactNode, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import type { AgentProviderId } from "@/lib/agent/types";
 import { ProviderIcon } from "./icons";
 import {
@@ -11,14 +11,9 @@ import {
   getProviderMeta,
   type OrchestrationThreadSummary,
 } from "./orchestration-types";
+import { ThreadFamily } from "./thread-family";
 
 export type InspectorTab = "project" | "diff" | "pdf" | "terminal";
-
-export interface DelegateTaskInput {
-  providerId: AgentProviderId;
-  title: string;
-  prompt: string;
-}
 
 export interface ScheduleThreadInput {
   providerId: AgentProviderId;
@@ -48,7 +43,7 @@ export interface ProjectInspectorProps {
   onCheckPullRequest?: () => Promise<void>;
   onCommitAndPr?: () => Promise<void>;
   onOpenThread?: (thread: OrchestrationThreadSummary) => void;
-  onDelegate?: (input: DelegateTaskInput) => Promise<void> | void;
+  onDelegate?: () => void;
   onSchedule?: (input: ScheduleThreadInput) => Promise<void> | void;
   onCreateWorktree?: () => Promise<void>;
   onCancelSchedule?: () => Promise<void>;
@@ -118,7 +113,7 @@ export function ProjectInspector({
   className = "",
 }: ProjectInspectorProps) {
   const [tab, setTab] = useState<InspectorTab>("project");
-  const [activeForm, setActiveForm] = useState<"none" | "delegate" | "schedule">("none");
+  const [activeForm, setActiveForm] = useState<"none" | "schedule">("none");
 
   const [providerId, setProviderId] = useState<AgentProviderId>(
     activeThread?.providerId ?? "codex",
@@ -144,21 +139,6 @@ export function ProjectInspector({
     }
   };
 
-  const lineage = useMemo(() => {
-    if (!activeThread) return { ancestors: [], children: [] };
-    const byId = new Map(threads.map((t) => [t.id, t]));
-    const ancestors: OrchestrationThreadSummary[] = [];
-    let cursor = activeThread.parentThreadId ? byId.get(activeThread.parentThreadId) : undefined;
-    const seen = new Set<string>([activeThread.id]);
-    while (cursor && !seen.has(cursor.id)) {
-      seen.add(cursor.id);
-      ancestors.unshift(cursor);
-      cursor = cursor.parentThreadId ? byId.get(cursor.parentThreadId) : undefined;
-    }
-    const children = threads.filter((t) => t.parentThreadId === activeThread.id);
-    return { ancestors, children };
-  }, [activeThread, threads]);
-
   const displayPath = workspacePath || projectPath;
   const displayBranch = workspaceBranch || gitStatus?.branch;
 
@@ -177,58 +157,34 @@ export function ProjectInspector({
       setFormError("Prompt is required.");
       return;
     }
-    if (activeForm === "schedule") {
-      if (!dateValue) {
-        setFormError("Run date & time is required.");
-        return;
-      }
-      const runAt = new Date(dateValue).getTime();
-      if (!Number.isFinite(runAt)) {
-        setFormError("Invalid date & time.");
-        return;
-      }
-      if (!onSchedule) {
-        setFormError("Scheduling is not available.");
-        return;
-      }
-      try {
-        setSubmitting(true);
-        await onSchedule({
-          providerId,
-          title: title.trim() || prompt.trim().slice(0, 48),
-          prompt: prompt.trim(),
-          runAt,
-          repeatIntervalMs: repeatMs,
-        });
-        resetForm();
-        setActiveForm("none");
-      } catch (err) {
-        setFormError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setSubmitting(false);
-      }
+    if (!dateValue) {
+      setFormError("Run date & time is required.");
       return;
     }
-
-    if (activeForm === "delegate") {
-      if (!onDelegate) {
-        setFormError("Delegation is not available.");
-        return;
-      }
-      try {
-        setSubmitting(true);
-        await onDelegate({
-          providerId,
-          title: title.trim() || prompt.trim().slice(0, 48),
-          prompt: prompt.trim(),
-        });
-        resetForm();
-        setActiveForm("none");
-      } catch (err) {
-        setFormError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setSubmitting(false);
-      }
+    const runAt = new Date(dateValue).getTime();
+    if (!Number.isFinite(runAt)) {
+      setFormError("Invalid date & time.");
+      return;
+    }
+    if (!onSchedule) {
+      setFormError("Scheduling is not available.");
+      return;
+    }
+    try {
+      setSubmitting(true);
+      await onSchedule({
+        providerId,
+        title: title.trim() || prompt.trim().slice(0, 48),
+        prompt: prompt.trim(),
+        runAt,
+        repeatIntervalMs: repeatMs,
+      });
+      resetForm();
+      setActiveForm("none");
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -591,70 +547,21 @@ export function ProjectInspector({
               )}
             </div>
 
-            {activeThread && (
-              <div className="mt-2 space-y-1 text-[12px]">
-                {lineage.ancestors.map((ancestor, idx) => (
-                  <button
-                    key={ancestor.id}
-                    type="button"
-                    onClick={() => onOpenThread?.(ancestor)}
-                    style={{ paddingLeft: `${idx * 10}px` }}
-                    className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[var(--muted-foreground)] hover:bg-[var(--subtle)]"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: getProviderMeta(ancestor.providerId).colorVar }}
-                    />
-                    <span className="truncate">{ancestor.title}</span>
-                  </button>
-                ))}
-                <div
-                  style={{ paddingLeft: `${lineage.ancestors.length * 10}px` }}
-                  className="flex items-center gap-1.5 px-1 py-0.5 font-medium text-[var(--foreground)]"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: getProviderMeta(activeThread.providerId).colorVar }}
-                  />
-                  <span className="truncate">{activeThread.title}</span>
-                  <span className="ml-auto text-[10.5px] text-[var(--muted-foreground)]">this</span>
-                </div>
-                {lineage.children.map((child) => (
-                  <button
-                    key={child.id}
-                    type="button"
-                    onClick={() => onOpenThread?.(child)}
-                    style={{ paddingLeft: `${(lineage.ancestors.length + 1) * 10}px` }}
-                    className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[var(--foreground-secondary)] hover:bg-[var(--subtle)]"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: getProviderMeta(child.providerId).colorVar }}
-                    />
-                    <span className="truncate">{child.title}</span>
-                    <span className="ml-auto shrink-0 whitespace-nowrap text-[10.5px] text-[var(--muted-foreground)]">
-                      {child.status === "idle" && child.messageCount > 0 ? "done" : child.status}
-                    </span>
-                  </button>
-                ))}
+            {activeThread && onOpenThread && (
+              <div className="mt-2">
+                <ThreadFamily active={activeThread} threads={threads} onOpenThread={onOpenThread} />
               </div>
             )}
 
             {(onDelegate || onSchedule) && (
-              <div className="mt-2.5 flex flex-col gap-1.5">
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {onDelegate && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setFormError(null);
-                      setActiveForm((prev) => (prev === "delegate" ? "none" : "delegate"));
-                    }}
-                    className="w-full rounded-[7px] border border-dashed border-border-dark bg-transparent py-1 text-[12px] text-muted transition-colors hover:bg-subtle hover:text-foreground"
+                    onClick={onDelegate}
+                    className="btn btn-secondary btn-sm whitespace-nowrap"
                   >
-                    Delegate a task…
+                    Delegate
                   </button>
                 )}
                 {onSchedule && (
@@ -664,7 +571,7 @@ export function ProjectInspector({
                       setFormError(null);
                       setActiveForm((prev) => (prev === "schedule" ? "none" : "schedule"));
                     }}
-                    className="btn-secondary inline-flex w-full items-center justify-center gap-1 rounded-[7px] py-1 text-[11.5px] font-medium"
+                    className="btn btn-secondary btn-sm whitespace-nowrap"
                   >
                     Schedule…
                   </button>
@@ -687,7 +594,7 @@ export function ProjectInspector({
               </p>
             )}
 
-            {activeForm !== "none" && (
+            {activeForm === "schedule" && (
               <form
                 onSubmit={handleSubmit}
                 className="mt-2.5 space-y-2 border-t border-[var(--border)] pt-2.5"
@@ -729,45 +636,37 @@ export function ProjectInspector({
                       rows={2}
                       value={prompt}
                       onChange={(e) => setPrompt(e.target.value)}
-                      placeholder={
-                        activeForm === "delegate"
-                          ? "Task for child thread"
-                          : "Prompt to run on schedule"
-                      }
+                      placeholder="Prompt to run on schedule"
                       className="mt-0.5 w-full resize-none rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[12px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]"
                     />
                   </label>
                 </div>
 
-                {activeForm === "schedule" && (
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <label className="block text-[11px] font-medium text-[var(--muted-foreground)]">
-                      Run at
-                      <input
-                        type="datetime-local"
-                        value={dateValue}
-                        onChange={(e) => setDateValue(e.target.value)}
-                        className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-1 text-[11px] text-[var(--foreground)]"
-                      />
-                    </label>
-                    <label className="block text-[11px] font-medium text-[var(--muted-foreground)]">
-                      Repeat
-                      <select
-                        value={repeatMs ?? ""}
-                        onChange={(e) =>
-                          setRepeatMs(e.target.value ? Number(e.target.value) : null)
-                        }
-                        className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-1 text-[11px] text-[var(--foreground)]"
-                      >
-                        {REPEAT_OPTIONS.map((opt) => (
-                          <option key={opt.label} value={opt.ms ?? ""}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                )}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="block text-[11px] font-medium text-[var(--muted-foreground)]">
+                    Run at
+                    <input
+                      type="datetime-local"
+                      value={dateValue}
+                      onChange={(e) => setDateValue(e.target.value)}
+                      className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-1 text-[11px] text-[var(--foreground)]"
+                    />
+                  </label>
+                  <label className="block text-[11px] font-medium text-[var(--muted-foreground)]">
+                    Repeat
+                    <select
+                      value={repeatMs ?? ""}
+                      onChange={(e) => setRepeatMs(e.target.value ? Number(e.target.value) : null)}
+                      className="mt-0.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-1 text-[11px] text-[var(--foreground)]"
+                    >
+                      {REPEAT_OPTIONS.map((opt) => (
+                        <option key={opt.label} value={opt.ms ?? ""}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
 
                 {formError && (
                   <p role="alert" className="text-[11.5px] text-[var(--danger)]">
@@ -791,7 +690,7 @@ export function ProjectInspector({
                     disabled={submitting}
                     className="btn-primary rounded-md px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50"
                   >
-                    {submitting ? "Saving..." : activeForm === "delegate" ? "Delegate" : "Schedule"}
+                    {submitting ? "Saving..." : "Schedule"}
                   </button>
                 </div>
               </form>

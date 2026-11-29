@@ -15,13 +15,10 @@ import {
   SCORE_DOCK_MIN_HEIGHT,
 } from "@/components/agent/chat-score-dock";
 import { ChatThreadList } from "@/components/agent/chat-thread-list";
+import { DelegateDialog } from "@/components/agent/delegate-dialog";
 import { ProviderIcon } from "@/components/agent/icons";
 import { OrchestrationSidebar } from "@/components/agent/orchestration-sidebar";
-import {
-  type DelegateTaskInput,
-  ProjectInspector,
-  type ScheduleThreadInput,
-} from "@/components/agent/project-inspector";
+import { ProjectInspector, type ScheduleThreadInput } from "@/components/agent/project-inspector";
 import { UsageDashboard, type UsageDashboardActions } from "@/components/agent/usage-dashboard";
 import { flattenFileNodes } from "@/components/agent/utils";
 import { WorkspaceChanges } from "@/components/agent/workspace-changes";
@@ -67,9 +64,15 @@ import { THEMES, ThemePicker } from "@/components/ui/theme-picker";
 import { useToast } from "@/components/ui/toast";
 import { ToolbarMenu, type ToolbarMenuItem } from "@/components/ui/toolbar-menu";
 import { useAgent, useAgentSettings } from "@/lib/agent";
+import {
+  type DelegateDraft,
+  type DelegateResult,
+  validateDelegateTask,
+} from "@/lib/agent/delegate-task";
 import { type AttributedEdit, projectRelativePath } from "@/lib/agent/edit-attribution";
 import { formatProviderDisplayName } from "@/lib/agent/model-display";
 import type { ScoreMark } from "@/lib/agent/score";
+import { getThreadFamily } from "@/lib/agent/thread-lineage";
 import type { AgentProviderId, AgentThread, ThreadSummary, WorkspaceMode } from "@/lib/agent/types";
 import { computeDateRange, queryUsageLog } from "@/lib/agent/usage-dashboard";
 import { useAgentEdits } from "@/lib/agent/use-agent-edits";
@@ -762,6 +765,10 @@ export default function EditorPage() {
     onOpenUsage: () => handleAgentUsageOpenChange(true),
   });
   const { ensureProviders } = agent;
+  const [delegateRequest, setDelegateRequest] = useState<{
+    parent: ThreadSummary;
+    onCreated?: () => void;
+  } | null>(null);
   const handleAgentUsageOpenChange = useCallback(
     (open: boolean) => {
       setAgentUsageOpen(open);
@@ -3479,22 +3486,28 @@ export default function EditorPage() {
     [daemon.projectPath, ensureProviders, handleOpenRecentProject, loadThread],
   );
 
-  const handleDelegateTask = async ({ providerId, title, prompt }: DelegateTaskInput) => {
-    if (!activeWorkspaceThread) throw new Error("Open a parent thread");
-    const settings = agentSettings.settings;
-    const { projectPath, id: parentThreadId } = activeWorkspaceThread;
-    const { text } = await approvedFirstTurnPrompt(projectPath, prompt);
-    const brief = await projectInstructionsPrompt(projectPath, text);
-    await invoke<AgentThread>("agent_delegate_thread", {
-      projectPath,
-      parentThreadId,
-      providerId,
-      brief,
-      title,
-      model: settings.defaultModelByProvider[providerId],
-      reasoningEffort: settings.defaultEffortByProvider[providerId],
-    });
-    await orchestration.refreshThreads();
+  const openDelegate = (onCreated?: () => void) => {
+    if (!activeWorkspaceThread || activeWorkspaceThread.archived) return;
+    setDelegateRequest({ parent: activeWorkspaceThread, onCreated });
+    void ensureProviders();
+  };
+
+  const handleDelegateTask = async (draft: DelegateDraft) => {
+    if (!delegateRequest || delegateRequest.parent.projectPath !== daemon.projectPath) {
+      throw new Error("Open a parent thread in this project.");
+    }
+    const parent = mergedOrchestrationThreads.find(
+      (thread) => thread.id === delegateRequest.parent.id,
+    );
+    if (!parent) throw new Error("Open an active thread to delegate.");
+    const { prompt, ...target } = validateDelegateTask(parent, agent.providers, draft);
+    const { text } = await approvedFirstTurnPrompt(target.projectPath, prompt);
+    const brief = await projectInstructionsPrompt(target.projectPath, text);
+    const child = await invoke<DelegateResult>("agent_delegate_thread", { ...target, brief });
+    agent.rememberThread(child.summary);
+    if (child.dispatchError) toast(child.dispatchError, "error");
+    delegateRequest.onCreated?.();
+    setDelegateRequest((current) => (current === delegateRequest ? null : current));
   };
 
   const handleScheduleThread = async ({
@@ -5288,6 +5301,16 @@ export default function EditorPage() {
         </div>
       </header>
 
+      {delegateRequest && delegateRequest.parent.projectPath === daemon.projectPath && (
+        <DelegateDialog
+          parent={delegateRequest.parent}
+          providers={agent.providers}
+          loading={agent.loadingProviders}
+          onClose={() => setDelegateRequest(null)}
+          onDelegate={handleDelegateTask}
+        />
+      )}
+
       {topBar.tabs && (
         <div className="relative z-20 flex shrink-0 items-center justify-between gap-2 px-3.5 py-1">
           <div
@@ -5991,6 +6014,10 @@ export default function EditorPage() {
                             }
                           >
                             Project details
+                            {activeWorkspaceThread &&
+                              getThreadFamily(activeWorkspaceThread, mergedOrchestrationThreads)
+                                .children.length > 0 &&
+                              " · Children"}
                           </button>
                         </div>
                       )}
@@ -6044,6 +6071,12 @@ export default function EditorPage() {
                             void closeProposal();
                           }}
                           chatMode={workspaceMode === "chat"}
+                          lineageThreads={mergedOrchestrationThreads}
+                          onOpenDelegate={
+                            activeWorkspaceThread && !activeWorkspaceThread.archived
+                              ? openDelegate
+                              : undefined
+                          }
                           score={{
                             lanes: score.lanes,
                             threads: agent.threads,
@@ -6287,7 +6320,11 @@ export default function EditorPage() {
                             toast(String(error), "error"),
                           )
                         }
-                        onDelegate={activeWorkspaceThread ? handleDelegateTask : undefined}
+                        onDelegate={
+                          activeWorkspaceThread && !activeWorkspaceThread.archived
+                            ? () => openDelegate()
+                            : undefined
+                        }
                         onSchedule={handleScheduleThread}
                         onCancelSchedule={
                           activeWorkspaceThread?.schedule

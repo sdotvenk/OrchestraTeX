@@ -3,7 +3,11 @@
 import { CaretDown, CaretRight, DotsThree } from "@phosphor-icons/react";
 import { useState } from "react";
 import { ToolbarMenu } from "@/components/ui/toolbar-menu";
-import { buildThreadLineage } from "@/lib/agent/thread-lineage";
+import {
+  buildThreadLineage,
+  threadLineageLabel,
+  threadStatusLabel,
+} from "@/lib/agent/thread-lineage";
 import type { ThreadSummary } from "@/lib/agent/types";
 import { ProviderIcon } from "./icons";
 import { formatRelativeTime } from "./utils";
@@ -103,14 +107,11 @@ export function ChatThreadList({
               )}
             </div>
             <div className="ml-6 flex items-center gap-1 text-[10px] text-muted">
-              <span>
-                {thread.status === "running"
-                  ? "Running"
-                  : thread.status === "waiting_input"
-                    ? "Waiting"
-                    : thread.status === "error"
-                      ? "Error"
-                      : "Done"}{" "}
+              <span className="shrink-0 whitespace-nowrap">
+                {threadLineageLabel(thread) && `${threadLineageLabel(thread)} · `}
+                {threadStatusLabel(thread)}
+              </span>
+              <span className="min-w-0 truncate" title={formatRelativeTime(thread.updatedAt)}>
                 · {formatRelativeTime(thread.updatedAt)}
               </span>
               <ToolbarMenu

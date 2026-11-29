@@ -262,6 +262,7 @@ export interface ThreadSummary {
   workspacePath?: string | null;
   workspaceBranch?: string | null;
   parentThreadId?: string | null;
+  lineageKind?: "fork" | "delegate" | null;
   schedule?: ThreadSchedule | null;
 }
 

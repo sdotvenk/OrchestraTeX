@@ -2,6 +2,7 @@ pub mod acp;
 pub mod binary;
 pub mod claude;
 pub mod codex;
+pub mod delegation;
 pub mod store;
 pub mod types;
 pub mod usage_log;
@@ -21,7 +22,8 @@ use tokio::sync::{oneshot, Mutex};
 use types::{
     now_millis, AgentMessage, AgentPart, AgentProviderId, AgentStreamEvent, AgentThread,
     AttachmentInput, InteractionMode, InteractionResponse, ProviderCustomConfig, ProviderStatus,
-    RateLimitsSnapshot, RuntimeMode, ScheduleRunResult, ThreadSchedule, ThreadSummary,
+    RateLimitsSnapshot, RuntimeMode, ScheduleRunResult, ThreadLineageKind, ThreadSchedule,
+    ThreadSummary,
 };
 
 pub struct AgentManagerState {
@@ -1036,6 +1038,7 @@ pub async fn agent_fork_thread(
                 source.summary.workspace_branch.clone()
             },
             parent_thread_id: Some(thread_id),
+            lineage_kind: Some(ThreadLineageKind::Fork),
             schedule: None,
         },
         messages: source.messages.clone(),
@@ -1883,19 +1886,10 @@ pub async fn agent_one_shot_prompt(
     }
 }
 
-fn runtime_mode_rank(mode: RuntimeMode) -> u8 {
-    match mode {
-        RuntimeMode::ApprovalRequired => 0,
-        RuntimeMode::AutoAcceptEdits => 1,
-        RuntimeMode::FullAccess => 2,
-    }
-}
-
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_delegate_thread(
     app: AppHandle,
-    state: State<'_, AgentManagerState>,
     project_path: String,
     parent_thread_id: String,
     provider_id: AgentProviderId,
@@ -1905,68 +1899,22 @@ pub async fn agent_delegate_thread(
     interaction_mode: Option<InteractionMode>,
     runtime_mode: Option<RuntimeMode>,
     title: Option<String>,
-) -> Result<AgentThread, String> {
-    if brief.trim().is_empty() {
-        return Err("Delegation brief cannot be empty".to_string());
-    }
-    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
-    let _parent_guard =
-        worktree::acquire_thread_lock(&state.worktree_locks, &project_path, &parent_thread_id)
-            .await;
-    let store = state.get_store(&app).await?;
-    let parent = store
-        .get_thread(&project_path, &parent_thread_id)
-        .await?
-        .ok_or_else(|| format!("Parent thread '{}' not found", parent_thread_id))?;
-
-    store.workspace_root(&project_path, &parent.summary)?;
-
-    let effective_runtime_mode = runtime_mode.unwrap_or(parent.summary.runtime_mode);
-    if runtime_mode_rank(effective_runtime_mode) > runtime_mode_rank(parent.summary.runtime_mode) {
-        return Err(
-            "Child runtimeMode cannot escalate beyond parent thread's runtimeMode".to_string(),
-        );
-    }
-
-    let child = store
-        .create_thread_with_parent(
-            project_path.clone(),
+) -> Result<delegation::ChildResult, String> {
+    delegation::delegate_task(
+        &app,
+        delegation::DelegateTask {
+            project_path,
+            parent_thread_id,
             provider_id,
+            brief,
             model,
             reasoning_effort,
-            interaction_mode.unwrap_or_default(),
-            effective_runtime_mode,
+            interaction_mode,
+            runtime_mode,
             title,
-            Some(&parent.summary),
-        )
-        .await?;
-    let child_id = child.summary.id.clone();
-
-    let _ = app.emit_to(
-        "main",
-        "agent-event",
-        AgentStreamEvent::ThreadUpdated {
-            thread: child.summary.clone(),
         },
-    );
-
-    agent_send_message(
-        app,
-        state.clone(),
-        project_path.clone(),
-        child_id.clone(),
-        brief,
-        None,
-        None,
-        None,
-        None,
     )
-    .await?;
-
-    Ok(store
-        .get_thread(&project_path, &child_id)
-        .await?
-        .unwrap_or(child))
+    .await
 }
 
 #[tauri::command]

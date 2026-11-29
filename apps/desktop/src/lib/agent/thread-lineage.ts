@@ -35,3 +35,46 @@ export function buildThreadLineage(threads: ThreadSummary[], collapsed: Set<stri
   for (const thread of visible) visit(thread, 0);
   return result;
 }
+
+export function threadStatusLabel({ status, messageCount }: ThreadSummary) {
+  switch (status) {
+    case "running":
+    case "retry":
+      return "Working";
+    case "waiting_input":
+      return "Waiting";
+    case "error":
+      return "Error";
+    default:
+      return messageCount > 0 ? "Done" : "Ready";
+  }
+}
+
+export function threadLineageLabel(thread: ThreadSummary) {
+  if (!thread.parentThreadId) return null;
+  if (thread.lineageKind === "delegate") return "Delegate";
+  if (thread.lineageKind === "fork" || thread.title.endsWith(" (Fork)")) return "Fork";
+  return "Child";
+}
+
+export function getThreadFamily(active: ThreadSummary, threads: ThreadSummary[]) {
+  const byId = new Map(
+    threads
+      .filter((thread) => thread.projectPath === active.projectPath)
+      .map((thread) => [thread.id, thread]),
+  );
+  const ancestors: ThreadSummary[] = [];
+  const seen = new Set([active.id]);
+  let parentId = active.parentThreadId;
+  while (parentId && !seen.has(parentId)) {
+    const parent = byId.get(parentId);
+    if (!parent) break;
+    seen.add(parentId);
+    ancestors.unshift(parent);
+    parentId = parent.parentThreadId;
+  }
+  const children = [...byId.values()].filter(
+    (thread) => !thread.archived && !seen.has(thread.id) && thread.parentThreadId === active.id,
+  );
+  return { ancestors, children };
+}

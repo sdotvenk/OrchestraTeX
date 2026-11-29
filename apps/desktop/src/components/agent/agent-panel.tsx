@@ -16,6 +16,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
 import { type ScoreMark, scoreTurnId } from "@/lib/agent/score";
+import { getThreadFamily } from "@/lib/agent/thread-lineage";
 import { summarizeThreadSeed } from "@/lib/agent/thread-seed";
 import type {
   AgentProviderId,
@@ -23,6 +24,7 @@ import type {
   AttachmentInput,
   InteractionMode,
   RuntimeMode,
+  ThreadSummary,
 } from "@/lib/agent/types";
 import type { useAgent } from "@/lib/agent/use-agent";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
@@ -34,6 +36,7 @@ import { formatShortPath } from "./orchestration-types";
 import { ProjectContext } from "./project-context";
 import { ProviderOnboarding } from "./provider-onboarding";
 import { TasksDisplay } from "./tasks-display";
+import { ThreadFamily } from "./thread-family";
 import { ThreadList } from "./thread-list";
 import { UsagePopover } from "./usage-popover";
 import { flattenFileNodes, formatTokenCount, toRelativeProjectPath } from "./utils";
@@ -68,6 +71,8 @@ interface AgentPanelProps {
   mode?: "docked" | "workspace";
   threePane?: boolean;
   chatMode?: boolean;
+  lineageThreads: ThreadSummary[];
+  onOpenDelegate?: (onCreated: () => void) => void;
   score?: React.ComponentProps<typeof ChatScore>["score"];
   scoreDock?: HTMLDivElement | null;
   onSwitchToPdf?: () => void;
@@ -104,6 +109,8 @@ export const AgentPanel = memo(function AgentPanel({
   mode = "docked",
   threePane = false,
   chatMode = false,
+  lineageThreads,
+  onOpenDelegate,
   score,
   scoreDock,
   onSwitchToPdf,
@@ -137,15 +144,20 @@ export const AgentPanel = memo(function AgentPanel({
     <ProjectContext key={projectPath} projectPath={projectPath} thread={activeThread} />
   );
   const activeThreadId = activeThread?.summary.id ?? null;
-  const parentThreadId = activeThread?.summary.parentThreadId ?? null;
-  const parentThread = parentThreadId
-    ? agent.threads.find((thread) => thread.id === parentThreadId)
-    : undefined;
+  const family =
+    chatMode && activeThread ? getThreadFamily(activeThread.summary, lineageThreads) : null;
+  const parentThread = family?.ancestors.at(-1);
+  const childCount = family?.children.length ?? 0;
   const activeProvider = agent.activeProviderStatus;
 
   const selectedTab = tabSelection?.threadId === activeThreadId ? tabSelection : null;
   const chatTab = selectedTab?.tab ?? "conversation";
   const setChatTab = (tab: ChatTab) => setTabSelection({ tab, threadId: activeThreadId });
+  const subagentsTab = useRef<HTMLButtonElement>(null);
+  const showDelegatedChild = () => {
+    setChatTab("subagents");
+    requestAnimationFrame(() => subagentsTab.current?.focus());
+  };
   useEffect(() => {
     if (!draftInjection) return;
     setView("chat");
@@ -589,29 +601,39 @@ export const AgentPanel = memo(function AgentPanel({
                   key={tab}
                   type="button"
                   role="tab"
+                  ref={tab === "subagents" ? subagentsTab : undefined}
                   aria-selected={chatTab === tab}
                   onClick={() => setChatTab(tab)}
                   className={`h-8 shrink-0 whitespace-nowrap px-2 @[280px]:px-3 text-xs border-b-2 ${chatTab === tab ? "border-accent text-accent" : "border-transparent text-muted"}`}
                 >
                   {CHAT_TABS[tab]}
+                  {tab === "subagents" && childCount > 0 && ` (${childCount})`}
                 </button>
               ))}
             </div>
-            {parentThreadId && (
-              <button
-                type="button"
-                onClick={() => {
-                  void agent.loadThread(parentThreadId).catch(() => {});
-                  setChatTab("conversation");
-                }}
-                aria-label="Back to parent"
-                title={parentThread ? `Back to ${parentThread.title}` : "Back to parent"}
-                className="ml-auto inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs whitespace-nowrap text-muted hover:text-foreground hover:bg-subtle transition-colors shrink-0"
-              >
-                <ArrowLeft className="size-3" aria-hidden="true" />
-                <span className="hidden @[300px]:inline">Back to parent</span>
-              </button>
-            )}
+            <div className="ml-auto flex shrink-0 items-center gap-1 pl-1">
+              {parentThread && (
+                <button
+                  type="button"
+                  onClick={() => void agent.loadThread(parentThread.id).catch(() => {})}
+                  aria-label="Back to parent"
+                  title={`Back to ${parentThread.title}`}
+                  className="btn btn-ghost btn-sm whitespace-nowrap"
+                >
+                  <ArrowLeft className="size-3.5" aria-hidden="true" />
+                  <span className="hidden @[460px]:inline">Parent</span>
+                </button>
+              )}
+              {onOpenDelegate && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm whitespace-nowrap"
+                  onClick={() => onOpenDelegate(showDelegatedChild)}
+                >
+                  Delegate
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -696,28 +718,25 @@ export const AgentPanel = memo(function AgentPanel({
             )}
             {chatMode && activeThread && chatTab === "subagents" ? (
               <div className="flex-1 min-h-0 overflow-auto p-4">
-                {agent.threads
-                  .filter(
-                    (thread) =>
-                      thread.parentThreadId === activeThread.summary.id && !thread.archived,
-                  )
-                  .map((thread) => (
-                    <button
-                      key={thread.id}
-                      type="button"
-                      className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg hover:bg-subtle text-left text-sm"
-                      onClick={() => {
-                        void agent.loadThread(thread.id);
-                        setChatTab("conversation");
-                      }}
-                    >
-                      <span className="truncate">{thread.title}</span>
-                      <span className="text-xs text-muted">{thread.status.replace("_", " ")}</span>
-                    </button>
-                  ))}
-                {!agent.threads.some(
-                  (thread) => thread.parentThreadId === activeThread.summary.id && !thread.archived,
-                ) && <p className="text-sm text-muted">No subagents in this thread.</p>}
+                <ThreadFamily
+                  active={activeThread.summary}
+                  threads={lineageThreads}
+                  onOpenThread={(thread) => void agent.loadThread(thread.id).catch(() => {})}
+                />
+                {!childCount && (
+                  <div className="mt-4 flex flex-wrap items-center gap-2 px-2">
+                    <p className="text-xs text-muted">No child threads yet.</p>
+                    {onOpenDelegate && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm whitespace-nowrap"
+                        onClick={() => onOpenDelegate(showDelegatedChild)}
+                      >
+                        Delegate
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             ) : !(
                 chatMode &&

@@ -1,6 +1,11 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import {
+  buildThreadLineage,
+  threadLineageLabel,
+  threadStatusLabel,
+} from "@/lib/agent/thread-lineage";
 import type { AgentProviderId } from "@/lib/agent/types";
 import { ProviderIcon } from "./icons";
 import {
@@ -23,25 +28,6 @@ export interface OrchestrationSidebarProps {
   onOpenUsage?: () => void;
   todayUsageByProvider?: Array<{ providerId: AgentProviderId; tokens: number }>;
   className?: string;
-}
-
-function getStatusBadge(
-  status: string,
-  messageCount = 0,
-): {
-  label: string;
-  tone: "running" | "warn" | "error" | "idle";
-} {
-  switch (status) {
-    case "running":
-      return { label: "running", tone: "running" };
-    case "waiting_input":
-      return { label: "Approve", tone: "warn" };
-    case "error":
-      return { label: "error", tone: "error" };
-    default:
-      return { label: messageCount > 0 ? "done" : "idle", tone: "idle" };
-  }
 }
 
 function formatScheduleTime(runAt?: number | null): string | null {
@@ -148,10 +134,11 @@ export function OrchestrationSidebar({
     });
   }, [filteredThreads, activeProjectPath]);
 
-  const renderThreadRow = (thread: OrchestrationThreadSummary, isChild = false) => {
+  const renderThreadRow = (thread: OrchestrationThreadSummary, depth = 0) => {
     const isActive = thread.id === activeThreadId;
     const provider = getProviderMeta(thread.providerId);
-    const status = getStatusBadge(thread.status, thread.messageCount);
+    const status = threadStatusLabel(thread);
+    const lineage = threadLineageLabel(thread);
     const pr =
       prByThreadId?.[thread.id] ??
       (thread.workspaceBranch ? prByBranch?.[thread.workspaceBranch] : undefined);
@@ -162,16 +149,18 @@ export function OrchestrationSidebar({
         key={thread.id}
         type="button"
         onClick={() => onOpenThread(thread)}
+        style={{
+          width: `calc(100% - ${Math.min(depth, 3) * 12}px)`,
+          marginInlineStart: Math.min(depth, 3) * 12,
+        }}
         aria-current={isActive ? "true" : undefined}
-        className={`group relative flex items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
-          isChild ? "ml-4 w-[calc(100%-1rem)]" : "w-full"
-        } ${
+        className={`group relative flex items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors w-full ${
           isActive
             ? "bg-[var(--panel)] ring-1 ring-[var(--border)] shadow-xs"
             : "hover:bg-[var(--subtle)]"
         }`}
       >
-        {isChild && (
+        {depth > 0 && (
           <span
             aria-hidden="true"
             className="pointer-events-none absolute -left-2.5 top-0 h-4 w-2.5 rounded-bl-md border-b border-l border-[var(--border)]"
@@ -191,20 +180,18 @@ export function OrchestrationSidebar({
               {thread.title || "Untitled thread"}
             </span>
             <span className="ml-auto shrink-0 whitespace-nowrap text-[10.5px] font-medium">
-              {status.tone === "warn" ? (
+              {status === "Waiting" ? (
                 <span className="rounded-full border border-[var(--warn-line)] bg-warn-bg px-1.5 text-[10.5px] font-semibold leading-4 text-warn whitespace-nowrap">
-                  {status.label}
+                  {status}
                 </span>
-              ) : status.tone === "error" ? (
+              ) : status === "Error" ? (
                 <span className="rounded-full border border-[var(--danger)] bg-[var(--danger-bg)] px-1.5 py-0.5 text-[var(--danger)] whitespace-nowrap">
-                  {status.label}
+                  {status}
                 </span>
-              ) : status.tone === "running" ? (
-                <span style={{ color: provider.colorVar }}>{status.label}</span>
+              ) : status === "Working" ? (
+                <span style={{ color: provider.colorVar }}>{status}</span>
               ) : (
-                <span className="text-[var(--muted-foreground)]">
-                  {scheduleTime ?? status.label}
-                </span>
+                <span className="text-[var(--muted-foreground)]">{scheduleTime ?? status}</span>
               )}
             </span>
           </div>
@@ -215,9 +202,7 @@ export function OrchestrationSidebar({
               </span>
               {provider.label}
             </span>
-            {thread.parentThreadId && (
-              <span className="shrink-0 whitespace-nowrap">· delegated</span>
-            )}
+            {lineage && <span className="shrink-0 whitespace-nowrap">· {lineage}</span>}
             {thread.workspaceBranch && (
               <span className="max-w-[120px] truncate rounded border border-[var(--border)] px-1 font-mono text-[10px] text-[var(--foreground-secondary)]">
                 {thread.workspaceBranch}
@@ -364,18 +349,6 @@ export function OrchestrationSidebar({
         )}
 
         {projectGroups.map((group) => {
-          const activeIds = new Set(group.active.map((t) => t.id));
-          const topLevel = group.active.filter(
-            (t) => !t.parentThreadId || !activeIds.has(t.parentThreadId),
-          );
-          const childrenByParent = new Map<string, OrchestrationThreadSummary[]>();
-          for (const t of group.active) {
-            if (t.parentThreadId && activeIds.has(t.parentThreadId)) {
-              const list = childrenByParent.get(t.parentThreadId) ?? [];
-              list.push(t);
-              childrenByParent.set(t.parentThreadId, list);
-            }
-          }
           const isArchivedOpen = Boolean(showArchivedByProject[group.projectPath]);
 
           return (
@@ -385,15 +358,9 @@ export function OrchestrationSidebar({
                 <span className="ml-auto font-mono text-[10.5px]">{group.active.length}</span>
               </div>
               <div className="space-y-0.5">
-                {topLevel.map((thread) => {
-                  const children = childrenByParent.get(thread.id) ?? [];
-                  return (
-                    <div key={thread.id} className="space-y-0.5">
-                      {renderThreadRow(thread)}
-                      {children.map((child) => renderThreadRow(child, true))}
-                    </div>
-                  );
-                })}
+                {buildThreadLineage(group.active).map(({ thread, depth }) =>
+                  renderThreadRow(thread, depth),
+                )}
                 {group.archived.length > 0 && (
                   <div>
                     <button

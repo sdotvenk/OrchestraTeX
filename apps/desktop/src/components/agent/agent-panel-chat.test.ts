@@ -77,6 +77,7 @@ function makeAgent(activeThread: AgentThread, threads: ThreadSummary[]): UseAgen
     refreshProviders: vi.fn(async () => [provider]),
     refreshRateLimits: vi.fn(async () => null),
     refreshThreads: vi.fn(async () => threads),
+    rememberThread: vi.fn(),
     loadThread: vi.fn(async () => activeThread),
     clearActiveThread: vi.fn(),
     createThread: vi.fn(async () => activeThread),
@@ -107,6 +108,8 @@ describe("AgentPanel chat mode", () => {
         null,
         createElement(AgentPanel, {
           chatMode: true,
+          lineageThreads: [parent, child],
+          onOpenDelegate: vi.fn(),
           mode: "workspace",
           agent: makeAgent({ summary: child, messages: [], tasks: [] }, [parent, child]),
           agentSettings: DEFAULT_AGENT_SETTINGS,
@@ -131,6 +134,8 @@ describe("AgentPanel chat mode", () => {
         null,
         createElement(AgentPanel, {
           chatMode: true,
+          lineageThreads: [parent, child],
+          onOpenDelegate: vi.fn(),
           mode: "workspace",
           agent: makeAgent({ summary: parent, messages: [], tasks: [] }, [parent, child]),
           agentSettings: DEFAULT_AGENT_SETTINGS,
@@ -147,6 +152,8 @@ describe("AgentPanel chat mode", () => {
       ),
     );
     expect(rootHtml).not.toContain("Back to parent");
+    expect(rootHtml).toContain("Subagents (1)");
+    expect(rootHtml).toContain(">Delegate</button>");
   });
 });
 

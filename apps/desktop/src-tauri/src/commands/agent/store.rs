@@ -1,7 +1,7 @@
 use super::types::{
     now_millis, AgentMessage, AgentPart, AgentProviderId, AgentThread, InteractionMode,
-    PendingInteraction, PlanTaskItem, RuntimeMode, ThreadSchedule, ThreadSummary,
-    TokenUsageSnapshot,
+    PendingInteraction, PlanTaskItem, RuntimeMode, ThreadLineageKind, ThreadSchedule,
+    ThreadSummary, TokenUsageSnapshot,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -372,6 +372,7 @@ impl ThreadStore {
                 workspace_path: parent.and_then(|parent| parent.workspace_path.clone()),
                 workspace_branch: parent.and_then(|parent| parent.workspace_branch.clone()),
                 parent_thread_id: parent.map(|parent| parent.id.clone()),
+                lineage_kind: parent.map(|_| ThreadLineageKind::Delegate),
                 schedule: None,
             },
             messages: Vec::new(),
@@ -863,6 +864,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(parent.summary.parent_thread_id, None);
+        assert_eq!(parent.summary.lineage_kind, None);
         assert_eq!(parent.summary.schedule, None);
 
         let storage = store.worktrees_dir(project);
@@ -890,6 +892,10 @@ mod tests {
             Some(parent.summary.id.as_str())
         );
 
+        assert_eq!(
+            child.summary.lineage_kind,
+            Some(ThreadLineageKind::Delegate)
+        );
         assert_eq!(child.summary.workspace_path, parent.summary.workspace_path);
         assert_eq!(
             child.summary.workspace_branch,

@@ -356,6 +356,13 @@ pub struct ScheduleRunResult {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadLineageKind {
+    Fork,
+    Delegate,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
@@ -381,6 +388,8 @@ pub struct ThreadSummary {
     pub workspace_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage_kind: Option<ThreadLineageKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ThreadSchedule>,
 }

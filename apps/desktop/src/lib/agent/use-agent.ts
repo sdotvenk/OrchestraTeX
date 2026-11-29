@@ -168,13 +168,6 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       ) {
         return;
       }
-      if (
-        payload.type === "turnStatus" &&
-        stateRef.current.activeThread?.summary.id !== payload.threadId &&
-        !stateRef.current.threads.some((thread) => thread.id === payload.threadId)
-      ) {
-        return;
-      }
       if (payload.type === "partDelta") {
         const key = `${payload.threadId}::${payload.messageId}::${payload.partId}::${payload.partType}`;
         const existing = pendingDeltasRef.current.get(key);
@@ -196,6 +189,13 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       const buffered = drainPendingDeltas();
       setState((prev) => {
         const next = buffered.length > 0 ? applyPartDeltas(prev, buffered) : prev;
+        if (
+          payload.type === "turnStatus" &&
+          next.activeThread?.summary.id !== payload.threadId &&
+          !next.threads.some((thread) => thread.id === payload.threadId)
+        ) {
+          return next;
+        }
         return applyAgentStreamEvent(next, payload);
       });
     });
@@ -309,6 +309,15 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     },
     [drainPendingDeltas],
   );
+
+  const rememberThread = useCallback((thread: ThreadSummary) => {
+    if (thread.projectPath !== projectPathRef.current) return;
+    setState((previous) =>
+      previous.threads.some((item) => item.id === thread.id)
+        ? previous
+        : { ...previous, threads: upsertThreadSummary(previous.threads, thread) },
+    );
+  }, []);
 
   const refreshThreads = useCallback(
     async (overrideProjectPath?: string) => {
@@ -883,6 +892,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       refreshProviders,
       refreshRateLimits,
       refreshThreads,
+      rememberThread,
       loadThread,
       clearActiveThread,
       createThread,
@@ -919,6 +929,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       refreshProviders,
       refreshRateLimits,
       refreshThreads,
+      rememberThread,
       loadThread,
       createThread,
       updateThread,
