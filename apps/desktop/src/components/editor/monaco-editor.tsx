@@ -817,15 +817,8 @@ export const MonacoEditor = memo(function MonacoEditor({
           aria-label="Attributed agent edits"
         >
           {pendingEdits.map((edit) => {
-            const voice = VOICE_COLORS[edit.thread.providerId] ?? VOICE_COLORS["custom-acp"];
-            const providerName =
-              edit.thread.providerId === "claude"
-                ? "Claude"
-                : edit.thread.providerId === "codex"
-                  ? "Codex"
-                  : edit.thread.providerId === "antigravity"
-                    ? "Antigravity"
-                    : "Agent";
+            const voice = VOICE_COLORS[edit.thread.providerId] ?? VOICE_COLORS.you;
+            const providerName = edit.thread.providerId === "claude" ? "Claude" : "Codex";
             const lineCount = Math.max(1, edit.endLine - edit.startLine + 1);
             const changeSummary =
               edit.endLine > edit.startLine ? `+${lineCount} lines` : "1 change";

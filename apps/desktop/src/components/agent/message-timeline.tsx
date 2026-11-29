@@ -331,19 +331,14 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
 
   const artifacts = findArtifactPaths(message.parts, figureRoot);
 
-  const voice = message.providerId === "custom-acp" ? "custom" : message.providerId;
+  const voice =
+    message.providerId === "claude" || message.providerId === "codex"
+      ? message.providerId
+      : undefined;
   const voiceInk = voice ? `var(--voice-${voice}-ink)` : "var(--line)";
   const voiceText = voice ? `var(--voice-${voice}-text)` : "var(--muted)";
   const providerDisplayName =
-    message.providerId === "claude"
-      ? "Claude"
-      : message.providerId === "codex"
-        ? "Codex"
-        : message.providerId === "antigravity"
-          ? "Antigravity"
-          : message.providerId === "custom-acp"
-            ? "Custom ACP"
-            : "Assistant";
+    voice === "claude" ? "Claude" : voice === "codex" ? "Codex" : "Assistant";
 
   const lastVisibleTextIdx = (() => {
     for (let i = message.parts.length - 1; i >= 0; i -= 1) {
@@ -839,9 +834,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                       ? "Claude"
                       : thread?.summary.providerId === "codex"
                         ? "Codex"
-                        : thread?.summary.providerId === "antigravity"
-                          ? "Antigravity"
-                          : "Custom ACP"
+                        : "Agent"
                   }
                   onDecide={(decision) =>
                     onRespondInteraction(pendingInteraction.id, {

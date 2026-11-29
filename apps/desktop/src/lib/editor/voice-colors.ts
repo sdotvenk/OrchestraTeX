@@ -15,16 +15,6 @@ export const VOICE_COLORS: Record<
     tint: "var(--voice-codex-tint)",
     text: "var(--voice-codex-text)",
   },
-  antigravity: {
-    ink: "var(--voice-antigravity-ink)",
-    tint: "var(--voice-antigravity-tint)",
-    text: "var(--voice-antigravity-text)",
-  },
-  "custom-acp": {
-    ink: "var(--voice-custom-ink)",
-    tint: "var(--voice-custom-tint)",
-    text: "var(--voice-custom-text)",
-  },
   you: {
     ink: "var(--voice-you-ink)",
     tint: "var(--voice-you-tint)",

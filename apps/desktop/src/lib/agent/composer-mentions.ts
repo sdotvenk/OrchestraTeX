@@ -1,6 +1,12 @@
 import { delegateProviders } from "./delegate-task";
 import { formatModelDisplayName } from "./model-display";
-import type { AgentProviderId, DelegateDestination, ModelInfo, ProviderStatus } from "./types";
+import {
+  type AgentProviderId,
+  type DelegateDestination,
+  isAgentProviderId,
+  type ModelInfo,
+  type ProviderStatus,
+} from "./types";
 
 export type MentionItem =
   | { kind: "file"; label: string }
@@ -52,31 +58,33 @@ export function suggestMentions(query: string, files: string[], providers: Provi
     .filter((file) => file.toLowerCase().includes(normalized))
     .slice(0, 12)
     .map((label): MentionItem => ({ kind: "file", label }));
-  const groups = providers.map((provider) => {
-    const agent: MentionItem = { kind: "agent", label: provider.name, provider };
-    const items: MentionItem[] = [
-      agent,
-      ...provider.models.map(
-        (model): MentionItem => ({
-          kind: "agent",
-          label: formatModelDisplayName(model.id, provider.models),
-          provider,
-          model,
-        }),
-      ),
-    ];
-    return items
-      .map((item) => ({
-        item,
-        score: Math.min(
-          fuzzyScore(normalized, item.label),
-          fuzzyScore(normalized, mentionToken(item).slice(1)),
+  const groups = providers
+    .filter((provider) => isAgentProviderId(provider.id))
+    .map((provider) => {
+      const agent: MentionItem = { kind: "agent", label: provider.name, provider };
+      const items: MentionItem[] = [
+        agent,
+        ...provider.models.map(
+          (model): MentionItem => ({
+            kind: "agent",
+            label: formatModelDisplayName(model.id, provider.models),
+            provider,
+            model,
+          }),
         ),
-      }))
-      .filter(({ score }) => Number.isFinite(score))
-      .sort((a, b) => a.score - b.score)
-      .slice(0, 5);
-  });
+      ];
+      return items
+        .map((item) => ({
+          item,
+          score: Math.min(
+            fuzzyScore(normalized, item.label),
+            fuzzyScore(normalized, mentionToken(item).slice(1)),
+          ),
+        }))
+        .filter(({ score }) => Number.isFinite(score))
+        .sort((a, b) => a.score - b.score)
+        .slice(0, 5);
+    });
   groups.sort((a, b) => (a[0]?.score ?? Infinity) - (b[0]?.score ?? Infinity));
   const agentItems = groups.flatMap((group) => group.map(({ item }) => item));
   return [...fileItems, ...agentItems];

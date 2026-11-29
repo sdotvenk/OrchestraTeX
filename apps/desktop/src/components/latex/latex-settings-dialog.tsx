@@ -84,19 +84,11 @@ const SETTINGS_TABS = [
 const CLI_PATH_FIELDS = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
-  { id: "antigravity", label: "Antigravity" },
-] as const;
-
-const CUSTOM_ACP_FIELDS = [
-  { key: "customName", label: "Display name", placeholder: "Custom ACP" },
-  { key: "customCommand", label: "Command", placeholder: "/path/to/agent-acp" },
-  { key: "customArgs", label: "Arguments", placeholder: "--stdio" },
 ] as const;
 
 const TRANSPORT_LABELS: Partial<Record<string, string>> = {
   "cli-stream": "CLI stream",
   "app-server": "App server",
-  acp: "ACP",
 };
 
 const SELECT_TRIGGER =
@@ -1442,7 +1434,7 @@ export function LaTeXSettingsDialog({
                           className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg"
                           style={{ color: voice.ink, backgroundColor: voice.tint }}
                         >
-                          <ProviderIcon providerId={provider.id} className="size-4" brand />
+                          <ProviderIcon providerId={provider.id} className="size-4" />
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-baseline gap-x-2">
@@ -1494,8 +1486,6 @@ export function LaTeXSettingsDialog({
                       options={[
                         { value: "claude", label: "Claude Code" },
                         { value: "codex", label: "OpenAI Codex" },
-                        { value: "antigravity", label: "Antigravity (ACP)" },
-                        { value: "custom-acp", label: "Custom ACP" },
                       ]}
                     />
 
@@ -1526,7 +1516,7 @@ export function LaTeXSettingsDialog({
                   </section>
 
                   {onUpdateCustomProvider && (
-                    <div className="grid gap-4 border-t border-border py-3 sm:grid-cols-2">
+                    <div className="space-y-4 border-t border-border py-3">
                       <section className="min-w-0 space-y-2" aria-label="CLI paths">
                         <h3 className={AGENT_HEADING}>CLI paths</h3>
                         {CLI_PATH_FIELDS.map(({ id, label }) => (
@@ -1545,29 +1535,7 @@ export function LaTeXSettingsDialog({
                         ))}
                       </section>
 
-                      <section
-                        className="min-w-0 space-y-2 sm:border-l sm:border-border sm:pl-4"
-                        aria-label="Custom ACP"
-                      >
-                        <h3 className={AGENT_HEADING}>Custom ACP</h3>
-                        {CUSTOM_ACP_FIELDS.map(({ key, label, placeholder }) => (
-                          <label key={key} className="block space-y-1 text-xs text-foreground">
-                            <span>{label}</span>
-                            <input
-                              type="text"
-                              value={agentSettings.customProviders["custom-acp"][key]}
-                              onChange={(e) =>
-                                onUpdateCustomProvider("custom-acp", { [key]: e.target.value })
-                              }
-                              placeholder={placeholder}
-                              className={
-                                key === "customName" ? AGENT_INPUT : `${AGENT_INPUT} font-mono`
-                              }
-                            />
-                          </label>
-                        ))}
-                      </section>
-                      <div className="flex items-center gap-2 sm:col-span-2">
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"

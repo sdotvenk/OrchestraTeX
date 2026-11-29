@@ -4878,13 +4878,7 @@ export default function EditorPage() {
                       (agent.activeProviderStatus?.id ?? agentSettings.settings.defaultProvider) ===
                       "claude"
                         ? "Claude"
-                        : (agent.activeProviderStatus?.id ??
-                              agentSettings.settings.defaultProvider) === "codex"
-                          ? "Codex"
-                          : (agent.activeProviderStatus?.id ??
-                                agentSettings.settings.defaultProvider) === "antigravity"
-                            ? "Antigravity"
-                            : "Custom ACP"
+                        : "Codex"
                     }
                     onCursorChange={setCursorPosition}
                     editorSettings={editorSettings.settings}
@@ -5005,7 +4999,7 @@ export default function EditorPage() {
           : thread.status === "running"
             ? "Running"
             : undefined,
-      icon: <ProviderIcon providerId={thread.providerId} className="size-4 shrink-0" brand />,
+      icon: <ProviderIcon providerId={thread.providerId} className="size-4 shrink-0" />,
       onSelect: () => openActivityThread(thread),
     })),
     {
@@ -5565,8 +5559,7 @@ export default function EditorPage() {
                             ) : (
                               projectThreads.map((thread) => {
                                 const isActive = thread.id === agent.activeThread?.summary.id;
-                                const voice =
-                                  VOICE_COLORS[thread.providerId] ?? VOICE_COLORS["custom-acp"];
+                                const voice = VOICE_COLORS[thread.providerId] ?? VOICE_COLORS.you;
                                 const ageMin = Math.max(
                                   1,
                                   Math.round((Date.now() - thread.updatedAt) / 60000),
@@ -5729,8 +5722,7 @@ export default function EditorPage() {
                                 <span className="flex-1 rounded-[2px] bg-border" />
                               ) : (
                                 todayUsageByProvider.map((entry) => {
-                                  const voice =
-                                    VOICE_COLORS[entry.providerId] ?? VOICE_COLORS["custom-acp"];
+                                  const voice = VOICE_COLORS[entry.providerId] ?? VOICE_COLORS.you;
                                   return (
                                     <span
                                       key={entry.providerId}
@@ -6514,14 +6506,7 @@ export default function EditorPage() {
                       .filter((t) => !t.archived)
                       .slice(0, 3)
                       .map((t) => {
-                        const name =
-                          t.providerId === "claude"
-                            ? "Claude"
-                            : t.providerId === "codex"
-                              ? "Codex"
-                              : t.providerId === "antigravity"
-                                ? "Antigravity"
-                                : "Custom ACP";
+                        const name = t.providerId === "claude" ? "Claude" : "Codex";
                         const state =
                           t.status === "running"
                             ? "editing"

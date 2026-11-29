@@ -41,7 +41,7 @@ export interface ScoreLane {
 export function classifyScoreTool(
   part: Extract<AgentPart, { type: "tool" }>,
 ): Exclude<ScoreKind, "wait"> | undefined {
-  if (part.tool.startsWith("delegation.")) return "orchestration";
+  if (part.orchestrationAudit === true) return "orchestration";
   const name = part.tool.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (/^(read|readfile|view|cat)$/.test(name)) return "read";
   if (/^(edit|editfile|write|writefile|applypatch|multiedit|notebookedit|delete)$/.test(name))

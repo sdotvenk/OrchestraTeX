@@ -133,7 +133,7 @@ export const ScoreDrawer = memo(function ScoreDrawer({
           aria-hidden="true"
         />
         {timeline.map(({ lane, groups, positions }) => {
-          const voice = VOICE_COLORS[lane.provider] ?? VOICE_COLORS["custom-acp"];
+          const voice = VOICE_COLORS[lane.provider] ?? VOICE_COLORS.you;
           const minPos = positions.length > 0 ? Math.min(...positions) : 0;
           const maxPos = positions.length > 0 ? Math.max(...positions) : 0;
           const approval = pendingApprovals?.[lane.id];
@@ -156,7 +156,7 @@ export const ScoreDrawer = memo(function ScoreDrawer({
                   {lane.provider === "you" ? (
                     <UserIcon aria-hidden="true" className="size-3.5" />
                   ) : (
-                    <ProviderIcon providerId={lane.provider} brand />
+                    <ProviderIcon providerId={lane.provider} />
                   )}
                 </span>
                 <div className="min-w-0">

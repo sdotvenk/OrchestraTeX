@@ -1,4 +1,4 @@
-export type CheckpointAuthorKind = "you" | "claude" | "codex" | "antigravity" | "custom";
+export type CheckpointAuthorKind = "you" | "claude" | "codex" | "agent";
 
 export type ParsedCheckpointMessage = {
   kind: "agentTurn" | "safety" | "manual";
@@ -39,9 +39,9 @@ const PROVIDER_LABELS: Record<string, { author: CheckpointAuthorKind; label: str
   "claude-code": { author: "claude", label: "Claude" },
   codex: { author: "codex", label: "Codex" },
   openai: { author: "codex", label: "Codex" },
-  antigravity: { author: "antigravity", label: "Antigravity" },
-  custom: { author: "custom", label: "Custom ACP" },
-  "custom-acp": { author: "custom", label: "Custom ACP" },
+  antigravity: { author: "agent", label: "Agent" },
+  custom: { author: "agent", label: "Agent" },
+  "custom-acp": { author: "agent", label: "Agent" },
   user: { author: "you", label: "You" },
   you: { author: "you", label: "You" },
 };
@@ -84,8 +84,8 @@ export function parseCheckpointMessage(id: string, rawMessage: string): ParsedCh
               : id;
           const prefixed = extractHarnessPrefix(rawTitle);
           const mapped = PROVIDER_LABELS[normalizedProvider] ?? {
-            author: prefixed.author ?? (providerId ? "custom" : "you"),
-            label: prefixed.authorLabel ?? (providerId || "Agent"),
+            author: prefixed.author ?? (providerId ? "agent" : "you"),
+            label: prefixed.authorLabel ?? "Agent",
           };
           const threadId = typeof record.threadId === "string" ? record.threadId : undefined;
           const phase = typeof record.phase === "string" ? record.phase : undefined;

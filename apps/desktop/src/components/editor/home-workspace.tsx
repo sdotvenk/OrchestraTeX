@@ -43,8 +43,6 @@ export interface HomeWorkspaceProps {
 const HARNESS_ORDER: { id: AgentProviderId; name: string; fallbackMeta: string }[] = [
   { id: "claude", name: "Claude Code", fallbackMeta: "claude" },
   { id: "codex", name: "Codex", fallbackMeta: "app-server" },
-  { id: "antigravity", name: "Antigravity", fallbackMeta: "agy acp" },
-  { id: "custom-acp", name: "Custom ACP", fallbackMeta: "any ACP binary" },
 ];
 
 function formatShortPath(fullPath?: string | null): string {
@@ -375,9 +373,7 @@ export function HomeWorkspace({
                     ? authenticated
                       ? `${versionText} · signed in`
                       : `${versionText} · not signed in`
-                    : harness.id === "custom-acp"
-                      ? harness.fallbackMeta
-                      : "not found";
+                    : "not found";
               const rightMeta: string | null =
                 status?.models.find((m) => m.isDefault)?.name ??
                 status?.models[0]?.name ??
@@ -415,7 +411,7 @@ export function HomeWorkspace({
                     className="shrink-0 flex items-center"
                     style={{ color: VOICE_COLORS[harness.id].ink }}
                   >
-                    <ProviderIcon providerId={harness.id} className="size-3.5" brand />
+                    <ProviderIcon providerId={harness.id} className="size-3.5" />
                   </span>
 
                   <div className="flex items-baseline gap-2 min-w-0 flex-1">
@@ -435,7 +431,7 @@ export function HomeWorkspace({
                       onClick={onOpenAgentSettings}
                       className="ml-auto rounded-md border border-border-dark bg-panel px-2.5 py-0.5 text-[12px] hover:bg-subtle shrink-0"
                     >
-                      {harness.id === "custom-acp" && !installed ? "Add…" : "Configure"}
+                      Configure
                     </button>
                   )}
                 </div>

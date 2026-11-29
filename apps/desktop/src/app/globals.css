@@ -147,9 +147,6 @@
   --voice-codex-ink: #2f5bd3;
   --voice-codex-tint: #dfe7fb;
   --voice-codex-text: #2449af;
-  --voice-antigravity-ink: #0e8597;
-  --voice-antigravity-tint: #d7eef1;
-  --voice-antigravity-text: #086170;
   --voice-custom-ink: #8e4cc4;
   --voice-custom-tint: #eee0f7;
   --voice-custom-text: #773ca9;
@@ -191,7 +188,6 @@
   --hatch-b: #f0eadf;
   --voice-claude-line: #f1b898;
   --voice-codex-line: #afc0ee;
-  --voice-antigravity-line: #9bd0d8;
   --voice-custom-line: #cdaee6;
 }
 
@@ -262,13 +258,10 @@
   --voice-claude-tint: #3a2418;
   --voice-codex-ink: #7fa0ff;
   --voice-codex-tint: #252e4b;
-  --voice-antigravity-ink: #3fc3d3;
-  --voice-antigravity-tint: #17383d;
   --voice-custom-ink: #c99aef;
   --voice-custom-tint: #35243f;
   --voice-claude-text: var(--voice-claude-ink);
   --voice-codex-text: var(--voice-codex-ink);
-  --voice-antigravity-text: var(--voice-antigravity-ink);
   --voice-custom-text: var(--voice-custom-ink);
   --toast-bg: #222a34;
   --toast-hover: rgb(255 255 255 / 14%);
@@ -306,15 +299,10 @@
   --hatch-b: #1b1e2a;
   --voice-claude-line: #6d3a22;
   --voice-codex-line: #3d4e80;
-  --voice-antigravity-line: #255d66;
   --voice-custom-line: #5a3b73;
 }
 
 :root {
-  --gemini-blue: #3186ff;
-  --gemini-red: #ff4641;
-  --gemini-yellow: #ffd314;
-  --gemini-green: #00b95c;
   --editor-toolbar-height: 36px;
 }
 
@@ -936,12 +924,6 @@ kbd {
 .ox-voice-range--codex {
   background-color: color-mix(in srgb, var(--voice-codex-tint) 42%, transparent);
 }
-.ox-voice-range--antigravity {
-  background-color: color-mix(in srgb, var(--voice-antigravity-tint) 42%, transparent);
-}
-.ox-voice-range--custom-acp {
-  background-color: color-mix(in srgb, var(--voice-custom-tint) 42%, transparent);
-}
 .ox-voice-range--you {
   background-color: color-mix(in srgb, var(--voice-you-tint) 42%, transparent);
 }
@@ -951,12 +933,6 @@ kbd {
 }
 .ox-voice-gutter--codex {
   border-left: 3px solid var(--voice-codex-ink);
-}
-.ox-voice-gutter--antigravity {
-  border-left: 3px solid var(--voice-antigravity-ink);
-}
-.ox-voice-gutter--custom-acp {
-  border-left: 3px solid var(--voice-custom-ink);
 }
 .ox-voice-gutter--you {
   border-left: 3px solid var(--voice-you-ink);

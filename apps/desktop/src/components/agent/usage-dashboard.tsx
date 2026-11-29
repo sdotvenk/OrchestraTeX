@@ -33,7 +33,7 @@ interface UsageDashboardProps {
   onActionsChange?: (state: UsageDashboardActions) => void;
 }
 
-const HARNESS_ORDER: AgentProviderId[] = ["claude", "codex", "antigravity", "custom-acp"];
+const HARNESS_ORDER: AgentProviderId[] = ["claude", "codex"];
 
 const DATE_PRESETS: { id: UsageDatePreset; label: string }[] = [
   { id: "today", label: "Today" },

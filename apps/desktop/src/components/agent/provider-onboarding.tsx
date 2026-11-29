@@ -67,7 +67,7 @@ export function ProviderOnboarding({
               type="button"
               onClick={onOpenSettings}
               className="btn btn-outline btn-sm inline-flex items-center gap-1"
-              title="Configure custom CLI / ACP paths"
+              title="Configure CLI paths"
             >
               <Gear className="size-3" aria-hidden="true" />
               <span>Paths</span>
@@ -138,8 +138,6 @@ export function ProviderOnboarding({
                 <div className="text-[11px] text-muted font-mono">
                   {p.id === "claude" && "Install: npm i -g @anthropic-ai/claude-code"}
                   {p.id === "codex" && "Install: npm i -g @openai/codex"}
-                  {p.id === "antigravity" && "Install: Antigravity CLI (agy) on PATH"}
-                  {p.id === "custom-acp" && "Configure custom ACP command in Settings -> Agents"}
                 </div>
               )}
 

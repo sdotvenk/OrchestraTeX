@@ -1,4 +1,10 @@
-import type { AttachmentInput, DelegateDestination, ProviderStatus, ThreadSummary } from "./types";
+import {
+  type AttachmentInput,
+  type DelegateDestination,
+  isAgentProviderId,
+  type ProviderStatus,
+  type ThreadSummary,
+} from "./types";
 
 export interface DelegateResult {
   summary: ThreadSummary;
@@ -13,7 +19,11 @@ export interface DelegateDraft extends DelegateDestination {
 
 export function delegateProviders(providers: ProviderStatus[]) {
   return providers.filter(
-    (provider) => provider.installed && provider.authenticated && provider.models.length > 0,
+    (provider) =>
+      isAgentProviderId(provider.id) &&
+      provider.installed &&
+      provider.authenticated &&
+      provider.models.length > 0,
   );
 }
 

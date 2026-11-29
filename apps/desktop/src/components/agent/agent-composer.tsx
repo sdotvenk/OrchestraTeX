@@ -407,6 +407,7 @@ export function AgentComposer({
 
   const selectMentionAction = (index: number) => {
     if (!mentionChoice) return;
+    if (index === 1 && !chosenTarget) return;
     if (index === 1 && chosenTarget) {
       setDestination(chosenTarget);
       setDelegateError(null);
@@ -789,7 +790,6 @@ export function AgentComposer({
                         <ProviderIcon
                           providerId={item.provider.id}
                           className="size-3.5 shrink-0 text-accent"
-                          brand
                         />
                       ))}
                     <span
@@ -840,7 +840,7 @@ export function AgentComposer({
                     }`}
                   >
                     <span style={{ color: voice.ink }} className="inline-flex shrink-0">
-                      <ProviderIcon providerId={p.id} className="size-3.5" brand />
+                      <ProviderIcon providerId={p.id} className="size-3.5" />
                     </span>
                     <span className="text-[12px] font-medium truncate">{p.name}</span>
                     <span className="ml-auto flex items-center gap-1.5 text-[11px] text-muted shrink-0">
@@ -1409,7 +1409,7 @@ export function AgentComposer({
                 style={{ color: (VOICE_COLORS[currentProviderId] ?? VOICE_COLORS.claude).ink }}
                 className="inline-flex shrink-0 self-center"
               >
-                <ProviderIcon providerId={currentProviderId} className="size-3.5" brand />
+                <ProviderIcon providerId={currentProviderId} className="size-3.5" />
               </span>
               <span className="hidden @[330px]:inline-flex min-w-0 items-center gap-1.5">
                 <span className="min-w-0 truncate max-w-[120px] font-medium text-foreground">

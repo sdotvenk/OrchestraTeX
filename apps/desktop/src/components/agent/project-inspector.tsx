@@ -68,8 +68,6 @@ export interface ProjectInspectorProps {
 const PROVIDER_OPTIONS: { id: AgentProviderId; label: string }[] = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
-  { id: "antigravity", label: "Antigravity" },
-  { id: "custom-acp", label: "Custom ACP" },
 ];
 
 const REPEAT_OPTIONS: { label: string; ms: number | null }[] = [

@@ -40,7 +40,7 @@ export function HarnessQuotaCard({
         <span className="ml-auto text-[11.5px] font-normal text-muted truncate">
           {provider?.account?.planType ??
             provider?.rateLimits?.planType ??
-            (isInstalled ? (provider?.transport ?? "ACP") : null)}
+            (isInstalled ? (provider?.transport ?? "CLI") : null)}
         </span>
       </div>
 

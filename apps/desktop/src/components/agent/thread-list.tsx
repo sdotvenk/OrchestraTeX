@@ -245,8 +245,6 @@ export function ThreadList({
               { id: "all", label: "All" },
               { id: "claude", label: "Claude" },
               { id: "codex", label: "Codex" },
-              { id: "antigravity", label: "Antigravity" },
-              { id: "custom-acp", label: "ACP" },
             ] as const
           ).map((f) => (
             <button

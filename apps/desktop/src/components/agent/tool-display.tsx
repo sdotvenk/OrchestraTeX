@@ -80,7 +80,7 @@ export const ToolDisplay = memo(function ToolDisplay({
   );
   const [showFullOutput, setShowFullOutput] = useState(false);
 
-  const orchestration = part.tool.startsWith("delegation.");
+  const orchestration = part.orchestrationAudit === true;
   const label = orchestration ? (part.title ?? part.tool) : part.tool;
   const summary = orchestration ? "" : getToolSummaryLabel(part, projectPath);
   const isRunning = part.status === "running";

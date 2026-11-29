@@ -14,7 +14,7 @@ function hasPercent(w: RateLimitWindow): boolean {
 
 /**
  * Picks the card's primary (5-hour) and secondary (weekly) windows. Providers that report
- * several buckets per cadence (Antigravity) show the most-used one; otherwise falls back
+ * several buckets per cadence show the most-used one; otherwise falls back
  * to the reported order, as Claude and Codex send it.
  */
 export function pickQuotaWindows(

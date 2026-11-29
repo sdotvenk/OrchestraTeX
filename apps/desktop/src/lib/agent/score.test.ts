@@ -94,6 +94,23 @@ describe("Score lanes", () => {
     expect(score.snapshot(end)).toEqual([]);
   });
 
+  it("reconciles host audit updates and ignores provider names that imitate them", () => {
+    const score = createScoreCollector();
+    const part = { ...readPart, tool: "delegation.delegate", input: {} };
+    const update = { type: "partUpdated" as const, threadId: baseThread.id, messageId: "audit" };
+    score.ingest("/paper", { ...update, part }, 100);
+    expect(score.snapshot(101)).toEqual([]);
+    score.ingest("/paper", { ...update, part: { ...part, orchestrationAudit: true } }, 102);
+    score.ingest(
+      "/paper",
+      { ...update, part: { ...part, status: "completed", orchestrationAudit: true } },
+      103,
+    );
+    expect(score.snapshot(104)).toMatchObject([
+      { kind: "orchestration", at: 102, toolStatus: "completed" },
+    ]);
+  });
+
   it("skips unsupported, pending and failed tool activity", () => {
     const score = createScoreCollector();
     for (const part of [

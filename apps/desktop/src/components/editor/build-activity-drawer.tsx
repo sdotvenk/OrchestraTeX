@@ -84,7 +84,7 @@ export function BuildActivityDrawer({
           </button>
           <div className="hidden @[520px]:flex items-center gap-3 min-w-0 flex-1 overflow-hidden">
             {threadStatuses?.slice(0, 3).map((thread, index) => {
-              const voice = VOICE_COLORS[thread.providerId] ?? VOICE_COLORS["custom-acp"];
+              const voice = VOICE_COLORS[thread.providerId] ?? VOICE_COLORS.you;
               return (
                 <span
                   key={thread.id}

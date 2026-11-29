@@ -7,9 +7,9 @@ import { HarnessQuotaCard } from "./harness-quota-card";
 
 const HOUR = 3_600_000;
 
-function antigravitySnapshot(now: number): RateLimitsSnapshot {
+function usageSnapshot(now: number): RateLimitsSnapshot {
   return {
-    providerId: "antigravity",
+    providerId: "codex",
     updatedAt: now,
     planType: null,
     creditsBalance: null,
@@ -23,15 +23,15 @@ function antigravitySnapshot(now: number): RateLimitsSnapshot {
         resetsAt: null,
       },
       {
-        id: "gemini-weekly",
-        label: "Gemini · Weekly limit",
+        id: "codex-weekly",
+        label: "Codex · Weekly limit",
         usedPercent: 62,
         windowDurationMins: 10080,
         resetsAt: now + 50 * HOUR,
       },
       {
-        id: "gemini-5h",
-        label: "Gemini · 5-hour window",
+        id: "codex-5h",
+        label: "Codex · 5-hour window",
         usedPercent: 40,
         windowDurationMins: 300,
         resetsAt: now + 2 * HOUR,
@@ -42,9 +42,9 @@ function antigravitySnapshot(now: number): RateLimitsSnapshot {
 
 function provider(rateLimits: RateLimitsSnapshot): ProviderStatus {
   return {
-    id: "antigravity",
-    name: "Antigravity",
-    transport: "acp",
+    id: "codex",
+    name: "Codex",
+    transport: "app-server",
     installed: true,
     binaryPath: null,
     version: null,
@@ -64,16 +64,16 @@ function provider(rateLimits: RateLimitsSnapshot): ProviderStatus {
 
 describe("pickQuotaWindows", () => {
   it("prefers the most-used 5-hour window, then the most-used weekly window", () => {
-    const { primary, secondary } = pickQuotaWindows(antigravitySnapshot(Date.now()));
-    expect(primary?.id).toBe("gemini-5h");
-    expect(secondary?.id).toBe("gemini-weekly");
+    const { primary, secondary } = pickQuotaWindows(usageSnapshot(Date.now()));
+    expect(primary?.id).toBe("codex-5h");
+    expect(secondary?.id).toBe("codex-weekly");
   });
 
   it("falls back to reported order when windows have no known cadence", () => {
     const { primary, secondary } = pickQuotaWindows({
-      ...antigravitySnapshot(0),
+      ...usageSnapshot(0),
       windows: [
-        { id: "a", label: "Gemini · Reported quota", usedPercent: 5 },
+        { id: "a", label: "Codex · Reported quota", usedPercent: 5 },
         { id: "b", label: "Claude · Reported quota", usedPercent: 9 },
       ],
     });
@@ -82,21 +82,21 @@ describe("pickQuotaWindows", () => {
   });
 
   it("treats a snapshot without percentages as unknown", () => {
-    expect(pickQuotaWindows({ ...antigravitySnapshot(0), windows: [] }).primary).toBeNull();
+    expect(pickQuotaWindows({ ...usageSnapshot(0), windows: [] }).primary).toBeNull();
   });
 });
 
 describe("HarnessQuotaCard", () => {
-  it("renders Antigravity 5-hour and weekly windows like Claude and Codex", () => {
+  it("renders 5-hour and weekly windows", () => {
     const html = renderToStaticMarkup(
       createElement(HarnessQuotaCard, {
-        providerId: "antigravity",
-        provider: provider(antigravitySnapshot(Date.now())),
+        providerId: "codex",
+        provider: provider(usageSnapshot(Date.now())),
       }),
     );
     expect(html).toContain("40%");
-    expect(html).toContain("of Gemini · 5-hour window");
-    expect(html).toContain("Gemini · Weekly limit</span>");
+    expect(html).toContain("of Codex · 5-hour window");
+    expect(html).toContain("Codex · Weekly limit</span>");
     expect(html).toContain("62%");
     expect(html).toMatch(/\d+h/);
     expect(html).not.toMatch(/daily quota/i);
@@ -105,9 +105,9 @@ describe("HarnessQuotaCard", () => {
   it("shows unknown quota with the reason instead of 0%", () => {
     const html = renderToStaticMarkup(
       createElement(HarnessQuotaCard, {
-        providerId: "antigravity",
+        providerId: "codex",
         provider: provider({
-          ...antigravitySnapshot(Date.now()),
+          ...usageSnapshot(Date.now()),
           windows: [],
           note: "Quota unknown: HTTP 500",
         }),

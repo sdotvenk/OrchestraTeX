@@ -103,16 +103,13 @@ const AUTHOR_FILTERS: { id: AuthorFilter; label: string }[] = [
   { id: "you", label: "You" },
   { id: "claude", label: "Claude" },
   { id: "codex", label: "Codex" },
-  { id: "antigravity", label: "Antigravity" },
-  { id: "custom", label: "Custom ACP" },
 ];
 
 const AUTHOR_DOT_CLASS: Record<CheckpointAuthorKind, string> = {
   you: "bg-foreground",
   claude: "bg-[var(--voice-claude-ink)]",
   codex: "bg-[var(--voice-codex-ink)]",
-  antigravity: "bg-[var(--voice-antigravity-ink)]",
-  custom: "bg-[var(--voice-custom-ink)]",
+  agent: "bg-[var(--voice-custom-ink)]",
 };
 
 function getErrorMessage(err: unknown): string {
@@ -369,16 +366,6 @@ export function HistoryWorkspace({
     }));
   }, [checkpoints]);
 
-  const hasCustomCheckpoints = useMemo(
-    () => parsedCheckpoints.some((item) => item.parsed.author === "custom"),
-    [parsedCheckpoints],
-  );
-
-  const visibleAuthorFilters = useMemo(
-    () => AUTHOR_FILTERS.filter((f) => f.id !== "custom" || hasCustomCheckpoints),
-    [hasCustomCheckpoints],
-  );
-
   const filteredCheckpoints = useMemo(() => {
     if (authorFilter === "all") return parsedCheckpoints;
     return parsedCheckpoints.filter((item) => item.parsed.author === authorFilter);
@@ -617,7 +604,7 @@ export function HistoryWorkspace({
         {sidebarTab === "timeline" && (
           <>
             <div className="flex flex-wrap items-center gap-1 px-0.5 py-0.5 text-[11.5px]">
-              {visibleAuthorFilters.map((filter) => (
+              {AUTHOR_FILTERS.map((filter) => (
                 <button
                   key={filter.id}
                   type="button"

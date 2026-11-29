@@ -64,18 +64,6 @@ export const VOICE_TOKENS: Record<AgentProviderId, VoiceTokenStyle> = {
     text: "var(--voice-codex-text)",
     label: "Codex",
   },
-  antigravity: {
-    ink: "var(--voice-antigravity-ink)",
-    tint: "var(--voice-antigravity-tint)",
-    text: "var(--voice-antigravity-text)",
-    label: "Antigravity",
-  },
-  "custom-acp": {
-    ink: "var(--voice-custom-ink)",
-    tint: "var(--voice-custom-tint)",
-    text: "var(--voice-custom-text)",
-    label: "Custom ACP",
-  },
 };
 
 export function computeDateRange(

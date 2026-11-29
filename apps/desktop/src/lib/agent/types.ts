@@ -1,4 +1,8 @@
-export type AgentProviderId = "claude" | "codex" | "antigravity" | "custom-acp";
+export type AgentProviderId = "claude" | "codex";
+
+export function isAgentProviderId(value: unknown): value is AgentProviderId {
+  return value === "claude" || value === "codex";
+}
 
 export type InteractionMode = "default" | "plan";
 
@@ -85,7 +89,7 @@ export interface TokenUsageSnapshot {
 export interface ProviderStatus {
   id: AgentProviderId;
   name: string;
-  transport: "cli-stream" | "app-server" | "acp" | string;
+  transport: "cli-stream" | "app-server" | string;
   installed: boolean;
   binaryPath?: string | null;
   version?: string | null;
@@ -201,6 +205,7 @@ export type AgentPart =
       id: string;
       callId: string;
       tool: string;
+      orchestrationAudit?: boolean;
       title?: string | null;
       status: "pending" | "running" | "completed" | "error" | string;
       input: Record<string, unknown>;
@@ -259,7 +264,7 @@ export interface ThreadSummary {
   messageCount: number;
   lastPreview?: string | null;
   status: ThreadStatus | string;
-  allowAgentDelegation?: boolean;
+  delegationOptIn?: boolean;
   agentDelegationSupported?: boolean;
   lastTurnCancelled?: boolean;
   queuedAgentTurns?: number;

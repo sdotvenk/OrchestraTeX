@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type {
-  AgentProviderId,
-  AgentSettings,
-  InteractionMode,
-  ProviderCustomConfig,
-  ProviderCustomSettings,
-  RuntimeMode,
+import {
+  type AgentProviderId,
+  type AgentSettings,
+  type InteractionMode,
+  isAgentProviderId,
+  type ProviderCustomConfig,
+  type ProviderCustomSettings,
+  type RuntimeMode,
 } from "./types";
 
 const AGENT_SETTINGS_KEY = "orchestratex:agent-settings:v1";
@@ -27,18 +28,6 @@ function createDefaultCustomProviders(): Record<AgentProviderId, ProviderCustomS
       customArgs: "",
       customName: "",
     },
-    antigravity: {
-      binaryPath: "",
-      customCommand: "",
-      customArgs: "",
-      customName: "",
-    },
-    "custom-acp": {
-      binaryPath: "",
-      customCommand: "",
-      customArgs: "",
-      customName: "Custom ACP Agent",
-    },
   };
 }
 
@@ -57,7 +46,7 @@ function parseCustomProviders(raw: unknown): Record<AgentProviderId, ProviderCus
     return defaults;
   }
   const rec = raw as Record<string, unknown>;
-  const providerIds: AgentProviderId[] = ["claude", "codex", "antigravity", "custom-acp"];
+  const providerIds: AgentProviderId[] = ["claude", "codex"];
   for (const id of providerIds) {
     const entry = rec[id];
     if (entry && typeof entry === "object") {
@@ -72,12 +61,6 @@ function parseCustomProviders(raw: unknown): Record<AgentProviderId, ProviderCus
     }
   }
   return defaults;
-}
-
-function isProviderId(value: unknown): value is AgentProviderId {
-  return (
-    value === "claude" || value === "codex" || value === "antigravity" || value === "custom-acp"
-  );
 }
 
 function isInteractionMode(value: unknown): value is InteractionMode {
@@ -105,7 +88,7 @@ function loadStoredAgentSettings(): AgentSettings {
       for (const [k, v] of Object.entries(
         parsed.defaultModelByProvider as Record<string, unknown>,
       )) {
-        if (isProviderId(k) && typeof v === "string") {
+        if (isAgentProviderId(k) && typeof v === "string") {
           modelMap[k] = v;
         }
       }
@@ -115,14 +98,14 @@ function loadStoredAgentSettings(): AgentSettings {
       for (const [k, v] of Object.entries(
         parsed.defaultEffortByProvider as Record<string, unknown>,
       )) {
-        if (isProviderId(k) && typeof v === "string") {
+        if (isAgentProviderId(k) && typeof v === "string") {
           effortMap[k] = v;
         }
       }
     }
 
     return {
-      defaultProvider: isProviderId(parsed.defaultProvider)
+      defaultProvider: isAgentProviderId(parsed.defaultProvider)
         ? parsed.defaultProvider
         : DEFAULT_AGENT_SETTINGS.defaultProvider,
       defaultModelByProvider: modelMap,
@@ -175,7 +158,7 @@ export function splitArgsString(raw: string): string[] {
 export function buildProviderCustomConfigs(
   settings: Pick<AgentSettings, "customProviders">,
 ): ProviderCustomConfig[] {
-  const ids: AgentProviderId[] = ["claude", "codex", "antigravity", "custom-acp"];
+  const ids: AgentProviderId[] = ["claude", "codex"];
   return ids.map((providerId) => {
     const cfg = settings.customProviders[providerId];
     return {
