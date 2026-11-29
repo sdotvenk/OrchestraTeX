@@ -1,8 +1,7 @@
 "use client";
 
-import { AnimatePresence, motion } from "framer-motion";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useRef, useState } from "react";
+import { Modal } from "./modal";
 
 interface InputDialogProps {
   title: string;
@@ -24,115 +23,49 @@ export function InputDialog({
   const [value, setValue] = useState(defaultValue);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const titleId = useId();
 
-  useEffect(() => {
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, []);
-
-  const handleConfirm = useCallback(() => {
-    if (validator) {
-      const errorMsg = validator(value);
-      if (errorMsg) {
-        setError(errorMsg);
-        return;
-      }
-    }
-    onConfirm(value);
-  }, [value, validator, onConfirm]);
-
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        handleConfirm();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        onCancel();
-      }
-    },
-    [handleConfirm, onCancel],
-  );
-
-  const handleChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      setValue(e.target.value);
-      if (error) {
-        setError(null);
-      }
-    },
-    [error],
-  );
-
-  return createPortal(
-    <AnimatePresence>
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
+  return (
+    <Modal title={title} onClose={onCancel} initialFocus={inputRef}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const message = validator?.(value);
+          if (message) {
+            setError(message);
+            return;
+          }
+          onConfirm(value);
+        }}
       >
-        {/* Backdrop */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="absolute inset-0 bg-foreground/30"
-          onClick={onCancel}
-        />
-
-        {/* Dialog */}
-        <motion.div
-          initial={{ opacity: 0, scale: 0.98, y: 6 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.98, y: 6 }}
-          transition={{ duration: 0.12 }}
-          className="relative z-10 w-full max-w-sm ox-frame rounded-[12px] bg-panel border border-border text-foreground shadow-[var(--frame-shadow)]"
-        >
-          {/* Header */}
-          <div className="px-5 py-4 border-b border-border">
-            <h3 id={titleId} className="text-[15px] font-semibold text-foreground-strong">
-              {title}
-            </h3>
-          </div>
-
-          {/* Content */}
-          <div className="px-5 py-4">
-            <input
-              ref={inputRef}
-              type="text"
-              value={value}
-              onChange={handleChange}
-              onKeyDown={handleKeyDown}
-              placeholder={placeholder}
-              className={`w-full px-3 py-2 text-[13px] rounded-[8px] border bg-panel text-foreground outline-none transition-colors ${
-                error ? "border-error focus:border-error" : "border-border-dark focus:border-accent"
-              }`}
-            />
-            {error && (
-              <motion.p
-                initial={{ opacity: 0, y: -5 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="mt-2 text-[12.5px] text-error"
-              >
-                {error}
-              </motion.p>
-            )}
-          </div>
-
-          {/* Footer */}
-          <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-border">
-            <button type="button" onClick={onCancel} className="btn btn-sm btn-secondary">
-              Cancel
-            </button>
-            <button type="button" onClick={handleConfirm} className="btn btn-sm btn-primary">
-              Confirm
-            </button>
-          </div>
-        </motion.div>
-      </div>
-    </AnimatePresence>,
-    document.body,
+        <div className="px-5 py-4">
+          <input
+            ref={inputRef}
+            type="text"
+            aria-label={placeholder || title}
+            aria-invalid={Boolean(error)}
+            value={value}
+            onChange={(event) => {
+              setValue(event.target.value);
+              setError(null);
+            }}
+            placeholder={placeholder}
+            className="w-full rounded-lg border border-border-dark bg-panel px-3 py-2 text-[13px] text-foreground focus-visible:outline-2 focus-visible:outline-accent"
+          />
+          {error && (
+            <p role="alert" className="mt-2 text-[12.5px] text-error">
+              {error}
+            </p>
+          )}
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-4">
+          <button type="button" onClick={onCancel} className="btn btn-sm btn-secondary">
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-sm btn-primary">
+            Confirm
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

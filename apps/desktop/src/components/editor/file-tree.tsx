@@ -194,7 +194,7 @@ interface FileTreeContextValue {
   mainFile?: string | null;
   gitStatusByPath?: Record<string, string>;
   errorCountByPath?: Record<string, number>;
-  onContextMenu?: (e: React.MouseEvent, node: FileNode, parentPath: string) => void;
+  onContextMenu?: (position: { x: number; y: number }, node: FileNode, parentPath: string) => void;
   onFileSelect?: (path: string) => void;
   dragState: DragState;
   onDragMouseDown?: (
@@ -281,8 +281,23 @@ function NodeRenderer({ node, style }: NodeRendererProps<ArboristFileNode>) {
     [isDirectory, node, onFileSelect, dragState.isDragging],
   );
 
+  const openRowMenu = useCallback(
+    (x: number, y: number) => {
+      onContextMenu?.({ x, y }, node.data, pathSync.dirname(node.data.path));
+    },
+    [onContextMenu, node.data],
+  );
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+        if (!onContextMenu) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const { left, bottom } = e.currentTarget.getBoundingClientRect();
+        openRowMenu(left, bottom);
+        return;
+      }
       if (e.key !== "Enter" && e.key !== " ") return;
       e.preventDefault();
       if (isDirectory) {
@@ -291,25 +306,17 @@ function NodeRenderer({ node, style }: NodeRendererProps<ArboristFileNode>) {
         onFileSelect?.(node.data.path);
       }
     },
-    [isDirectory, node, onFileSelect],
+    [isDirectory, node, onFileSelect, onContextMenu, openRowMenu],
   );
 
   const handleContextMenu = useCallback(
-    (e: React.MouseEvent) => {
+    (e: React.MouseEvent<HTMLElement>) => {
       e.preventDefault();
       e.stopPropagation();
-      const parentPath = pathSync.dirname(node.data.path);
-      onContextMenu?.(
-        e,
-        {
-          name: node.data.name,
-          path: node.data.path,
-          type: node.data.type,
-        },
-        parentPath,
-      );
+      e.currentTarget.focus();
+      openRowMenu(e.clientX, e.clientY);
     },
-    [onContextMenu, node.data],
+    [openRowMenu],
   );
 
   const handleMouseDown = useCallback(
@@ -576,7 +583,7 @@ function FileTreeInner({
 
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const [duplicateError, setDuplicateError] = useState<string | null>(null);
+  const [operationError, setOperationError] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const confirmResolverRef = useRef<((value: boolean) => void) | null>(null);
   const [inlineRename, setInlineRename] = useState<InlineRenameState | null>(null);
@@ -812,7 +819,9 @@ function FileTreeInner({
       } catch (error) {
         setInlineRename(null);
         console.error("Failed to move:", error);
-        alert(`Failed to move "${fileName}": ${error}`);
+        setOperationError(
+          `Couldn’t move ‘${fileName}’. Check that the destination folder is writable, then try again.`,
+        );
       }
     },
     [fileOperations, nodeMap, onApplyRename, onPlanRename, requestConfirm],
@@ -936,12 +945,11 @@ function FileTreeInner({
   );
 
   const handleContextMenu = useCallback(
-    (e: React.MouseEvent, node: FileNode, parentPath: string) => {
+    (position: { x: number; y: number }, node: FileNode, parentPath: string) => {
       if (!fileOperations) return;
 
       setContextMenu({
-        x: e.clientX,
-        y: e.clientY,
+        ...position,
         node,
         parentPath,
       });
@@ -1008,8 +1016,10 @@ function FileTreeInner({
             if (confirmed) {
               try {
                 await fileOperations.deletePath(nodePath);
-              } catch (error) {
-                alert(`Failed to delete: ${error}`);
+              } catch {
+                setOperationError(
+                  `Couldn’t delete ‘${nodeName}’. Check folder permissions, then try again.`,
+                );
               }
             }
           }
@@ -1114,12 +1124,12 @@ function FileTreeInner({
         items.push({
           label: "Duplicate",
           onClick: async () => {
-            setDuplicateError(null);
+            setOperationError(null);
             try {
               const duplicate = await fileOperations.duplicateFile(node.path);
               if (duplicate) onFileSelect?.(duplicate);
             } catch (error) {
-              setDuplicateError(error instanceof Error ? error.message : String(error));
+              setOperationError(error instanceof Error ? error.message : String(error));
             }
           },
         });
@@ -1212,8 +1222,10 @@ function FileTreeInner({
           if (confirmed) {
             try {
               await fileOperations?.deletePath(node.path);
-            } catch (error) {
-              alert(`Failed to delete: ${error}`);
+            } catch {
+              setOperationError(
+                `Couldn’t delete ‘${node.name}’. Check folder permissions, then try again.`,
+              );
             }
           }
         },
@@ -1334,8 +1346,8 @@ function FileTreeInner({
           await fileOperations.renamePath(dialog.node.path, newPath);
         }
         closeDialog();
-      } catch (error) {
-        alert(`Operation failed: ${error}`);
+      } catch {
+        setOperationError(`Couldn’t save ‘${value}’. Check folder permissions, then try again.`);
       }
     },
     [dialog, fileOperations, closeDialog],
@@ -1573,16 +1585,16 @@ function FileTreeInner({
         </FileTreeContext.Provider>
       </div>
 
-      {duplicateError && (
+      {operationError && (
         <div className="flex shrink-0 items-start gap-1 rounded-md bg-error-bg p-2 text-xs text-error">
           <p className="min-w-0 flex-1 wrap-break-word" role="alert">
-            {duplicateError}
+            {operationError}
           </p>
           <button
             type="button"
             aria-label="Dismiss duplicate error"
             className="rounded p-0.5 hover:bg-subtle"
-            onClick={() => setDuplicateError(null)}
+            onClick={() => setOperationError(null)}
           >
             <XIcon className="size-3" aria-hidden="true" />
           </button>

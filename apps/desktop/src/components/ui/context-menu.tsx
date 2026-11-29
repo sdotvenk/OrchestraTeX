@@ -24,6 +24,7 @@ interface ContextMenuProps {
 }
 
 export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
+  const returnFocus = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ x, y });
 
@@ -60,33 +61,29 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     setPosition({ x: adjustedX, y: adjustedY });
   }, [x, y]);
 
+  useLayoutEffect(() => {
+    returnFocus.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const target =
+      menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)") ??
+      menuRef.current?.querySelector<HTMLElement>('[role="menu"]');
+    target?.focus();
+  }, []);
+
   useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onClose();
     };
-
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleEscape);
-
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleEscape);
-    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
   }, [onClose]);
 
   const handleItemClick = useCallback(
     (item: ContextMenuItem) => {
       if (!item.disabled) {
-        item.onClick();
+        returnFocus.current?.focus();
         onClose();
+        item.onClick();
       }
     },
     [onClose],
@@ -106,13 +103,40 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
           top: `${position.y}px`,
         }}
       >
-        <div role="menu">
+        <div
+          role="menu"
+          aria-label="Actions"
+          tabIndex={-1}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" || event.key === "Tab") {
+              if (event.key === "Escape") event.preventDefault();
+              event.stopPropagation();
+              returnFocus.current?.focus();
+              onClose();
+              return;
+            }
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const buttons = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+            );
+            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            const next =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? buttons.length - 1
+                  : (index + (event.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length;
+            buttons[next]?.focus();
+          }}
+        >
           {items.map((item) => (
             <div key={item.label}>
               {item.dividerBefore && <div className="my-1 mx-1.5 h-px bg-border" />}
               <button
                 type="button"
                 role="menuitem"
+                tabIndex={-1}
                 onClick={() => handleItemClick(item)}
                 disabled={item.disabled}
                 className={`w-full flex items-center gap-2 h-7 px-2.5 rounded-[6px] text-[12.5px] text-left transition-colors whitespace-nowrap ${

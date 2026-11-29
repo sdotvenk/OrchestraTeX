@@ -1,8 +1,7 @@
 "use client";
 
-import { AnimatePresence, motion } from "framer-motion";
-import { useEffect, useId, useRef } from "react";
-import { createPortal } from "react-dom";
+import { useRef } from "react";
+import { Modal } from "./modal";
 
 interface ConfirmDialogProps {
   title: string;
@@ -21,84 +20,23 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  const titleId = useId();
-  const messageId = useId();
-  const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    confirmRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onCancel();
-      }
-      if (e.key === "Enter") {
-        e.preventDefault();
-        onConfirm();
-      }
-    };
-
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [onCancel, onConfirm]);
-
-  const dialog = (
-    <AnimatePresence>
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={messageId}
-      >
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="absolute inset-0 bg-foreground/30"
+  return (
+    <Modal title={title} description={message} onClose={onCancel} initialFocus={cancelRef}>
+      <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-4">
+        <button
+          ref={cancelRef}
+          type="button"
           onClick={onCancel}
-        />
-
-        <motion.div
-          initial={{ opacity: 0, scale: 0.98, y: 6 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.98, y: 6 }}
-          transition={{ duration: 0.12 }}
-          className="relative z-10 w-full max-w-sm ox-frame rounded-[12px] bg-panel border border-border text-foreground shadow-[var(--frame-shadow)]"
+          className="btn btn-sm btn-secondary"
         >
-          <div className="px-5 py-4 border-b border-border">
-            <h3 id={titleId} className="text-[15px] font-semibold text-foreground-strong">
-              {title}
-            </h3>
-          </div>
-
-          <div className="px-5 py-4">
-            <p id={messageId} className="text-sm text-muted whitespace-pre-line">
-              {message}
-            </p>
-          </div>
-
-          <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-border">
-            <button type="button" onClick={onCancel} className="btn btn-sm btn-secondary">
-              {cancelLabel}
-            </button>
-            <button
-              ref={confirmRef}
-              type="button"
-              onClick={onConfirm}
-              className="btn btn-sm btn-primary"
-            >
-              {confirmLabel}
-            </button>
-          </div>
-        </motion.div>
+          {cancelLabel}
+        </button>
+        <button type="button" onClick={onConfirm} className="btn btn-sm btn-primary">
+          {confirmLabel}
+        </button>
       </div>
-    </AnimatePresence>
+    </Modal>
   );
-
-  if (typeof document === "undefined") return null;
-  return createPortal(dialog, document.body);
 }

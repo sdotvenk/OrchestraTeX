@@ -15,9 +15,10 @@ import {
   TerminalWindow,
   WarningCircle,
 } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { BibEntry, LabelEntry } from "@/lib/latex";
 import type { LatexDiagnostic } from "@/lib/latex/types";
+import { Modal } from "./modal";
 
 export interface CommandPaletteItem {
   id: string;
@@ -52,13 +53,13 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const resultsId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setSelectedIndex(0);
-    requestAnimationFrame(() => inputRef.current?.focus());
   }, [open]);
 
   const allItems = useMemo<CommandPaletteItem[]>(() => {
@@ -141,14 +142,16 @@ export function CommandPalette({
     return [...map.entries()];
   }, [filtered]);
 
+  useEffect(() => {
+    if (open)
+      document
+        .getElementById(`${resultsId}-${selectedIndex}`)
+        ?.scrollIntoView({ block: "nearest" });
+  }, [open, resultsId, selectedIndex]);
+
   if (!open) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-      return;
-    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setSelectedIndex((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
@@ -188,90 +191,94 @@ export function CommandPalette({
     return <ListBullets className="size-4 text-muted shrink-0" />;
   };
 
-  let flatIdx = -1;
-
   return (
-    <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4 modal-overlay">
-      <button
-        type="button"
-        aria-label="Close command palette"
-        onClick={onClose}
-        className="fixed inset-0 cursor-default"
-      />
-      <div
-        className="relative z-10 w-full max-w-[600px] rounded-2xl border border-border bg-panel overflow-hidden modal-content"
-        style={{ boxShadow: "var(--shadow-3)" }}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Command palette"
-        onKeyDown={handleKeyDown}
-      >
-        <div className="flex items-center gap-2.5 px-4 h-12 border-b border-border">
-          <MagnifyingGlass className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setSelectedIndex(0);
-            }}
-            placeholder="Find files, \labels, @citations, or commands..."
-            className="flex-1 bg-transparent text-[14px] text-foreground placeholder:text-muted-foreground focus:outline-none"
-          />
-          <kbd>esc</kbd>
-        </div>
+    <Modal
+      title="Command palette"
+      onClose={onClose}
+      initialFocus={inputRef}
+      className="max-w-[600px]"
+    >
+      <div className="flex items-center gap-2.5 px-4 h-12 border-b border-border">
+        <MagnifyingGlass className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          aria-label="Search commands and project files"
+          aria-controls={resultsId}
+          aria-expanded="true"
+          aria-activedescendant={
+            filtered[selectedIndex] ? `${resultsId}-${selectedIndex}` : undefined
+          }
+          onKeyDown={handleKeyDown}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setSelectedIndex(0);
+          }}
+          placeholder="Find files, \labels, @citations, or commands..."
+          className="flex-1 bg-transparent text-[14px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+        />
+        <kbd>esc</kbd>
+      </div>
 
-        <div className="max-h-[380px] overflow-y-auto p-2 space-y-2">
-          {filtered.length === 0 ? (
-            <div className="py-10 text-center text-xs text-muted">No matching results.</div>
-          ) : (
-            grouped.map(([groupName, items]) => (
-              <div key={groupName}>
-                <div className="px-2.5 py-1 text-[11px] font-medium text-muted">{groupName}</div>
-                <div className="space-y-0.5">
-                  {items.map((item) => {
-                    flatIdx += 1;
-                    const idx = flatIdx;
-                    const isSelected = idx === selectedIndex;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onMouseEnter={() => setSelectedIndex(idx)}
-                        onClick={() => {
-                          onClose();
-                          item.onSelect();
-                        }}
-                        className={`w-full px-2.5 h-9 rounded-lg flex items-center gap-2.5 text-left transition-colors ${
-                          isSelected
-                            ? "bg-accent-soft text-foreground-strong"
-                            : "text-foreground hover:bg-subtle"
+      <div
+        id={resultsId}
+        role="listbox"
+        aria-label="Search results"
+        className="max-h-[380px] overflow-y-auto p-2 space-y-2"
+      >
+        {filtered.length === 0 ? (
+          <div className="py-10 text-center text-xs text-muted">No matching results.</div>
+        ) : (
+          grouped.map(([groupName, items]) => (
+            <div key={groupName}>
+              <div className="px-2.5 py-1 text-[11px] font-medium text-muted">{groupName}</div>
+              <div className="space-y-0.5">
+                {items.map((item) => {
+                  const idx = filtered.indexOf(item);
+                  const isSelected = idx === selectedIndex;
+                  return (
+                    <button
+                      key={item.id}
+                      id={`${resultsId}-${idx}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      tabIndex={-1}
+                      onMouseEnter={() => setSelectedIndex(idx)}
+                      onClick={() => {
+                        onClose();
+                        item.onSelect();
+                      }}
+                      className={`w-full px-2.5 h-9 rounded-lg flex items-center gap-2.5 text-left transition-colors ${
+                        isSelected
+                          ? "bg-accent-soft text-foreground-strong"
+                          : "text-foreground hover:bg-subtle"
+                      }`}
+                    >
+                      {renderIcon(item)}
+                      <span
+                        className={`text-[13px] truncate ${
+                          item.mono ? "font-mono text-[12.5px]" : "font-medium"
                         }`}
                       >
-                        {renderIcon(item)}
-                        <span
-                          className={`text-[13px] truncate ${
-                            item.mono ? "font-mono text-[12.5px]" : "font-medium"
-                          }`}
-                        >
-                          {item.title}
+                        {item.title}
+                      </span>
+                      {item.subtitle && (
+                        <span className="text-[11.5px] text-muted truncate flex-1">
+                          {item.subtitle}
                         </span>
-                        {item.subtitle && (
-                          <span className="text-[11.5px] text-muted truncate flex-1">
-                            {item.subtitle}
-                          </span>
-                        )}
-                        {item.shortcut && <kbd className="ml-auto shrink-0">{item.shortcut}</kbd>}
-                      </button>
-                    );
-                  })}
-                </div>
+                      )}
+                      {item.shortcut && <kbd className="ml-auto shrink-0">{item.shortcut}</kbd>}
+                    </button>
+                  );
+                })}
               </div>
-            ))
-          )}
-        </div>
+            </div>
+          ))
+        )}
       </div>
-    </div>
+    </Modal>
   );
 }

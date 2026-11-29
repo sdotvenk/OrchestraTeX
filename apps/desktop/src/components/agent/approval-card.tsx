@@ -1,7 +1,7 @@
 "use client";
 
 import { LockKey } from "@phosphor-icons/react";
-import { useCallback, useEffect, useState } from "react";
+import { type KeyboardEvent, useCallback, useRef, useState } from "react";
 import type { PendingInteraction } from "@/lib/agent/types";
 
 type ApprovalInteraction = Extract<PendingInteraction, { kind: "approval" }>;
@@ -23,43 +23,23 @@ export function ApprovalCard({
   providerLabel,
   onDecide,
 }: ApprovalCardProps) {
+  const pending = useRef(false);
   const [submitting, setSubmitting] = useState(false);
 
   const handleDecision = useCallback(
     async (decision: "allow_once" | "allow_session" | "deny", optionId?: string) => {
-      if (submitting) return;
+      if (pending.current) return;
+      pending.current = true;
       setSubmitting(true);
       try {
         await onDecide({ decision, optionId });
       } finally {
+        pending.current = false;
         setSubmitting(false);
       }
     },
-    [onDecide, submitting],
+    [onDecide],
   );
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
-      ) {
-        return;
-      }
-      const key = event.key.toLowerCase();
-      if (key === "y") {
-        event.preventDefault();
-        void handleDecision("allow_once");
-      } else if (key === "n") {
-        event.preventDefault();
-        void handleDecision("deny");
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleDecision]);
 
   const cwd =
     interaction.input &&
@@ -95,6 +75,28 @@ export function ApprovalCard({
     rawTitle.toLowerCase() === `wants to ${actionPhrase}`.toLowerCase() ||
     rawTitle.toLowerCase().includes(headerPhrase.toLowerCase());
   const title = isDuplicateTitle ? null : rawTitle;
+
+  const handleShortcut = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (
+      event.defaultPrevented ||
+      event.repeat ||
+      !(event.metaKey || event.ctrlKey) ||
+      event.altKey ||
+      event.shiftKey ||
+      event.currentTarget !== document.activeElement ||
+      event.currentTarget.closest('[hidden], [inert], [aria-hidden="true"]')
+    )
+      return;
+    const key = event.key.toLowerCase();
+    if (key !== "y" && key !== "n") return;
+    const { left, top, width, height } = event.currentTarget.getBoundingClientRect();
+    if (document.elementFromPoint(left + width / 2, top + height / 2) !== event.currentTarget)
+      return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    void handleDecision(key === "y" ? "allow_once" : "deny");
+  };
 
   return (
     <div className="@container my-2 flex flex-col gap-2 rounded-[10px] border-[1.5px] border-[var(--decision-border)] bg-[var(--decision-bg)] p-3 shadow-[var(--decision-shadow)]">
@@ -132,7 +134,7 @@ export function ApprovalCard({
         </pre>
       )}
 
-      <div className="flex items-center gap-1.5 pt-0.5 min-w-0">
+      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 min-w-0">
         {hasCustomOptions ? (
           (() => {
             let primaryUsed = false;
@@ -174,6 +176,8 @@ export function ApprovalCard({
             <button
               type="button"
               disabled={submitting}
+              aria-keyshortcuts="Meta+Y Control+Y"
+              onKeyDown={handleShortcut}
               onClick={() => void handleDecision("allow_once")}
               className="btn-primary h-[23px] rounded-[6px] px-2.5 text-[12px] font-semibold whitespace-nowrap shrink-0 inline-flex items-center justify-center disabled:opacity-50 disabled:shadow-none"
             >
@@ -182,6 +186,7 @@ export function ApprovalCard({
             <button
               type="button"
               disabled={submitting}
+              onKeyDown={handleShortcut}
               onClick={() => void handleDecision("allow_session")}
               className="h-[23px] rounded-[6px] px-2.5 text-[12px] whitespace-nowrap shrink-0 inline-flex items-center justify-center bg-panel border border-[var(--decision-border)] text-foreground-strong hover:bg-subtle disabled:opacity-50"
             >
@@ -190,6 +195,8 @@ export function ApprovalCard({
             <button
               type="button"
               disabled={submitting}
+              aria-keyshortcuts="Meta+N Control+N"
+              onKeyDown={handleShortcut}
               onClick={() => void handleDecision("deny")}
               className="btn-ghost h-[23px] rounded-[6px] px-2.5 text-[12px] whitespace-nowrap shrink-0 inline-flex items-center justify-center text-foreground hover:bg-error-bg/40 disabled:opacity-50"
             >
@@ -197,9 +204,6 @@ export function ApprovalCard({
             </button>
           </>
         )}
-        <span className="ml-auto hidden @[300px]:inline font-mono text-[11px] text-[var(--decision-muted)] shrink-0 whitespace-nowrap">
-          ⌘Y · ⌘N
-        </span>
       </div>
     </div>
   );

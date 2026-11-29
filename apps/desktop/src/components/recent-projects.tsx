@@ -3,6 +3,7 @@
 import { FolderIcon, TrashIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { formatRelativeTime } from "@/components/agent/utils";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { RecentProject } from "@/lib/recent-projects";
 
 export function RecentProjects({
@@ -70,6 +71,8 @@ export function RecentProjects({
 
       {deleteConfirmPath && (
         <ConfirmDialog
+          title="Remove recent project"
+          confirmLabel="Remove"
           message="Remove this paper from recent history?"
           onConfirm={() => {
             onRemove(deleteConfirmPath);
@@ -81,6 +84,8 @@ export function RecentProjects({
 
       {showClearConfirm && (
         <ConfirmDialog
+          title="Clear recent projects"
+          confirmLabel="Clear all"
           message="Clear all recent papers from history?"
           onConfirm={() => {
             onClearAll();
@@ -89,41 +94,6 @@ export function RecentProjects({
           onCancel={() => setShowClearConfirm(false)}
         />
       )}
-    </div>
-  );
-}
-
-function ConfirmDialog({
-  message,
-  onConfirm,
-  onCancel,
-}: {
-  message: string;
-  onConfirm: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] modal-overlay">
-      <button
-        type="button"
-        aria-label="Cancel"
-        onClick={onCancel}
-        className="fixed inset-0 cursor-default"
-      />
-      <div
-        className="relative z-10 bg-panel border border-border rounded-2xl p-5 max-w-xs w-full mx-4 modal-content"
-        style={{ boxShadow: "var(--shadow-3)" }}
-      >
-        <p className="text-[13.5px] text-foreground-strong mb-4 leading-relaxed">{message}</p>
-        <div className="flex justify-end gap-2">
-          <button type="button" onClick={onCancel} className="btn btn-secondary btn-sm">
-            Cancel
-          </button>
-          <button type="button" onClick={onConfirm} className="btn btn-primary btn-sm">
-            Remove
-          </button>
-        </div>
-      </div>
     </div>
   );
 }
