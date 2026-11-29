@@ -3,7 +3,7 @@
 import type { FileNode, GitLogEntry, GitStatus } from "@orchestratex/shared";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -130,6 +130,7 @@ const LivePdfPreview = dynamic(
 
 import {
   FilePdfIcon,
+  FolderSimpleIcon,
   GearIcon,
   GitBranchIcon,
   MagnifyingGlassIcon,
@@ -341,17 +342,43 @@ const AgentErrorBoundary = dynamic(
   { ssr: false },
 );
 
-const PANEL_SPRING = {
-  type: "spring",
-  stiffness: 400,
-  damping: 35,
-  mass: 0.8,
-} as const;
-
-const INSTANT_TRANSITION = { duration: 0 } as const;
-
 const MIN_PANEL_WIDTH = 200;
 const MAX_SIDEBAR_WIDTH = 480;
+const MINIMIZED_SIDEBAR_WIDTH = 40;
+const MIN_SOURCE_WIDTH = 360;
+const MIN_PDF_WIDTH = 280;
+const WORKSPACE_INSET = 16;
+const SIDEBAR_GAP = 8;
+const SIDEBAR_SPLITTER_WIDTH = 2;
+const PDF_SPLITTER_SPACE = 12;
+const MIN_WRITE_PANE_WIDTH = MIN_SOURCE_WIDTH + PDF_SPLITTER_SPACE;
+
+function SidebarRailButton({
+  icon: Icon,
+  label,
+  onClick,
+}: {
+  icon: typeof GearIcon;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className="group relative inline-flex size-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-subtle hover:text-foreground active:bg-accent-soft active:text-accent focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none"
+    >
+      <Icon className="size-4" aria-hidden="true" />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute left-full top-1/2 z-30 ml-2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-border bg-panel px-2 py-1 text-xs text-foreground shadow-sm group-hover:visible group-focus-visible:visible"
+      >
+        {label}
+      </span>
+    </button>
+  );
+}
 
 export default function EditorPage() {
   const editorSettings = useEditorSettings();
@@ -1119,21 +1146,41 @@ export default function EditorPage() {
 
   const threePaneAgentWidth = Math.min(Math.max(rightPanelWidth, 330), 360);
   const threePanePdfWidth = Math.min(livePreviewWidth, 420);
-  const threePaneChromeBudget = (showSidebar ? sidebarWidth + 14 : 0) + 48;
+  const workspaceWidth = windowWidth - WORKSPACE_INSET - SIDEBAR_GAP;
+  // Keep room for the source and PDF when reopening a wide sidebar on a smaller display.
+  const maxSidebarWidth = Math.max(
+    MIN_PANEL_WIDTH,
+    Math.min(
+      MAX_SIDEBAR_WIDTH,
+      workspaceWidth - SIDEBAR_SPLITTER_WIDTH - MIN_WRITE_PANE_WIDTH - MIN_PDF_WIDTH,
+    ),
+  );
+  const expandedSidebarWidth = Math.min(sidebarWidth, maxSidebarWidth);
+  const sidebarFootprint = showSidebar
+    ? expandedSidebarWidth + SIDEBAR_SPLITTER_WIDTH
+    : MINIMIZED_SIDEBAR_WIDTH;
+  const threePaneChromeBudget = sidebarFootprint + 8 + 48;
+  const writeRowWidth = workspaceWidth - sidebarFootprint;
   const canFitThreePanes =
-    windowWidth >= threePaneChromeBudget + 360 + threePaneAgentWidth + threePanePdfWidth;
+    windowWidth >=
+    threePaneChromeBudget + MIN_SOURCE_WIDTH + threePaneAgentWidth + threePanePdfWidth;
   const maxPreviewWidth = Math.max(
     0,
     Math.min(
-      Math.floor(windowWidth * 0.55),
+      Math.floor((workspaceMode === "ide" ? writeRowWidth : windowWidth) * 0.55),
       showRightPanel
-        ? Math.min(420, windowWidth - threePaneChromeBudget - 360 - threePaneAgentWidth)
-        : Infinity,
+        ? Math.min(
+            420,
+            windowWidth - threePaneChromeBudget - MIN_SOURCE_WIDTH - threePaneAgentWidth,
+          )
+        : workspaceMode === "ide"
+          ? writeRowWidth - MIN_WRITE_PANE_WIDTH
+          : Infinity,
     ),
   );
-  const minPreviewWidth = Math.min(280, maxPreviewWidth);
+  const minPreviewWidth = Math.min(MIN_PDF_WIDTH, maxPreviewWidth);
   const showLivePreviewEffective = showLivePreview && (!showRightPanel || canFitThreePanes);
-  const maxDockedWidth = Math.max(380, windowWidth - (showSidebar ? sidebarWidth : 0) - 420);
+  const maxDockedWidth = Math.max(380, windowWidth - sidebarFootprint - 420);
   const effectiveResizeRightWidth = showLivePreviewEffective
     ? threePaneAgentWidth
     : Math.min(Math.max(rightPanelWidth, 560), maxDockedWidth);
@@ -1278,7 +1325,15 @@ export default function EditorPage() {
     saveSidebar(next, sidebarWidth);
   }, [saveSidebar, showSidebar, sidebarWidth]);
 
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+  const lastHandledSearchFocus = useRef(0);
+  const focusProjectSearch = useCallback(() => {
+    setWorkspaceView("write");
+    setShowSidebar(true);
+    setSearchFocusRequest((value) => value + 1);
+  }, []);
+
   useEffect(() => {
     const openSearch = (event: KeyboardEvent) => {
       if (
@@ -1288,14 +1343,12 @@ export default function EditorPage() {
         daemon.projectPath
       ) {
         event.preventDefault();
-        setWorkspaceView("write");
-        setShowSidebar(true);
-        setSearchFocusRequest((value) => value + 1);
+        focusProjectSearch();
       }
     };
     window.addEventListener("keydown", openSearch);
     return () => window.removeEventListener("keydown", openSearch);
-  }, [daemon.projectPath]);
+  }, [daemon.projectPath, focusProjectSearch]);
 
   useEffect(() => {
     localStorage.setItem("rightPanelWidth", String(rightPanelWidth));
@@ -1460,7 +1513,7 @@ export default function EditorPage() {
     const delta = drag.latestX - drag.startX;
     if (drag.panel === "sidebar") {
       sidebarWidthRef.current = Math.min(
-        MAX_SIDEBAR_WIDTH,
+        maxSidebarWidth,
         Math.max(MIN_PANEL_WIDTH, drag.startWidth + delta),
       );
       document.documentElement.style.setProperty("--sidebar-width", `${sidebarWidthRef.current}px`);
@@ -1490,7 +1543,7 @@ export default function EditorPage() {
         String(livePreviewWidthRef.current / drag.startWidth),
       );
     }
-  }, [showLivePreviewEffective, maxDockedWidth, maxPreviewWidth, minPreviewWidth]);
+  }, [showLivePreviewEffective, maxDockedWidth, maxPreviewWidth, minPreviewWidth, maxSidebarWidth]);
 
   const startResize = useCallback(
     (panel: "sidebar" | "right" | "preview", event: React.PointerEvent<HTMLDivElement>) => {
@@ -1501,15 +1554,15 @@ export default function EditorPage() {
         previewPanelRef.current?.getBoundingClientRect().width ?? livePreviewWidth;
       const startWidth =
         panel === "sidebar"
-          ? sidebarWidth
+          ? expandedSidebarWidth
           : panel === "right"
             ? effectiveResizeRightWidth
             : actualPreviewWidth;
-      sidebarWidthRef.current = sidebarWidth;
+      sidebarWidthRef.current = expandedSidebarWidth;
       rightPanelWidthRef.current = effectiveResizeRightWidth;
       livePreviewWidthRef.current = actualPreviewWidth;
       resizeRef.current = { panel, startX: event.clientX, latestX: event.clientX, startWidth };
-      document.documentElement.style.setProperty("--sidebar-width", `${sidebarWidth}px`);
+      document.documentElement.style.setProperty("--sidebar-width", `${expandedSidebarWidth}px`);
       document.documentElement.style.setProperty(
         "--right-panel-width",
         `${effectiveResizeRightWidth}px`,
@@ -1525,7 +1578,7 @@ export default function EditorPage() {
       );
       setResizing(panel);
     },
-    [sidebarWidth, effectiveResizeRightWidth, livePreviewWidth],
+    [expandedSidebarWidth, effectiveResizeRightWidth, livePreviewWidth],
   );
 
   const handleResizeDrag = useCallback(
@@ -5003,17 +5056,21 @@ export default function EditorPage() {
                 <div className="flex items-center gap-0.5">
                   <button
                     type="button"
+                    ref={sidebarToggleRef}
                     onClick={toggleSidebar}
-                    className={`size-7 rounded-[7px] inline-flex items-center justify-center transition-colors ${
-                      showSidebar
-                        ? "text-foreground bg-subtle/80"
-                        : "text-muted hover:text-foreground hover:bg-subtle"
+                    className={`size-7 rounded-[7px] inline-flex items-center justify-center transition-colors hover:bg-subtle hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent ${
+                      showSidebar ? "text-accent bg-accent-soft" : "text-muted"
                     }`}
-                    title="Toggle sidebar (Cmd/Ctrl+\)"
-                    aria-label="Toggle Sidebar"
-                    aria-pressed={showSidebar}
+                    title={
+                      showSidebar
+                        ? "Minimize sidebar (Cmd/Ctrl+\\)"
+                        : "Expand sidebar (Cmd/Ctrl+\\)"
+                    }
+                    aria-label={showSidebar ? "Minimize sidebar" : "Expand sidebar"}
+                    aria-expanded={showSidebar}
+                    aria-controls="project-sidebar"
                   >
-                    <SidebarSimpleIcon className="size-4" />
+                    <SidebarSimpleIcon className="size-4" aria-hidden="true" />
                   </button>
 
                   <button
@@ -5231,19 +5288,13 @@ export default function EditorPage() {
               }
             >
               {isWriteView && daemon.projectPath && (
-                <AnimatePresence mode="wait">
-                  {showSidebar && (
-                    <motion.div
-                      key="sidebar-container"
-                      initial={prefersReducedMotion ? { opacity: 1 } : { x: -24, opacity: 0 }}
-                      animate={{ x: 0, opacity: 1 }}
-                      exit={prefersReducedMotion ? { opacity: 0 } : { x: -24, opacity: 0 }}
-                      transition={prefersReducedMotion ? INSTANT_TRANSITION : PANEL_SPRING}
-                      className="flex flex-shrink-0"
-                    >
+                <div id="project-sidebar" className="flex shrink-0">
+                  {showSidebar ? (
+                    <>
                       <aside
                         style={{
-                          width: resizing === "sidebar" ? "var(--sidebar-width)" : sidebarWidth,
+                          width:
+                            resizing === "sidebar" ? "var(--sidebar-width)" : expandedSidebarWidth,
                           willChange: resizing === "sidebar" ? "width" : undefined,
                         }}
                         className="flex flex-col flex-shrink-0 overflow-hidden bg-bg px-2 pt-2.5 pb-2 gap-1"
@@ -5252,6 +5303,7 @@ export default function EditorPage() {
                         <div className="flex-1 min-h-[120px] flex flex-col overflow-hidden">
                           <FileSidebarPanel
                             searchFocusRequest={searchFocusRequest}
+                            lastHandledSearchFocus={lastHandledSearchFocus}
                             projectPath={daemon.projectPath}
                             files={daemon.files}
                             selectedFile={selectedFile}
@@ -5526,9 +5578,36 @@ export default function EditorPage() {
                           }`}
                         />
                       </div>
-                    </motion.div>
+                    </>
+                  ) : (
+                    <aside
+                      aria-label="Minimized project sidebar"
+                      className="flex shrink-0 flex-col items-center gap-1 py-1"
+                      style={{ width: MINIMIZED_SIDEBAR_WIDTH }}
+                    >
+                      <SidebarRailButton
+                        icon={FolderSimpleIcon}
+                        label="Show project files"
+                        onClick={() => {
+                          toggleSidebar();
+                          sidebarToggleRef.current?.focus();
+                        }}
+                      />
+                      <SidebarRailButton
+                        icon={MagnifyingGlassIcon}
+                        label="Find in project"
+                        onClick={focusProjectSearch}
+                      />
+                      <div className="mt-auto">
+                        <SidebarRailButton
+                          icon={GearIcon}
+                          label="Settings"
+                          onClick={() => setShowLatexSettings(true)}
+                        />
+                      </div>
+                    </aside>
                   )}
-                </AnimatePresence>
+                </div>
               )}
 
               {isAgentsView && workspaceMode === "chat" && !showChatPdf && (
@@ -5580,7 +5659,7 @@ export default function EditorPage() {
                   <div
                     className={
                       isWriteView
-                        ? "flex-1 min-w-[360px] w-0 flex flex-col overflow-hidden ox-frame"
+                        ? "flex-1 min-w-[360px] w-0 flex flex-col overflow-hidden ox-frame rounded-xl!"
                         : "hidden"
                     }
                   >
@@ -5801,7 +5880,8 @@ export default function EditorPage() {
                                   maxPreviewWidth,
                                   Math.max(
                                     minPreviewWidth,
-                                    width + (event.key === "ArrowLeft" ? 10 : -10),
+                                    Math.min(maxPreviewWidth, width) +
+                                      (event.key === "ArrowLeft" ? 10 : -10),
                                   ),
                                 ),
                               );
@@ -5828,8 +5908,13 @@ export default function EditorPage() {
                                 : showRightPanel
                                   ? threePanePdfWidth
                                   : livePreviewWidth,
+                            maxWidth: isWriteView
+                              ? `min(55%, max(0px, calc(100% - ${MIN_WRITE_PANE_WIDTH}px)))`
+                              : undefined,
                           }}
-                          className="relative flex-shrink-0 min-w-0 max-w-[55%] h-full rounded-[10px] border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)]"
+                          className={`relative flex-shrink-0 min-w-0 max-w-[55%] h-full border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)] ${
+                            isWriteView ? "rounded-xl" : "rounded-[10px]"
+                          }`}
                         >
                           {isAgentsView &&
                             workspaceMode === "chat" &&

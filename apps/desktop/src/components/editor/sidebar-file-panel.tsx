@@ -10,7 +10,7 @@ import {
   XIcon,
 } from "@phosphor-icons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { type ComponentProps, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { EditorErrorBoundary } from "@/components/editor/editor-error-boundary";
 import { type FileOperations, FileTree, type FileVoiceDot } from "@/components/editor/file-tree";
 import { createSearchPattern } from "@/lib/editor/project-search";
@@ -28,6 +28,7 @@ type FileSidebarPanelProps = Pick<
   | "activeProviderId"
 > & {
   searchFocusRequest: number;
+  lastHandledSearchFocus: RefObject<number>;
   projectPath: string | null;
   files: FileNode[];
   selectedFile?: string;
@@ -44,6 +45,7 @@ type FileSidebarPanelProps = Pick<
 
 export function FileSidebarPanel({
   searchFocusRequest,
+  lastHandledSearchFocus,
   projectPath,
   files,
   selectedFile,
@@ -61,7 +63,6 @@ export function FileSidebarPanel({
   const [searchQuery, setSearchQuery] = useState("");
   const [searchError, setSearchError] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const lastHandledFocusRequest = useRef(searchFocusRequest);
   const [regex, setRegex] = useState(false);
   const [matchCase, setMatchCase] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
@@ -166,12 +167,12 @@ export function FileSidebarPanel({
   }, [pattern, files, projectPath, readFile, searchQuery, regex, matchCase, wholeWord]);
 
   useEffect(() => {
-    if (shouldFocusSearch(lastHandledFocusRequest.current, searchFocusRequest)) {
-      lastHandledFocusRequest.current = searchFocusRequest;
+    if (shouldFocusSearch(lastHandledSearchFocus.current, searchFocusRequest)) {
+      lastHandledSearchFocus.current = searchFocusRequest;
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     }
-  }, [searchFocusRequest]);
+  }, [lastHandledSearchFocus, searchFocusRequest]);
 
   if (!projectPath) {
     return (
