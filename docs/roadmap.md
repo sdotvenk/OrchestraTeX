@@ -239,6 +239,7 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 | G2 | Diff and subagent tabs; per-turn checkpoints; "start a new thread from here" | sol |
 | G3 | Opt-in project memory with propose/accept flow | terra |
 | I | Live-PDF comments with Address now / Queue / Run batch | sol |
+| O | Agent-facing orchestration (T3 parity): the parent thread's agent can delegate children, send messages, steer running turns, check status, read results, wait and cancel, via a provider-agnostic tool layer with the same approvals and checkout rules as the UI | sol |
 | I4 | Automatic comment resolution: agents resolve addressed comments by id (with a note); turn completion tied to the dispatched comments; user can reopen | sol |
 | J | Proposal previews (scratch compile) and sandboxed HTML artifacts | sol |
 | F | Agent-made graphics (TikZ, pgfplots, or SVG/PDF from sandbox tools) into `figures/` with `\includegraphics`; can preview via J | terra |
