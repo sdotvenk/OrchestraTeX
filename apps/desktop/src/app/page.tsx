@@ -8,6 +8,12 @@ import Image from "next/image";
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentDraftInjection } from "@/components/agent/agent-composer";
+import {
+  ChatScoreDock,
+  SCORE_DOCK_DEFAULT_HEIGHT,
+  SCORE_DOCK_MAX_HEIGHT,
+  SCORE_DOCK_MIN_HEIGHT,
+} from "@/components/agent/chat-score-dock";
 import { ChatThreadList } from "@/components/agent/chat-thread-list";
 import { ProviderIcon } from "@/components/agent/icons";
 import { OrchestrationSidebar } from "@/components/agent/orchestration-sidebar";
@@ -531,8 +537,13 @@ export default function EditorPage() {
   const [windowWidth, setWindowWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1440,
   );
+  const [windowHeight, setWindowHeight] = useState(900);
   useEffect(() => {
-    const onResize = () => setWindowWidth(window.innerWidth);
+    const onResize = () => {
+      setWindowWidth(window.innerWidth);
+      setWindowHeight(window.innerHeight);
+    };
+    onResize();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -1090,7 +1101,33 @@ export default function EditorPage() {
     }
   }, [daemon.files, latexSettings.settings.mainFile, latexSettings, texFiles]);
 
-  const [chatScoreVisible, setChatScoreVisible] = useState(false);
+  const [chatScorePreference, setChatScorePreference] = useState<boolean | null>(null);
+  const [chatScoreHeight, setChatScoreHeight] = useState(SCORE_DOCK_DEFAULT_HEIGHT);
+  const [chatScoreDock, setChatScoreDock] = useState<HTMLDivElement | null>(null);
+  const chatScoreVisible = chatScorePreference ?? !compactAgents;
+  const maxChatScoreHeight = Math.max(
+    SCORE_DOCK_MIN_HEIGHT,
+    Math.min(SCORE_DOCK_MAX_HEIGHT, Math.floor(windowHeight * 0.42)),
+  );
+  const chatScoreButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const visible = sessionStorage.getItem("chat-score-visible");
+    const height = Number(sessionStorage.getItem("chat-score-height"));
+    if (visible !== null) setChatScorePreference(visible === "true");
+    if (height >= SCORE_DOCK_MIN_HEIGHT && height <= SCORE_DOCK_MAX_HEIGHT)
+      setChatScoreHeight(height);
+  }, []);
+  const toggleChatScore = useCallback(() => {
+    const next = !chatScoreVisible;
+    if (!next && chatScoreDock?.parentElement?.contains(document.activeElement))
+      chatScoreButton.current?.focus();
+    setChatScorePreference(next);
+    sessionStorage.setItem("chat-score-visible", String(next));
+  }, [chatScoreDock, chatScoreVisible]);
+  const resizeChatScore = useCallback((height: number) => {
+    setChatScoreHeight(height);
+    sessionStorage.setItem("chat-score-height", String(height));
+  }, []);
   const score = useScore(
     daemon.projectPath,
     agent.threads,
@@ -4027,6 +4064,12 @@ export default function EditorPage() {
         return;
       }
 
+      if (isMod && e.shiftKey && !e.altKey && key === "j" && topBar.surface === "chat") {
+        e.preventDefault();
+        toggleChatScore();
+        return;
+      }
+
       // Toggle Live PDF Preview: Cmd/Ctrl+P
       if (isMod && !e.shiftKey && key === "p" && (topBar.compile || topBar.surface === "chat")) {
         e.preventDefault();
@@ -4057,6 +4100,7 @@ export default function EditorPage() {
     topBar.surface,
     workspaceMode,
     toggleChatPdf,
+    toggleChatScore,
   ]);
 
   // Escape leaves Usage & limits, returning to Home or the workspace it was opened from.
@@ -5889,14 +5933,28 @@ export default function EditorPage() {
                             >
                               <SidebarSimpleIcon className="size-4" aria-hidden="true" />
                             </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm whitespace-nowrap"
-                              onClick={toggleChatPdf}
-                              aria-pressed={showChatPdf}
-                            >
-                              {showChatPdf ? "Hide PDF" : "Show PDF"}
-                            </button>
+                            <div className="ml-auto flex items-center gap-1">
+                              <button
+                                ref={chatScoreButton}
+                                type="button"
+                                className="btn btn-ghost btn-sm whitespace-nowrap"
+                                aria-controls="chat-score-dock"
+                                aria-expanded={chatScoreVisible}
+                                aria-keyshortcuts="Meta+Shift+J Control+Shift+J"
+                                title={`Score (${modShift}J)`}
+                                onClick={toggleChatScore}
+                              >
+                                Score
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm whitespace-nowrap"
+                                onClick={toggleChatPdf}
+                                aria-pressed={showChatPdf}
+                              >
+                                {showChatPdf ? "Hide PDF" : "Show PDF"}
+                              </button>
+                            </div>
                           </div>
                           {commentControls}
                         </>
@@ -5917,7 +5975,7 @@ export default function EditorPage() {
                             start: score.start,
                             end: score.end,
                           }}
-                          onScoreVisibilityChange={setChatScoreVisible}
+                          scoreDock={chatScoreDock}
                           onOpenIdeScoreThread={async (threadId) => {
                             if (!(await agent.loadThread(threadId))) return;
                             changeWorkspaceMode("ide");
@@ -6282,6 +6340,16 @@ export default function EditorPage() {
                     </div>
                   )}
                 </div>
+
+                {isAgentsView && workspaceMode === "chat" && (
+                  <ChatScoreDock
+                    open={chatScoreVisible}
+                    height={chatScoreHeight}
+                    maxHeight={maxChatScoreHeight}
+                    onHeightChange={resizeChatScore}
+                    contentRef={setChatScoreDock}
+                  />
+                )}
 
                 {/* LaTeX Install Prompt */}
                 {isWriteView &&

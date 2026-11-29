@@ -76,7 +76,7 @@ export const ScoreDrawer = memo(function ScoreDrawer({
 }) {
   const [expandedMark, setExpandedMark] = useState<string | null>(null);
   const visibleLanes = useMemo(() => capScoreLanes(lanes), [lanes]);
-  const row = chat ? "h-12" : "h-[26px]";
+  const row = chat ? "h-8" : "h-[26px]";
   const label = chat ? "w-[clamp(9rem,40%,14rem)]" : "w-[200px]";
   const span = Math.max(1, end - start);
 
@@ -87,7 +87,7 @@ export const ScoreDrawer = memo(function ScoreDrawer({
     for (const mark of lane.marks) {
       const last = groups.at(-1);
       const first = last?.[0];
-      if (last && first && position(mark) - position(first) < (chat ? 7 : 3)) last.push(mark);
+      if (last && first && position(mark) - position(first) < 3) last.push(mark);
       else groups.push([mark]);
     }
     return { lane, groups, positions: lane.marks.map(position) };

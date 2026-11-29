@@ -151,6 +151,22 @@ try {
   assert.equal(second[1].threadId, "demo-1");
   assert.equal(second[1].response.decision, "deny");
 
+  const score = button("Score");
+  assert.equal(await score.getAttribute("aria-expanded"), "false");
+  await score.focus();
+  await page.keyboard.press("Control+Shift+j");
+  const splitter = page.getByRole("separator", { name: "Resize Score" });
+  await splitter.waitFor();
+  assert.equal(await splitter.getAttribute("aria-valuenow"), "200");
+  await splitter.focus();
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await splitter.getAttribute("aria-valuenow"), "216");
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("chat-score-height")), "216");
+  await page.keyboard.press("Control+Shift+j");
+  await splitter.waitFor({ state: "hidden" });
+  assert.equal(await score.evaluate((element) => element === document.activeElement), true);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("chat-score-visible")), "false");
+
   await button("Home").click();
   await page.getByRole("searchbox").fill("Keyboard");
   const clear = button("Clear");

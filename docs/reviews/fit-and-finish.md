@@ -138,3 +138,7 @@ Findings are numbered in the order of the review tables above. The audit baselin
 | 36 | Primary buttons and focus | Fixed now. Removed the offset shadow, unified variant focus rings and made IDE Send secondary. |
 | 37 | Toast announcements | Fixed now. Toasts announce through status or alert, use semantic colors and keep actionable messages available for dismissal. |
 | 38 | Shared focus and loading motion | Fixed now. Shared inputs use an accent ring, decorative spinners are hidden from assistive technology and loading motion respects reduced motion. |
+
+### Chat Score follow-up
+
+Score now opens in a dock beneath the conversation and PDF. It starts at 200 px and defaults to collapsed below 1180 px. The Score control and Cmd/Ctrl+Shift+J toggle it. Drag the splitter or use the arrow keys to resize it, with Home and End moving to the height limits. The open state and height are saved for the current window session. Filtering and opening the associated turn in Diff still use the shared Score timeline.

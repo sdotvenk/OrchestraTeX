@@ -20,11 +20,11 @@ export function ChatScore({
   );
 
   return (
-    <div role="tabpanel" aria-label="Score" className="min-h-0 flex-1 overflow-auto px-3 py-3">
+    <div className="px-3 pb-2">
       <div className="flex flex-wrap items-center justify-between gap-2 px-2">
         <span className="text-xs text-muted">Last 15 minutes</span>
         <select
-          aria-label="Score scope"
+          aria-label="Filter agent activity"
           className="btn-secondary min-w-0 max-w-full rounded-lg px-2 py-1 text-xs"
           value={activeThreadId ? scope : "project"}
           onChange={(event) => setScope(event.target.value)}
@@ -36,7 +36,6 @@ export function ChatScore({
         </select>
       </div>
       <ScoreDrawer chat lanes={scopedLanes} start={start} end={end} onMark={onMark} />
-      <p className="px-2 text-[11px] text-muted">● Edit · □ Read · ◆ Build · Lock for approval</p>
     </div>
   );
 }
