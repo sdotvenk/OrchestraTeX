@@ -16,7 +16,6 @@ import { FigurePreviewChip } from "./figure-preview-chip";
 import { ProviderIcon } from "./icons";
 import { MarkdownText } from "./markdown-text";
 import { PlanApprovalCard } from "./plan-approval-card";
-import { MemoryProposal } from "./project-memory";
 import { QuestionCard } from "./question-card";
 import { ToolDisplay } from "./tool-display";
 import { formatRelativeTime, toRelativeProjectPath } from "./utils";
@@ -315,14 +314,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
             return (
               <div key={part.id}>
                 {parseMemoryProposals(part.text).map((segment) =>
-                  segment.type === "proposal" && !isStreaming ? (
-                    <MemoryProposal
-                      key={`${part.id}-${segment.offset}`}
-                      projectPath={projectPath}
-                      text={segment.text}
-                      identity={`${message.id}:${part.id}:${segment.offset}`}
-                    />
-                  ) : segment.type === "text" ? (
+                  segment.type === "text" ? (
                     <MarkdownText
                       key={`${part.id}-${segment.offset}`}
                       text={segment.text}

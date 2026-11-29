@@ -1,12 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { describe, expect, it, vi } from "vitest";
 import {
+  acceptContextFile,
   acceptReviewedMemory,
   appendMemory,
   approvedFirstTurnPrompt,
+  discardContextChanges,
+  INSTRUCTIONS_PATH,
+  MEMORY_PATH,
   memoryPrompt,
   parseMemoryProposals,
+  projectInstructionsPrompt,
   readApprovedMemory,
+  readContextFile,
   saveMemoryProposal,
 } from "./index";
 
@@ -87,12 +93,63 @@ it("excludes external memory across reads and never trusts it through a proposal
       memory: null,
       needsReview: true,
     });
+    await expect(readContextFile("/paper", MEMORY_PATH)).resolves.toEqual({
+      current: "injected notes",
+      previous: "original project notes",
+      needsReview: true,
+    });
+    await expect(discardContextChanges("/paper", MEMORY_PATH, "outdated preview")).rejects.toThrow(
+      "changed",
+    );
+    await discardContextChanges("/paper", MEMORY_PATH, "injected notes");
+    expect(disk).toBe("original project notes");
+    expect((await approvedFirstTurnPrompt("/paper", "Delegate brief")).text).toContain(
+      "original project notes",
+    );
+    disk = null;
+    await expect(readApprovedMemory("/paper")).resolves.toEqual({
+      memory: null,
+      needsReview: true,
+    });
+    await discardContextChanges("/paper", MEMORY_PATH, null);
+    expect(disk).toBe("original project notes");
+    disk = "reviewed update";
     await expect(acceptReviewedMemory("/paper", "outdated preview")).rejects.toThrow("changed");
     await acceptReviewedMemory("/paper", disk);
     await saveMemoryProposal("/paper", "accepted addition");
     await expect(readApprovedMemory("/paper")).resolves.toEqual({
       memory: disk,
       needsReview: false,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shares only approved instructions and skips unreadable context", async () => {
+  const store = new Map<string, string>([["orchestratex:memory-enabled:/paper", "true"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+  });
+  let disk = "Use British spelling";
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    expect(command).toBe("read_review_file");
+    expect(args).toMatchObject({ path: INSTRUCTIONS_PATH });
+    return disk as Awaited<ReturnType<typeof invoke>>;
+  });
+  try {
+    await expect(projectInstructionsPrompt("/paper", "hello")).resolves.toBe("hello");
+    await acceptContextFile("/paper", INSTRUCTIONS_PATH, disk);
+    await expect(projectInstructionsPrompt("/paper", "hello")).resolves.toContain(disk);
+    disk = "external edit";
+    await expect(projectInstructionsPrompt("/paper", "hello")).resolves.toBe("hello");
+    vi.mocked(invoke).mockRejectedValue(new Error("Path unavailable"));
+    await expect(projectInstructionsPrompt("/paper", "hello")).resolves.toBe("hello");
+    await expect(approvedFirstTurnPrompt("/paper", "hello")).resolves.toMatchObject({
+      text: "hello",
+      needsReview: true,
     });
   } finally {
     vi.unstubAllGlobals();

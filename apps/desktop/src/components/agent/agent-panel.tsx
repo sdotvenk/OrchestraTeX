@@ -28,7 +28,7 @@ import { AgentComposer, type AgentDraftInjection } from "./agent-composer";
 import { ChatTurnDiff } from "./chat-turn-diff";
 import { MessageTimeline } from "./message-timeline";
 import { formatShortPath } from "./orchestration-types";
-import { ProjectMemory } from "./project-memory";
+import { ProjectContext } from "./project-context";
 import { ProviderOnboarding } from "./provider-onboarding";
 import { TasksDisplay } from "./tasks-display";
 import { ThreadList } from "./thread-list";
@@ -115,6 +115,9 @@ export const AgentPanel = memo(function AgentPanel({
   const projectFiles = useMemo(() => flattenFileNodes(files, projectPath), [files, projectPath]);
 
   const activeThread = agent.activeThread;
+  const contextControl = projectPath && !readOnly && (
+    <ProjectContext key={projectPath} projectPath={projectPath} thread={activeThread} />
+  );
   const activeThreadId = activeThread?.summary.id ?? null;
   const parentThreadId = activeThread?.summary.parentThreadId ?? null;
   const parentThread = parentThreadId
@@ -401,6 +404,7 @@ export const AgentPanel = memo(function AgentPanel({
               <span className="ml-auto font-mono min-w-0 shrink-[4] truncate">
                 {shortProjectPath}
               </span>
+              {contextControl}
             </div>
           </>
         ) : mode === "docked" && threePane ? (
@@ -420,6 +424,7 @@ export const AgentPanel = memo(function AgentPanel({
               {activeThread?.summary.title ?? "New thread"}
             </button>
             <span className="ml-auto text-[11.5px] text-muted shrink-0">{providerDisplayName}</span>
+            {contextControl}
             {onOpenWorkspace && (
               <button
                 type="button"
@@ -444,7 +449,7 @@ export const AgentPanel = memo(function AgentPanel({
             )}
           </div>
         ) : (
-          <div className="h-10 px-4 border-b border-border/70 flex items-center gap-2 bg-panel shrink-0">
+          <div className="@container h-10 px-4 border-b border-border/70 flex items-center gap-2 bg-panel shrink-0">
             <span
               className="size-2 rounded-full shrink-0"
               style={{ backgroundColor: activeVoice.ink }}
@@ -453,11 +458,12 @@ export const AgentPanel = memo(function AgentPanel({
             <span className="font-semibold text-[13px] text-foreground-strong truncate">
               {activeThread?.summary.title ?? "New thread"}
             </span>
-            <span className="border border-border rounded px-1.5 font-mono text-[10.5px] text-muted shrink-0">
+            <span className="hidden @min-[340px]:inline border border-border rounded px-1.5 font-mono text-[10.5px] text-muted shrink-0">
               {activeThread?.summary.workspaceBranch ?? "main"}
             </span>
 
             <div className="ml-auto flex items-center gap-0.5 shrink-0">
+              {contextControl}
               {onDockInWrite && (
                 <button
                   type="button"
@@ -573,11 +579,6 @@ export const AgentPanel = memo(function AgentPanel({
           </div>
         )}
 
-        {mode === "workspace" && (
-          <div className="border-b border-border px-3">
-            <ProjectMemory projectPath={projectPath} onOpen={onFileClick} />
-          </div>
-        )}
         {/* Body View */}
         {view === "threads" ? (
           <ThreadList

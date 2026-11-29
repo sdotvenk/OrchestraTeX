@@ -14,7 +14,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { platform } from "@tauri-apps/plugin-os";
 import { useCallback, useEffect, useId, useState } from "react";
 import { ProviderIcon } from "@/components/agent/icons";
-import { ProjectMemory } from "@/components/agent/project-memory";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Select,
@@ -53,8 +52,6 @@ import {
 import { checkForUpdate, RELEASES_URL, type UpdateCheckResult } from "@/lib/update";
 
 interface LaTeXSettingsDialogProps {
-  projectPath?: string | null;
-  onOpenProjectMemory?: (path: string) => void;
   workspaceMode?: WorkspaceMode;
   onChangeWorkspaceMode?: (mode: WorkspaceMode) => void;
   open: boolean;
@@ -387,8 +384,6 @@ function AdvancedBuildSettings({
 }
 
 export function LaTeXSettingsDialog({
-  projectPath = null,
-  onOpenProjectMemory,
   workspaceMode = "ide",
   onChangeWorkspaceMode,
   open,
@@ -1423,10 +1418,6 @@ export function LaTeXSettingsDialog({
               value="agents"
               className="mx-3 min-h-0 overflow-y-auto rounded-xl border border-border bg-panel px-4 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
-              <section className="py-3" aria-label="Project memory">
-                <h3 className={AGENT_HEADING}>Project memory</h3>
-                <ProjectMemory projectPath={projectPath} onOpen={onOpenProjectMemory} />
-              </section>
               <section className="py-3" aria-label="Detected agent CLIs">
                 <div className="mb-1 flex items-center justify-between gap-3">
                   <h3 className={AGENT_HEADING}>Detected agent CLIs</h3>

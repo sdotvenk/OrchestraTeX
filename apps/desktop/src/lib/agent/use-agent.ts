@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { approvedFirstTurnPrompt } from "@/lib/memory";
+import { approvedFirstTurnPrompt, projectInstructionsPrompt } from "@/lib/memory";
 import type {
   AgentProviderId,
   AgentSettings,
@@ -577,12 +577,15 @@ export function useAgent({
     ) => {
       const targetProject = projectPathRef.current;
       if (!targetProject) return;
+      const outgoing = await projectInstructionsPrompt(targetProject, content);
+      if (targetProject !== projectPathRef.current)
+        throw new Error("The project changed before the message was sent");
       await invoke("agent_steer_turn", {
         projectPath: targetProject,
         threadId,
-        content,
+        content: outgoing,
         attachments: attachments.length > 0 ? attachments : undefined,
-        displayText: opts?.displayText,
+        displayText: opts?.displayText ?? (outgoing !== content ? content : undefined),
         displayLabel: opts?.displayLabel,
       });
     },
@@ -600,13 +603,16 @@ export function useAgent({
       if (!targetProject) return;
       setState((prev) => ({ ...prev, sending: true, error: null }));
       try {
+        const outgoing = await projectInstructionsPrompt(targetProject, content);
+        if (targetProject !== projectPathRef.current)
+          throw new Error("The project changed before the message was sent");
         await invoke("agent_send_message", {
           projectPath: targetProject,
           threadId,
-          content,
+          content: outgoing,
           reviewMessageId: opts?.reviewMessageId,
           attachments: attachments.length > 0 ? attachments : undefined,
-          displayText: opts?.displayText,
+          displayText: opts?.displayText ?? (outgoing !== content ? content : undefined),
           displayLabel: opts?.displayLabel,
         });
       } catch (err) {
@@ -754,35 +760,17 @@ export function useAgent({
         return;
       }
 
-      let outgoing = finalText;
-      let memoryWasTruncated = false;
-      let memoryNeedsReview = false;
-      if (thread.messages.length === 0) {
-        try {
-          const result = await approvedFirstTurnPrompt(targetProject, finalText);
-          outgoing = result.text;
-          memoryWasTruncated = result.truncated;
-          memoryNeedsReview = result.needsReview;
-        } catch (error) {
-          setState((prev) => ({
-            ...prev,
-            error: `Could not read project memory: ${String(error)}`,
-          }));
-          if (opts?.requireIdle) throw error;
-          return;
-        }
-      }
+      const outgoing =
+        thread.messages.length === 0
+          ? (await approvedFirstTurnPrompt(targetProject, finalText)).text
+          : finalText;
       if (targetProject !== projectPathRef.current) {
         throw new Error("The project changed before the message was sent");
       }
-      await dispatchMessageToThread(thread.summary.id, outgoing, attachments, opts);
-      if (memoryNeedsReview || memoryWasTruncated)
-        setState((prev) => ({
-          ...prev,
-          error: memoryNeedsReview
-            ? "Project memory was skipped. Review and accept the memory file in Project Memory."
-            : "Project memory was truncated to 8 KB for this thread.",
-        }));
+      await dispatchMessageToThread(thread.summary.id, outgoing, attachments, {
+        ...opts,
+        displayText: opts?.displayText ?? (outgoing !== finalText ? finalText : undefined),
+      });
     },
     [
       compactThread,

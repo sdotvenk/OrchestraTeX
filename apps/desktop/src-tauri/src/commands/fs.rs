@@ -517,7 +517,9 @@ pub async fn read_review_file(
     thread_id: Option<String>,
 ) -> Result<Option<String>, String> {
     let limit = match path.as_str() {
-        ".orchestratex/comments.json" | ".orchestratex/memory.md" => 1024 * 1024,
+        ".orchestratex/comments.json"
+        | ".orchestratex/memory.md"
+        | ".orchestratex/instructions.md" => 1024 * 1024,
         path if is_comment_source(path) => 2 * 1024 * 1024,
         _ => return Err("Invalid review file path".into()),
     };
@@ -553,7 +555,7 @@ pub async fn write_review_file(
     const LIMIT: u64 = 1024 * 1024;
     if !matches!(
         path.as_str(),
-        ".orchestratex/comments.json" | ".orchestratex/memory.md"
+        ".orchestratex/comments.json" | ".orchestratex/memory.md" | ".orchestratex/instructions.md"
     ) || content.len() as u64 > LIMIT
     {
         return Err("Invalid review file path or size".into());

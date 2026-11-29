@@ -106,7 +106,7 @@ import {
 import { documentStart, filterFigureFiles } from "@/lib/latex/quick-insert";
 import { planRenameReferences } from "@/lib/latex/rename-references";
 import type { LatexDiagnostic, MainFileDetectionResult, SynctexResult } from "@/lib/latex/types";
-import { approvedFirstTurnPrompt } from "@/lib/memory";
+import { approvedFirstTurnPrompt, projectInstructionsPrompt } from "@/lib/memory";
 import { pathSync, pathsEqual } from "@/lib/path";
 import { projectDataTrust, readReviewFile, writeReviewFile } from "@/lib/project-data/trust";
 import { useRecentProjects } from "@/lib/recent-projects";
@@ -3370,14 +3370,8 @@ export default function EditorPage() {
     if (!activeWorkspaceThread) throw new Error("Open a parent thread");
     const settings = agentSettings.settings;
     const { projectPath, id: parentThreadId } = activeWorkspaceThread;
-    const {
-      text: brief,
-      truncated,
-      needsReview,
-    } = await approvedFirstTurnPrompt(projectPath, prompt);
-    if (needsReview)
-      toast("Review project memory before it can be shared with this delegate.", "info");
-    if (truncated) toast("Project memory was truncated to 8 KB.", "info");
+    const { text } = await approvedFirstTurnPrompt(projectPath, prompt);
+    const brief = await projectInstructionsPrompt(projectPath, text);
     await invoke<AgentThread>("agent_delegate_thread", {
       projectPath,
       parentThreadId,
@@ -6648,11 +6642,6 @@ export default function EditorPage() {
       )}
 
       <LaTeXSettingsDialog
-        projectPath={daemon.projectPath}
-        onOpenProjectMemory={(path) => {
-          setShowLatexSettings(false);
-          handleAgentsWorkspaceFileClick(path);
-        }}
         key={showLatexSettings ? settingsInitialTab : "closed"}
         open={showLatexSettings}
         onClose={() => setShowLatexSettings(false)}
