@@ -78,6 +78,7 @@ interface AgentPanelProps {
   latestBuildLogExcerpt?: string | null;
   spellCheck?: boolean;
   onClose?: () => void;
+  chatHasGit?: boolean;
   beforeChatMutation?: (dir: string) => void;
   onChatFilesChanged?: () => void;
   onPreviewPdf?: (dir: string, threadId: string, checkpointId: string) => void;
@@ -116,6 +117,7 @@ export const AgentPanel = memo(function AgentPanel({
   latestBuildLogExcerpt = null,
   spellCheck = true,
   onClose,
+  chatHasGit,
   beforeChatMutation,
   onChatFilesChanged,
   onPreviewPdf,
@@ -150,6 +152,12 @@ export const AgentPanel = memo(function AgentPanel({
   const selectedTab = tabSelection?.threadId === activeThreadId ? tabSelection : null;
   const chatTab = selectedTab?.tab ?? "conversation";
   const setChatTab = (tab: ChatTab) => setTabSelection({ tab, threadId: activeThreadId });
+  useEffect(() => {
+    if (!draftInjection) return;
+    setView("chat");
+    setTabSelection(null);
+  }, [draftInjection]);
+
   const openScoreMark = async (mark: ScoreMark) => {
     setScoreError(null);
     if (!mark.threadId) {
@@ -707,6 +715,7 @@ export const AgentPanel = memo(function AgentPanel({
               <ChatTurnDiff
                 key={selectedTab?.markId ?? activeThread.summary.id}
                 thread={activeThread}
+                hasGit={chatHasGit}
                 scoreTurnId={selectedTab?.turnId}
                 open={chatTab === "diff"}
                 beforeMutation={beforeChatMutation}

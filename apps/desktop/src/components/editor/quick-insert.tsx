@@ -102,7 +102,7 @@ export function QuickInsert({
           aria-label="Quick insert"
           ref={dialogRef}
           tabIndex={-1}
-          className="absolute left-0 top-full z-50 mt-1 w-72 max-h-96 overflow-auto rounded-lg border border-border bg-panel p-2 shadow-[var(--shadow-2)]"
+          className="absolute left-0 top-full z-50 mt-1 w-72 max-w-[calc(100vw-2rem)] max-h-96 overflow-auto rounded-lg border border-border bg-panel p-2 shadow-[var(--shadow-2)]"
         >
           {menu !== "insert" && (
             <button type="button" className={button} onClick={() => open("insert")}>
@@ -179,7 +179,7 @@ export function QuickInsert({
             <>
               {bibFiles.length === 0 ? (
                 <p className="px-2 text-xs text-muted">
-                  No .bib files found in this project. Add one to insert citations.
+                  Add a bibliography file to insert citations.
                 </p>
               ) : bibEntries.length === 0 ? (
                 <p className="px-2 text-xs text-muted">No bibliography entries found.</p>

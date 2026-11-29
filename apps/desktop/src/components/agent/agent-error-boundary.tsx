@@ -39,10 +39,13 @@ export class AgentErrorBoundary extends Component<
         <div className="h-full w-full flex flex-col items-center justify-center p-4 bg-background text-center space-y-3">
           <WarningCircle className="size-7 text-error" aria-hidden="true" />
           <div className="space-y-1">
-            <div className="text-xs font-mono uppercase tracking-wider font-semibold">
-              Agent Panel Crashed
-            </div>
-            <p className="text-xs text-muted max-w-xs break-words">{this.state.message}</p>
+            <p role="alert" className="text-sm font-semibold">
+              Chat couldn’t load
+            </p>
+            <details className="text-xs text-muted">
+              <summary className="cursor-pointer">Error details</summary>
+              <p className="max-w-xs wrap-anywhere">{this.state.message}</p>
+            </details>
           </div>
           <button
             type="button"
@@ -50,9 +53,9 @@ export class AgentErrorBoundary extends Component<
               this.setState({ hasError: false, message: "" });
               this.props.onReset?.();
             }}
-            className="btn btn-primary btn-sm"
+            className="btn btn-secondary btn-sm"
           >
-            Recover Panel
+            Retry
           </button>
         </div>
       );

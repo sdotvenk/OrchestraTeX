@@ -282,7 +282,7 @@ export const MarkdownText = memo(function MarkdownText({
       },
       th({ children }: { children?: ReactNode }) {
         return (
-          <th className="text-left px-2.5 py-1.5 border-b border-border bg-surface-secondary font-mono text-[11px] uppercase tracking-wider">
+          <th className="text-left px-2.5 py-1.5 border-b border-border bg-surface-secondary text-[11px] font-semibold">
             {children}
           </th>
         );

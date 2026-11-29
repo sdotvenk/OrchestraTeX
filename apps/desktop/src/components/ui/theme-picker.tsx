@@ -17,7 +17,7 @@ function ThemePreview({ dark }: { dark: boolean }) {
     >
       <span className="flex items-center justify-between">
         <span className="h-1 w-1/3 rounded-full bg-[var(--text)] opacity-65" />
-        <span className="h-1 w-1/6 rounded-full bg-[var(--primary-offset)]" />
+        <span className="h-1 w-1/6 rounded-full bg-[var(--brand-accent)]" />
       </span>
       <span className="grid min-h-0 flex-1 grid-cols-[1fr_2fr] gap-1">
         <span className="flex flex-col gap-1 rounded-sm border border-[var(--line)] bg-[var(--panel)] p-1">

@@ -337,7 +337,7 @@ export function UsageDashboard({
               {groupedBreakdown.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-6 text-center font-sans text-[12px] text-muted">
-                    {loading ? "Loading usage…" : "No usage recorded for this scope."}
+                    {loading ? "Loading usage…" : "No usage in this date range."}
                   </td>
                 </tr>
               ) : (
@@ -349,7 +349,7 @@ export function UsageDashboard({
 
               {result && groupedBreakdown.length > 0 && (
                 <tr className="font-semibold text-foreground">
-                  <td className="py-2 pr-2 text-left font-sans">All harnesses</td>
+                  <td className="py-2 pr-2 text-left font-sans">All agents</td>
                   <td className="py-2 px-2">{formatNullableTokens(result.total.inputTokens)}</td>
                   <td className="py-2 px-2">
                     {formatNullableTokens(result.total.cacheReadTokens)}

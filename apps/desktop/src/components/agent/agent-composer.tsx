@@ -1,7 +1,16 @@
 "use client";
 
 import type { FileNode } from "@orchestratex/shared";
-import { ArrowUp, CaretDown, FileText, Microphone, Plus, Stop, X } from "@phosphor-icons/react";
+import {
+  ArrowUp,
+  CaretDown,
+  FileText,
+  Microphone,
+  Plus,
+  SlidersHorizontal,
+  Stop,
+  X,
+} from "@phosphor-icons/react";
 import Image from "next/image";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { buildFigurePrompt, type FigureKind } from "@/lib/agent/figure-prompt";
@@ -169,8 +178,7 @@ export function AgentComposer({
   const pendingAttachmentCount = useRef(0);
   const [activePopoverIdx, setActivePopoverIdx] = useState(0);
   const [dismissedPopoverKey, setDismissedPopoverKey] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [settingsMenu, setSettingsMenu] = useState<"model" | "options" | null>(null);
   const [accessMenuOpen, setAccessMenuOpen] = useState(false);
   const [includeBuildLog, setIncludeBuildLog] = useState(false);
 
@@ -179,12 +187,13 @@ export function AgentComposer({
   const dictation = useSystemDictation(focusComposer);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const modelButtonRef = useRef<HTMLButtonElement>(null);
+  const optionsButtonRef = useRef<HTMLButtonElement>(null);
   const menuId = useId();
   const closeSettings = useCallback(() => {
-    setSettingsOpen(false);
-    settingsButtonRef.current?.focus();
-  }, []);
+    setSettingsMenu(null);
+    (settingsMenu === "model" ? modelButtonRef : optionsButtonRef).current?.focus();
+  }, [settingsMenu]);
 
   const adjustTextareaHeight = useCallback(() => {
     const el = textareaRef.current;
@@ -195,12 +204,16 @@ export function AgentComposer({
 
   // Close settings popover on outside click or Escape
   useEffect(() => {
-    if (!settingsOpen) return;
+    if (!settingsMenu) return;
     menuRef.current?.querySelector("button")?.focus();
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (!menuRef.current?.contains(target) && !settingsButtonRef.current?.contains(target)) {
-        setSettingsOpen(false);
+      if (
+        !menuRef.current?.contains(target) &&
+        !modelButtonRef.current?.contains(target) &&
+        !optionsButtonRef.current?.contains(target)
+      ) {
+        setSettingsMenu(null);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
@@ -212,7 +225,7 @@ export function AgentComposer({
       document.removeEventListener("mousedown", handleOutside);
       window.removeEventListener("keydown", handleEsc);
     };
-  }, [closeSettings, settingsOpen]);
+  }, [closeSettings, settingsMenu]);
 
   // Inject external selection as a connected context chip (or plain draft)
   useEffect(() => {
@@ -433,7 +446,7 @@ export function AgentComposer({
       onRemoveSelectedLineRange?.();
       setDismissedPopoverKey(null);
       setActivePopoverIdx(0);
-      setSettingsOpen(false);
+      setSettingsMenu(null);
       requestAnimationFrame(() => adjustTextareaHeight());
 
       try {
@@ -618,216 +631,206 @@ export function AgentComposer({
         </div>
       )}
 
-      {/* Consolidated Thread Settings Popover */}
-      {settingsOpen && (
+      {settingsMenu && (
         <div
           id={menuId}
           ref={menuRef}
-          className="absolute bottom-full left-3 mb-2 w-[330px] max-w-[calc(100%-24px)] max-h-[min(440px,55dvh)] overflow-y-auto z-40 ox-popover p-1.5"
+          className={`absolute bottom-full mb-2 w-[330px] max-w-[calc(100%-24px)] max-h-[min(440px,55dvh)] overflow-y-auto z-40 ox-popover p-1.5 ${settingsMenu === "model" ? "right-3" : "left-3"}`}
           role="dialog"
-          aria-label="Thread settings"
+          aria-label={settingsMenu === "model" ? "Agent and model" : "Thread settings"}
         >
-          {/* Harness */}
-          <div className="ox-sec px-2.5 pt-1.5 pb-1">Harness</div>
-          {providers.map((p) => {
-            const isCurrentProvider = p.id === currentProviderId;
-            const availability = !p.installed ? "Not found" : !p.authenticated ? "Sign in" : null;
-            const voice = VOICE_COLORS[p.id] ?? VOICE_COLORS.claude;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={isCurrentProvider}
-                onClick={() => void onChangeProvider(p.id)}
-                className={`w-full h-[30px] px-2.5 rounded-[6px] flex items-center gap-2 text-left transition-colors ${
-                  isCurrentProvider
-                    ? "bg-subtle text-foreground-strong"
-                    : "hover:bg-subtle text-foreground"
-                }`}
-              >
-                <span style={{ color: voice.ink }} className="inline-flex shrink-0">
-                  <ProviderIcon providerId={p.id} className="size-3.5" brand />
-                </span>
-                <span className="text-[12px] font-medium truncate">{p.name}</span>
-                <span className="ml-auto flex items-center gap-1.5 text-[11px] text-muted shrink-0">
-                  {availability && <span>{availability}</span>}
-                  {isCurrentProvider && (
-                    <span
-                      className="font-mono text-[12px] text-foreground-strong"
-                      aria-hidden="true"
-                    >
-                      ✓
-                    </span>
-                  )}
-                </span>
-              </button>
-            );
-          })}
-
-          <div className="my-1 mx-1.5 h-px bg-border" />
-
-          {/* Model (compact collapsible) */}
-          {models.length > 0 && (
-            <div>
-              <button
-                type="button"
-                aria-expanded={modelMenuOpen}
-                onClick={() => setModelMenuOpen((open) => !open)}
-                className="w-full h-[30px] px-2.5 rounded-[6px] flex items-center justify-between gap-2 text-[12px] text-foreground hover:bg-subtle transition-colors"
-              >
-                <span>Model</span>
-                <span className="text-foreground-strong truncate">
-                  {modelLabel} {modelMenuOpen ? "▾" : "▸"}
-                </span>
-              </button>
-              {modelMenuOpen && (
-                <div className="mt-0.5 mb-1 pl-2 space-y-0.5 max-h-36 overflow-y-auto">
-                  {models.map((m) => {
-                    const isSelected = m.id === currentModel;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        aria-pressed={isSelected}
-                        onClick={() => {
-                          void onChangeModel(m.id);
-                          setModelMenuOpen(false);
-                        }}
-                        className={`w-full h-[28px] px-2.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[12px] transition-colors ${
-                          isSelected
-                            ? "bg-subtle text-foreground-strong font-medium"
-                            : "text-foreground hover:bg-subtle"
-                        }`}
-                      >
-                        <span className="truncate">{m.name}</span>
-                        {isSelected && <span className="font-mono text-[11px]">✓</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Effort */}
-          {supportedEfforts.length > 0 && (
-            <div className="h-[30px] px-2.5 flex items-center justify-between gap-2">
-              <span className="text-[12px] text-foreground shrink-0">Effort</span>
-              <div className="inline-flex p-0.5 rounded-[7px] bg-sunken gap-0.5">
-                {supportedEfforts.map((eff) => (
+          {settingsMenu === "model" ? (
+            <>
+              <div className="px-2.5 pt-1.5 pb-1 text-xs font-medium text-muted">Agent</div>
+              {providers.map((p) => {
+                const isCurrentProvider = p.id === currentProviderId;
+                const availability = !p.installed
+                  ? "Not found"
+                  : !p.authenticated
+                    ? "Sign in"
+                    : null;
+                const voice = VOICE_COLORS[p.id] ?? VOICE_COLORS.claude;
+                return (
                   <button
-                    key={eff}
+                    key={p.id}
                     type="button"
-                    aria-pressed={currentEffort === eff}
-                    onClick={() => void onChangeEffort(eff)}
-                    className={`px-2 py-0.5 rounded-[5px] text-[11px] font-medium capitalize transition-colors ${
-                      currentEffort === eff
-                        ? "bg-panel text-foreground-strong shadow-xs"
-                        : "text-muted hover:text-foreground"
+                    aria-pressed={isCurrentProvider}
+                    onClick={() => void onChangeProvider(p.id)}
+                    className={`w-full h-[30px] px-2.5 rounded-[6px] flex items-center gap-2 text-left transition-colors ${
+                      isCurrentProvider
+                        ? "bg-subtle text-foreground-strong"
+                        : "hover:bg-subtle text-foreground"
                     }`}
                   >
-                    {eff === "medium" ? "Med" : eff}
+                    <span style={{ color: voice.ink }} className="inline-flex shrink-0">
+                      <ProviderIcon providerId={p.id} className="size-3.5" brand />
+                    </span>
+                    <span className="text-[12px] font-medium truncate">{p.name}</span>
+                    <span className="ml-auto flex items-center gap-1.5 text-[11px] text-muted shrink-0">
+                      {availability && <span>{availability}</span>}
+                      {isCurrentProvider && (
+                        <span
+                          className="font-mono text-[12px] text-foreground-strong"
+                          aria-hidden="true"
+                        >
+                          ✓
+                        </span>
+                      )}
+                    </span>
                   </button>
-                ))}
-              </div>
-            </div>
-          )}
+                );
+              })}
 
-          {/* Mode: Build / Plan */}
-          <div className="h-[30px] px-2.5 flex items-center justify-between gap-2">
-            <span className="text-[12px] text-foreground">Mode</span>
-            <div className="inline-flex p-0.5 rounded-[7px] bg-sunken gap-0.5">
-              {(["default", "plan"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={interactionMode === m}
-                  onClick={() => void onChangeInteractionMode(m)}
-                  className={`px-2.5 py-0.5 rounded-[5px] text-[11px] font-medium transition-colors ${
-                    interactionMode === m
-                      ? "bg-panel text-foreground-strong shadow-xs"
-                      : "text-muted hover:text-foreground"
-                  }`}
-                >
-                  {m === "plan" ? "Plan" : "Build"}
-                </button>
-              ))}
-            </div>
-          </div>
+              <div className="my-1 mx-1.5 h-px bg-border" />
 
-          {/* Access (compact collapsible) */}
-          <div>
-            <button
-              type="button"
-              aria-expanded={accessMenuOpen}
-              onClick={() => setAccessMenuOpen((open) => !open)}
-              className="w-full h-[30px] px-2.5 rounded-[6px] flex items-center justify-between gap-2 text-[12px] text-foreground hover:bg-subtle transition-colors"
-            >
-              <span>Access</span>
-              <span className="text-foreground-strong truncate">
-                {runtimeLabel} {accessMenuOpen ? "▾" : "▸"}
-              </span>
-            </button>
-            {accessMenuOpen && (
-              <div className="mt-0.5 mb-1 pl-2 space-y-0.5">
-                {RUNTIME_OPTIONS.map((opt) => {
-                  const selected = runtimeMode === opt.id;
-                  return (
+              {models.length > 0 && (
+                <>
+                  <div className="px-2.5 pb-1 text-xs font-medium text-muted">Model</div>
+                  <div className="space-y-0.5">
+                    {models.map((model) => (
+                      <button
+                        key={model.id}
+                        type="button"
+                        aria-pressed={model.id === currentModel}
+                        className={`flex h-7 w-full items-center justify-between gap-2 rounded-md px-2.5 text-left text-xs ${model.id === currentModel ? "bg-accent-soft" : "hover:bg-subtle"}`}
+                        onClick={() => {
+                          void onChangeModel(model.id);
+                          closeSettings();
+                        }}
+                      >
+                        <span className="truncate">{model.name}</span>
+                        {model.id === currentModel && <span aria-hidden="true">✓</span>}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              {/* Effort */}
+              {supportedEfforts.length > 0 && (
+                <div className="h-[30px] px-2.5 flex items-center justify-between gap-2">
+                  <span className="text-[12px] text-foreground shrink-0">Effort</span>
+                  <div className="inline-flex p-0.5 rounded-[7px] bg-sunken gap-0.5">
+                    {supportedEfforts.map((eff) => (
+                      <button
+                        key={eff}
+                        type="button"
+                        aria-pressed={currentEffort === eff}
+                        onClick={() => void onChangeEffort(eff)}
+                        className={`px-2 py-0.5 rounded-[5px] text-[11px] font-medium capitalize transition-colors ${
+                          currentEffort === eff
+                            ? "bg-panel text-foreground-strong shadow-xs"
+                            : "text-muted hover:text-foreground"
+                        }`}
+                      >
+                        {eff}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Mode: Build / Plan */}
+              <div className="h-[30px] px-2.5 flex items-center justify-between gap-2">
+                <span className="text-[12px] text-foreground">Mode</span>
+                <div className="inline-flex p-0.5 rounded-[7px] bg-sunken gap-0.5">
+                  {(["default", "plan"] as const).map((m) => (
                     <button
-                      key={opt.id}
+                      key={m}
                       type="button"
-                      aria-pressed={selected}
-                      onClick={() => {
-                        void onChangeRuntimeMode(opt.id);
-                        setAccessMenuOpen(false);
-                      }}
-                      className={`w-full h-[28px] px-2.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[12px] transition-colors ${
-                        selected
-                          ? "bg-subtle text-foreground-strong font-medium"
-                          : "text-foreground hover:bg-subtle"
+                      aria-pressed={interactionMode === m}
+                      onClick={() => void onChangeInteractionMode(m)}
+                      className={`px-2.5 py-0.5 rounded-[5px] text-[11px] font-medium transition-colors ${
+                        interactionMode === m
+                          ? "bg-panel text-foreground-strong shadow-xs"
+                          : "text-muted hover:text-foreground"
                       }`}
                     >
-                      <span className="truncate">{opt.label}</span>
-                      {selected && <span className="font-mono text-[11px]">✓</span>}
+                      {m === "plan" ? "Plan" : "Build"}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
-            )}
-          </div>
 
-          {/* Workspace */}
-          {onOpenWorkspace && (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenWorkspace();
-                closeSettings();
-              }}
-              className="w-full h-[30px] px-2.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[12px] text-foreground hover:bg-subtle transition-colors"
-            >
-              <span>Workspace</span>
-              <span className="text-foreground-strong truncate">{workspaceLabel ?? "Local"} ▸</span>
-            </button>
-          )}
-
-          {/* Compact context */}
-          {onCompactContext && (
-            <>
-              <div className="my-1 mx-1.5 h-px bg-border" />
-              <button
-                type="button"
-                onClick={() => {
-                  void onCompactContext();
-                  closeSettings();
-                }}
-                className="w-full h-[30px] px-2.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[12px] text-foreground hover:bg-subtle transition-colors"
-              >
-                <span>Compact context</span>
-                {compactLabel && (
-                  <span className="font-mono text-[11.5px] text-muted">{compactLabel}</span>
+              {/* Access (compact collapsible) */}
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={accessMenuOpen}
+                  onClick={() => setAccessMenuOpen((open) => !open)}
+                  className="w-full h-[30px] px-2.5 rounded-[6px] flex items-center justify-between gap-2 text-[12px] text-foreground hover:bg-subtle transition-colors"
+                >
+                  <span>Permissions</span>
+                  <span className="text-foreground-strong truncate">
+                    {runtimeLabel} {accessMenuOpen ? "▾" : "▸"}
+                  </span>
+                </button>
+                {accessMenuOpen && (
+                  <div className="mt-0.5 mb-1 pl-2 space-y-0.5">
+                    {RUNTIME_OPTIONS.map((opt) => {
+                      const selected = runtimeMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => {
+                            void onChangeRuntimeMode(opt.id);
+                            setAccessMenuOpen(false);
+                          }}
+                          className={`w-full h-[28px] px-2.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[12px] transition-colors ${
+                            selected
+                              ? "bg-subtle text-foreground-strong font-medium"
+                              : "text-foreground hover:bg-subtle"
+                          }`}
+                        >
+                          <span className="truncate">{opt.label}</span>
+                          {selected && <span className="font-mono text-[11px]">✓</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
-              </button>
+              </div>
+
+              {/* Workspace */}
+              {onOpenWorkspace && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenWorkspace();
+                    closeSettings();
+                  }}
+                  className="w-full h-[30px] px-2.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[12px] text-foreground hover:bg-subtle transition-colors"
+                >
+                  <span>Workspace</span>
+                  <span className="text-foreground-strong truncate">
+                    {workspaceLabel ?? "Local"} ▸
+                  </span>
+                </button>
+              )}
+
+              {/* Compact context */}
+              {onCompactContext && (
+                <>
+                  <div className="my-1 mx-1.5 h-px bg-border" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onCompactContext();
+                      closeSettings();
+                    }}
+                    className="w-full h-[30px] px-2.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[12px] text-foreground hover:bg-subtle transition-colors"
+                  >
+                    <span>Compact context</span>
+                    {compactLabel && (
+                      <span className="font-mono text-[11.5px] text-muted">{compactLabel}</span>
+                    )}
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -1051,6 +1054,22 @@ export function AgentComposer({
         <div className="@container flex items-center gap-1.5 pt-1 min-w-0">
           {/* Left: Compact Model · Effort chip + Attach */}
           <div className="flex items-center gap-1 min-w-0 flex-1">
+            <button
+              ref={optionsButtonRef}
+              type="button"
+              aria-label="Thread settings"
+              title="Thread settings"
+              aria-haspopup="dialog"
+              aria-expanded={settingsMenu === "options"}
+              aria-controls={settingsMenu === "options" ? menuId : undefined}
+              onClick={() => {
+                if (settingsMenu !== "options") onAgentInteraction();
+                setSettingsMenu(settingsMenu === "options" ? null : "options");
+              }}
+              className="btn-ghost inline-flex size-7 shrink-0 items-center justify-center rounded-lg"
+            >
+              <SlidersHorizontal className="size-4" aria-hidden="true" />
+            </button>
             {chatMode && (
               <button
                 type="button"
@@ -1107,20 +1126,20 @@ export function AgentComposer({
           <div className="ml-auto flex min-w-0 items-center gap-2">
             {usageTrigger}
             <button
-              ref={settingsButtonRef}
+              ref={modelButtonRef}
               type="button"
               aria-haspopup="dialog"
-              aria-controls={settingsOpen ? menuId : undefined}
-              aria-expanded={settingsOpen}
+              aria-controls={settingsMenu === "model" ? menuId : undefined}
+              aria-expanded={settingsMenu === "model"}
               onClick={() => {
-                if (!settingsOpen) onAgentInteraction();
-                setSettingsOpen(!settingsOpen);
+                if (settingsMenu !== "model") onAgentInteraction();
+                setSettingsMenu(settingsMenu === "model" ? null : "model");
               }}
               className={`h-7 px-1.5 @[270px]:px-2.5 rounded-[7px] bg-subtle inline-flex items-center gap-1.5 text-[12px] transition-colors min-w-0 ${
-                settingsOpen ? "ring-[1.5px] ring-foreground" : "hover:bg-sunken"
+                settingsMenu === "model" ? "ring-1 ring-accent" : "hover:bg-sunken"
               }`}
-              title={`${providerObj?.name ?? currentProviderId} · ${modelLabel}${currentEffort ? ` · ${currentEffort}` : ""} · ${interactionMode === "plan" ? "Plan" : "Build"} · ${runtimeLabel}`}
-              aria-label={`Thread settings: ${modelLabel}${currentEffort ? `, ${currentEffort}` : ""}, ${interactionMode === "plan" ? "Plan" : "Build"}, ${runtimeLabel}`}
+              title={`${providerObj?.name ?? currentProviderId} · ${modelLabel}`}
+              aria-label={`Agent and model: ${modelLabel}`}
             >
               <span
                 style={{ color: (VOICE_COLORS[currentProviderId] ?? VOICE_COLORS.claude).ink }}
@@ -1132,16 +1151,6 @@ export function AgentComposer({
                 <span className="min-w-0 truncate max-w-[120px] font-medium text-foreground">
                   {modelLabel}
                 </span>
-                {currentEffort && (
-                  <>
-                    <span className="text-muted shrink-0" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="shrink-0 whitespace-nowrap text-[11.5px] text-muted capitalize">
-                      {currentEffort === "medium" ? "Med" : currentEffort}
-                    </span>
-                  </>
-                )}
               </span>
               <CaretDown className="size-2.5 opacity-75 shrink-0" aria-hidden="true" />
             </button>
@@ -1197,7 +1206,6 @@ export function AgentComposer({
         <span>@ file</span>
         <span>/ command</span>
         <span>⇧↵ newline</span>
-        <span>⌘. stop</span>
       </div>
 
       {/* Image Lightbox Preview */}

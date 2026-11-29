@@ -477,7 +477,7 @@ export function LaTeXSettingsDialog({
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[9999] bg-shadow/35 backdrop-blur-[2px]" />
         <Dialog.Content
-          className="fixed left-1/2 top-1/2 z-[9999] flex max-h-[90dvh] w-[90vw] max-w-[576px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border-dark bg-bg shadow-[var(--shadow-3)]"
+          className="fixed left-1/2 top-1/2 z-[9999] flex max-h-[90dvh] w-[90vw] max-w-[576px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-dark bg-bg shadow-[var(--shadow-3)]"
           onPointerDownOutside={(e) => e.preventDefault()}
         >
           {/* Header */}

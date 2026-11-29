@@ -18,7 +18,7 @@ export function OrchestraTeXWordmark({ prominent = false }: { prominent?: boolea
         />
         <path
           d="M6 1l8 14"
-          stroke="var(--primary-offset)"
+          stroke="var(--brand-accent)"
           strokeWidth={prominent ? 2.2 : 2.4}
           strokeLinecap="round"
         />

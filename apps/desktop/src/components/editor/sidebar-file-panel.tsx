@@ -137,7 +137,7 @@ export function FileSidebarPanel({
             worker.onmessage = (event: MessageEvent<typeof results>) => resolve(event.data);
             const fail = () => {
               failed = true;
-              if (!cancelled) setSearchError("Project search failed.");
+              if (!cancelled) setSearchError("Couldn’t search this project. Try again.");
               resolve([]);
             };
             worker.onerror = fail;

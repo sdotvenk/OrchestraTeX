@@ -136,6 +136,16 @@ try {
   await page.keyboard.press("Control+y");
   assert.deepEqual(await page.evaluate(() => window.testDecisions), []);
 
+  await page.evaluate(() => {
+    const cover = document.createElement("div");
+    cover.id = "approval-cover";
+    cover.style.cssText = "position: fixed; inset: 0; z-index: 100000";
+    document.body.append(cover);
+  });
+  await page.keyboard.press("Control+y");
+  assert.deepEqual(await page.evaluate(() => window.testDecisions), []);
+  await page.evaluate(() => document.getElementById("approval-cover")?.remove());
+
   await page.keyboard.press("Control+y");
   const first = await page.evaluate(() => window.testDecisions);
   assert.equal(first.length, 1);

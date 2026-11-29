@@ -356,9 +356,28 @@ export function ProjectContext({
               </section>
             )}
             {(error || readError) && (
-              <p role="alert" className="text-xs text-error">
-                {error || "Could not read project context."}
-              </p>
+              <div className="space-y-1 text-xs text-error">
+                <p role="alert">
+                  {error
+                    ? "Couldn’t save project context. Try again."
+                    : "Couldn’t read project context."}
+                </p>
+                {error && (
+                  <details>
+                    <summary className="cursor-pointer">Error details</summary>
+                    <p className="wrap-anywhere">{error}</p>
+                  </details>
+                )}
+                {readError && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void refresh()}
+                  >
+                    Try again
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </Dialog.Content>

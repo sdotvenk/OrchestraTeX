@@ -97,6 +97,7 @@
   --accent-soft: #e6ebef;
   --accent-muted: #526685;
   --accent-dark: #303f56;
+  --brand-accent: var(--lux-tangerine);
   --primary-bg: var(--lux-ink);
   --primary-bg-hover: #30364e;
   --primary-text: #fcfaf5;
@@ -179,6 +180,7 @@
   --accent-soft: #303747;
   --accent-muted: #b2bfd4;
   --accent-dark: #c7d1e2;
+  --brand-accent: #ff7a3d;
   --primary-bg: #f2ede2;
   --primary-bg-hover: #fffaf0;
   --primary-text: #14161f;

@@ -385,6 +385,16 @@ export const LivePdfPreview = memo(function LivePdfPreview({
       {/* Unified 44px PDF Header Strip */}
       <div className="@container h-11 px-2.5 border-b border-border bg-bg flex items-center gap-1.5 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          {enableComments && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm shrink-0 whitespace-nowrap"
+              disabled={!projectPath || compileStatus === "compiling"}
+              onClick={onCompile}
+            >
+              Compile
+            </button>
+          )}
           <div
             ref={compileMenuRef}
             className="relative inline-flex shrink-0 items-center whitespace-nowrap"
@@ -429,7 +439,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                 }}
                 className="ox-popover absolute left-0 top-full mt-1.5 w-[264px] p-1.5 z-50 text-[12.5px]"
               >
-                {compileStatus !== "compiling" && (
+                {!enableComments && compileStatus !== "compiling" && (
                   <button
                     type="button"
                     role="menuitem"

@@ -1254,20 +1254,22 @@ export default function EditorPage() {
   const canFitThreePanes =
     windowWidth >=
     threePaneChromeBudget + MIN_SOURCE_WIDTH + threePaneAgentWidth + threePanePdfWidth;
-  const maxPreviewWidth = Math.max(
-    0,
-    Math.min(
-      Math.floor((workspaceMode === "ide" ? writeRowWidth : windowWidth) * 0.55),
-      showRightPanel
-        ? Math.min(
-            420,
-            windowWidth - threePaneChromeBudget - MIN_SOURCE_WIDTH - threePaneAgentWidth,
-          )
-        : workspaceMode === "ide"
-          ? writeRowWidth - MIN_WRITE_PANE_WIDTH
-          : Infinity,
-    ),
-  );
+  const chatPreviewRowWidth = workspaceWidth - (showChatThreads ? 230 + 8 : 0);
+  const maxPreviewWidth =
+    workspaceMode === "chat"
+      ? Math.floor(chatPreviewRowWidth * (compactAgents ? 0.42 : 0.55))
+      : Math.max(
+          0,
+          Math.min(
+            Math.floor(writeRowWidth * 0.55),
+            showRightPanel
+              ? Math.min(
+                  420,
+                  windowWidth - threePaneChromeBudget - MIN_SOURCE_WIDTH - threePaneAgentWidth,
+                )
+              : writeRowWidth - MIN_WRITE_PANE_WIDTH,
+          ),
+        );
   const minPreviewWidth = Math.min(MIN_PDF_WIDTH, maxPreviewWidth);
   const showLivePreviewEffective = showLivePreview && (!showRightPanel || canFitThreePanes);
   const maxDockedWidth = Math.max(0, writeRowWidth - MIN_WRITE_PANE_WIDTH - 16);
@@ -5976,6 +5978,7 @@ export default function EditorPage() {
                             end: score.end,
                           }}
                           scoreDock={chatScoreDock}
+                          chatHasGit={(activeWorktreePath ? worktreeGitStatus : gitStatus)?.isRepo}
                           onOpenIdeScoreThread={async (threadId) => {
                             if (!(await agent.loadThread(threadId))) return;
                             changeWorkspaceMode("ide");
@@ -6093,9 +6096,9 @@ export default function EditorPage() {
                             width:
                               resizing === "preview"
                                 ? "var(--preview-panel-width)"
-                                : showRightPanel
+                                : isWriteView && showRightPanel
                                   ? threePanePdfWidth
-                                  : livePreviewWidth,
+                                  : Math.min(livePreviewWidth, maxPreviewWidth),
                             maxWidth: isWriteView
                               ? `min(55%, max(0px, calc(100% - ${MIN_WRITE_PANE_WIDTH}px)))`
                               : compactAgents
@@ -6199,7 +6202,7 @@ export default function EditorPage() {
                               onJumpToDiagnostic={handleJumpToDiagnostic}
                               onFixDiagnosticsWithAi={handleFixDiagnosticsWithAi}
                               hasBuildLog={Boolean(latestBuildLogExcerpt)}
-                              onOpenBuildActivity={openBuildActivity}
+                              onOpenBuildActivity={isWriteView ? openBuildActivity : undefined}
                               onClose={
                                 isAgentsView && workspaceMode === "chat"
                                   ? () => {

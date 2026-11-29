@@ -108,20 +108,20 @@ Findings are numbered in the order of the review tables above. The audit baselin
 | 6 | Compact IDE Agents | Fixed now. Threads and Project details open independently from the conversation header. The inspector stays mounted so resizing preserves its tab. |
 | 7 | Approval shortcuts | Fixed now. Only a focused, visible decision button can respond, and consumed and repeated keys are ignored. Added browser regression coverage. |
 | 8 | Thread rows | Fixed now. Chat has a keyboard-accessible row menu, limited indentation, current-thread state and an empty hint. Search and creation labels use “thread”. |
-| 9 | Composer footer | Deferred. Moved the model chip beside Send and updated focus and copy. Separating model selection from effort, mode and permissions still needs a popover refactor. |
-| 10 | Error recovery and turn diff | Deferred. Added expandable agent errors, time-based turn choices, wrapped actions and revised undo feedback. Associating errors with the failed turn and distinguishing projects without Git requires additional state. |
+| 9 | Composer footer | Fixed now. The model chip sits beside Send and effort, mode and permissions have a separate menu on the left. The prompt has a focus ring and the running actions use plain-language labels. |
+| 10 | Error recovery and turn diff | Deferred. Added expandable agent errors, time-based turn choices, wrapped actions and revised undo feedback. The empty diff state distinguishes projects without Git. Associating errors with their exact failed turn still requires additional state. |
 | 11 | Inspector branch actions | Fixed now. The operations are grouped under Branch actions and use plain-language labels. |
 | 12 | Agent setup | Fixed now. Provider rows use secondary actions with a selected state and concise setup and sign-in labels. |
 | 13 | Questions, plans and tasks | Fixed now. Removed uppercase Mono headings, and question and plan inputs use Sans with shorter placeholders. |
-| 14 | Timeline, Markdown and provider marks | Deferred. Renamed “Open preview”. Markdown headings, tool-chip wrapping and remaining provider colors need a separate pass across rendered message types. |
-| 15 | Project memory and agent crash recovery | Deferred. `a3f8bb8` removed the old memory banner. The Context save error and agent crash fallback still need retry and details treatment. |
+| 14 | Timeline, Markdown and provider marks | Deferred. Renamed “Open preview” and preserved the authored case of Markdown headers. Tool-chip wrapping and remaining provider colors need a separate pass across rendered message types. |
+| 15 | Project memory and agent crash recovery | Fixed now. `a3f8bb8` removed the old memory banner. Context and Chat errors now pair plain-language recovery with expandable technical details. |
 | 16 | Compact Write and splitters | Fixed now. Write uses the available width to keep source beside the active companion, and both rail and agent splitters support keyboard resizing with announced widths. |
 | 17 | File tabs and status strip | Deferred. File tabs announce the current file and name close controls, and `469d794` prioritized status metrics. Dockview toolbar height and theme parity need a separate review. |
 | 18 | Outline and search copy | Fixed now. Indentation carries outline depth and search errors tell readers how to recover. |
 | 19 | File operation feedback | Deferred. Replaced native alerts for move, delete and save errors with in-app feedback. Some import, reveal and terminal paths still need visible recovery. |
 | 20 | Change review controls | Fixed now. Review controls use semantic colors and consistent Keep and Undo labels. |
 | 21 | Editor and terminal palettes | Deferred. Terminal chrome uses sentence case. Monaco, CodeMirror and ANSI palettes still need a contrast audit across the actual renderers. |
-| 22 | Quick Insert and editor fallback | Deferred. The popup needs focus and sizing work across Monaco and the visual editor. |
+| 22 | Quick Insert and editor fallback | Deferred. The citation hint is shorter and the popup is bounded by the viewport. Focus return to the active editor and shared labels across editor modes still need follow-up. |
 | 23 | Build diagnostics draft | Fixed now. PDF and Problems prefill the current composer with diagnostics or the build log. Send remains an explicit action. The build log is available when there is nothing to prefill. |
 | 24 | PDF and proposal controls | Deferred. `9b3a1ff` and `469d794` supplied compact PDF menus and aligned controls. The proposal close label is fixed, and a unified fit/zoom and proposal disclosure pattern still needs work. |
 | 25 | PDF status and recovery | Fixed now. Stale, compiling, first-build and failure copy now describes the state and next action. |

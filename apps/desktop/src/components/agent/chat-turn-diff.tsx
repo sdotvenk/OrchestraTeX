@@ -15,6 +15,7 @@ const MAX_AFTER_CHECKPOINT_RETRIES = 3;
 export function ChatTurnDiff({
   thread,
   open = true,
+  hasGit,
   scoreTurnId,
   beforeMutation,
   onFilesChanged,
@@ -24,6 +25,7 @@ export function ChatTurnDiff({
 }: {
   thread: AgentThread;
   open?: boolean;
+  hasGit?: boolean;
   scoreTurnId?: string;
   beforeMutation: (dir: string) => void;
   onFilesChanged: () => void;
@@ -169,7 +171,11 @@ export function ChatTurnDiff({
       )}
       {turns.length === 0 ? (
         <p className="p-4 text-muted">
-          {hasLoaded ? "Changes appear after an agent edits this project." : "Loading checkpoints…"}
+          {!hasLoaded
+            ? "Loading checkpoints…"
+            : hasGit === false
+              ? "Enable Git to review changes by turn."
+              : "Changes appear after an agent edits this project."}
         </p>
       ) : (
         <>
