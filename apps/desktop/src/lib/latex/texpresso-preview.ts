@@ -1,12 +1,16 @@
 export interface TexpressoStatus {
   available: boolean;
+  synctexPrecision?: boolean;
   version: string | null;
   reason: string | null;
 }
 
 export interface TexpressoPage {
   generation: number;
+  frameId: string;
   page: number;
+  revision: number;
+  bounds: TexpressoBounds;
   dataUrl: string;
 }
 
@@ -57,4 +61,39 @@ export function texpressoImageMode(
     !preview.state.stale &&
     preview.page?.generation === preview.generation
   );
+}
+
+type TexpressoBounds = readonly [number, number, number, number];
+
+export interface TexpressoForwardPosition {
+  page: number;
+  revision: number;
+  x: number;
+  y: number;
+}
+
+export interface TexpressoHighlight extends TexpressoForwardPosition {
+  generation: number;
+  nonce: number;
+}
+
+export type TexpressoQuery =
+  | { direction: "inverse"; x: number; y: number }
+  | { direction: "forward"; file: string; line: number };
+
+export function mapTexpressoPoint(
+  x: number,
+  y: number,
+  from: TexpressoBounds,
+  to: TexpressoBounds,
+): { x: number; y: number } | null {
+  if (![x, y, ...from, ...to].every(Number.isFinite)) return null;
+  const [left, top, right, bottom] = from;
+  const [x0, y0, x1, y1] = to;
+  if (right <= left || bottom <= top || x1 <= x0 || y1 <= y0) return null;
+  if (x < left || x > right || y < top || y > bottom) return null;
+  return {
+    x: x0 + ((x - left) / (right - left)) * (x1 - x0),
+    y: y0 + ((y - top) / (bottom - top)) * (y1 - y0),
+  };
 }

@@ -18,6 +18,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import type { CommentMarker } from "@/lib/comments/markers";
 import {
+  mapTexpressoPoint,
+  type TexpressoHighlight,
+  type TexpressoPage,
   type TexpressoPreview,
   type TexpressoStatus,
   texpressoImageMode,
@@ -51,6 +54,8 @@ interface LivePdfPreviewProps {
   texpressoEnabled: boolean;
   texpressoStatus: TexpressoStatus | null;
   texpressoPreview: TexpressoPreview;
+  texpressoHighlight: TexpressoHighlight | null;
+  onTexpressoClick: (page: TexpressoPage, x: number, y: number) => void;
   onTexpressoPage: (page: number) => void;
   onTexpressoPaint: (generation: number) => void;
   onToggleLive: () => void;
@@ -109,6 +114,8 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   texpressoStatus,
   texpressoPreview,
   onTexpressoPage,
+  texpressoHighlight,
+  onTexpressoClick,
   onTexpressoPaint,
   onToggleLive,
   compileStatus,
@@ -150,6 +157,27 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     texpressoPreview,
   );
   const imagePage = imageMode ? texpressoPreview.page : null;
+  const canImageSync = imageMode && !!texpressoStatus?.synctexPrecision;
+  const imageTargetRef = useRef<HTMLSpanElement>(null);
+  const targetNonce = texpressoHighlight?.nonce;
+  const imagePoint =
+    imagePage &&
+    texpressoHighlight?.generation === imagePage.generation &&
+    texpressoHighlight.revision === imagePage.revision &&
+    texpressoHighlight.page === imagePage.page
+      ? mapTexpressoPoint(
+          texpressoHighlight.x,
+          texpressoHighlight.y,
+          imagePage.bounds,
+          [0, 0, 100, 100],
+        )
+      : null;
+  const hasImagePoint = imagePoint !== null;
+  useEffect(() => {
+    if (hasImagePoint && targetNonce !== undefined) {
+      imageTargetRef.current?.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+  }, [hasImagePoint, targetNonce]);
   useEffect(() => {
     if (imageMode) setCommentMode(false);
   }, [imageMode]);
@@ -283,7 +311,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     if (imagePage) onTexpressoPage(imagePage.page + 1);
     else pdfControlRef.current?.nextPage();
   };
-  const canSync = displayedArtifact && !imageMode && !showingProposal;
+  const canSync = !showingProposal && (imageMode ? canImageSync : !!displayedArtifact);
   const canExport = pdfPath && !showingProposal;
   const viewActions = [
     ...(canZoom
@@ -668,8 +696,8 @@ export const LivePdfPreview = memo(function LivePdfPreview({
             disabled={!canSync}
             onClick={onForwardSync}
             className="hidden @[410px]:inline-flex size-7 rounded-lg items-center justify-center text-muted hover:bg-subtle disabled:opacity-40"
-            title="Sync from cursor position to PDF"
-            aria-label="Forward sync to PDF"
+            title="Sync from cursor position to preview"
+            aria-label="Forward sync to preview"
           >
             <Crosshair className="size-3.5" aria-hidden="true" />
           </button>
@@ -771,14 +799,41 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           </div>
         ) : imagePage ? (
           <div className="flex-1 min-h-0 overflow-auto p-4">
-            {/* The backend supplies an in-memory data URL for the current rendered page. */}
-            {/* biome-ignore lint/performance/noImgElement: dynamic Tauri image data cannot use Next image optimization. */}
-            <img
-              src={imagePage.dataUrl}
-              alt={`TeXpresso preview page ${imagePage.page + 1}`}
-              className="block w-full h-auto mx-auto"
-              onLoad={() => onTexpressoPaint(imagePage.generation)}
-            />
+            <button
+              type="button"
+              disabled={!canImageSync}
+              className="relative block w-full enabled:cursor-crosshair"
+              title={canImageSync ? "Click to jump to source" : undefined}
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                const point = mapTexpressoPoint(
+                  event.detail ? event.clientX : rect.left + rect.width / 2,
+                  event.detail ? event.clientY : rect.top + rect.height / 2,
+                  [rect.left, rect.top, rect.right, rect.bottom],
+                  imagePage.bounds,
+                );
+                if (point) onTexpressoClick(imagePage, point.x, point.y);
+              }}
+            >
+              {/* biome-ignore lint/performance/noImgElement: dynamic Tauri image data cannot use Next image optimization. */}
+              <img
+                src={imagePage.dataUrl}
+                alt={`TeXpresso preview page ${imagePage.page + 1}`}
+                className="block w-full h-auto mx-auto"
+                onLoad={() => {
+                  onTexpressoPaint(imagePage.generation);
+                  imageTargetRef.current?.scrollIntoView({ block: "center", inline: "nearest" });
+                }}
+              />
+              {imagePoint && (
+                <span
+                  ref={imageTargetRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-accent bg-accent/20"
+                  style={{ left: `${imagePoint.x}%`, top: `${imagePoint.y}%` }}
+                />
+              )}
+            </button>
           </div>
         ) : loaded ? (
           <div className="flex-1 min-h-0">

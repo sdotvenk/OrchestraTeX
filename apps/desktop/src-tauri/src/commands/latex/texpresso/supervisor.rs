@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout},
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -115,7 +115,56 @@ pub struct Supervisor(Mutex<Control>);
 #[derive(Default)]
 struct Control {
     generation: u64,
-    worker: Option<(watch::Sender<(u64, Update)>, JoinHandle<()>)>,
+    worker: Option<WorkerChannel>,
+}
+
+struct WorkerChannel {
+    updates: watch::Sender<(u64, Update)>,
+    searches: mpsc::Sender<Search>,
+    task: JoinHandle<()>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "direction", rename_all = "camelCase")]
+pub enum SearchQuery {
+    Inverse { x: f64, y: f64 },
+    Forward { file: PathBuf, line: u32 },
+}
+
+struct Search {
+    generation: u64,
+    frame_id: String,
+    query: SearchQuery,
+    reply: oneshot::Sender<Result<Value, String>>,
+}
+
+#[tauri::command]
+pub async fn latex_texpresso_synctex(
+    supervisor: State<'_, Supervisor>,
+    generation: u64,
+    frame_id: String,
+    query: SearchQuery,
+) -> Result<Value, String> {
+    let (reply, result) = oneshot::channel();
+    {
+        let control = supervisor.0.lock().map_err(|e| e.to_string())?;
+        if control.generation != generation {
+            return Err("TeXpresso preview has changed".into());
+        }
+        control
+            .worker
+            .as_ref()
+            .ok_or("TeXpresso is inactive")?
+            .searches
+            .try_send(Search {
+                generation,
+                frame_id,
+                query,
+                reply,
+            })
+            .map_err(|_| "TeXpresso is busy")?;
+    }
+    result.await.map_err(|_| "TeXpresso stopped")?
 }
 
 impl Supervisor {
@@ -125,9 +174,9 @@ impl Supervisor {
             .lock()
             .ok()
             .and_then(|mut control| control.worker.take());
-        if let Some((sender, task)) = worker {
-            drop(sender);
-            let _ = task.await;
+        if let Some(worker) = worker {
+            drop(worker.updates);
+            let _ = worker.task.await;
         }
     }
 }
@@ -151,10 +200,15 @@ pub async fn latex_texpresso_update(
     control.generation = generation;
     if control.worker.is_none() && enabled {
         let (sender, receiver) = watch::channel((0, Update::Stop));
-        let task = tokio::spawn(supervise(app.clone(), receiver));
-        control.worker = Some((sender, task));
+        let (searches, search_rx) = mpsc::channel(1);
+        let task = tokio::spawn(supervise(app.clone(), receiver, search_rx));
+        control.worker = Some(WorkerChannel {
+            updates: sender,
+            searches,
+            task,
+        });
     }
-    if let Some((sender, _)) = &control.worker {
+    if let Some(worker) = &control.worker {
         let update = match (enabled, request) {
             (false, _) => Update::Stop,
             (true, None) => Update::Invalidate,
@@ -166,7 +220,7 @@ pub async fn latex_texpresso_update(
             Status::Disabled
         };
         emit_status(&app, generation, status, None);
-        sender.send_replace((generation, update));
+        worker.updates.send_replace((generation, update));
     }
     Ok(())
 }
@@ -259,6 +313,8 @@ struct Session {
     last_page: Option<u32>,
     svg: bool,
     sequence: u64,
+    search_id: u32,
+    synctex_precision: bool,
 }
 
 impl Session {
@@ -293,6 +349,8 @@ impl Session {
             last_page: None,
             svg: false,
             sequence: 0,
+            search_id: 0,
+            synctex_precision: false,
         })
     }
 
@@ -320,6 +378,7 @@ impl Session {
         command.env("PATH", super::super::build_tex_env_path());
         let mut session = Self::spawn(command, document)?;
         session.svg = status.svg;
+        session.synctex_precision = status.synctex_precision;
         Ok(session)
     }
 
@@ -343,10 +402,14 @@ impl Session {
     }
 
     async fn recv(&mut self) -> Result<Message, String> {
-        self.messages
-            .recv()
-            .await
-            .ok_or_else(|| "TeXpresso closed stdout".into())
+        tokio::select! {
+            biased;
+            status = self.child.wait() => Err(match status {
+                Ok(status) => format!("TeXpresso exited ({status})"),
+                Err(error) => format!("Could not wait for TeXpresso: {error}"),
+            }),
+            message = self.messages.recv() => message.ok_or_else(|| "TeXpresso closed stdout".into()),
+        }
     }
 
     async fn wait_for_failure(&mut self) -> String {
@@ -361,6 +424,128 @@ impl Session {
                 _ => {}
             }
         }
+    }
+
+    async fn search(&mut self, image: &Image, query: SearchQuery) -> Result<Value, String> {
+        if !self.synctex_precision {
+            return Err("TeXpresso does not support precise SyncTeX".into());
+        }
+        self.search_id = self
+            .search_id
+            .checked_add(1)
+            .ok_or("Too many SyncTeX queries")?;
+        let id = self.search_id;
+        let (command, response) = match query {
+            SearchQuery::Inverse { x, y } => {
+                let [left, top, right, bottom] = image.bounds;
+                if !(left..=right).contains(&x) || !(top..=bottom).contains(&y) {
+                    return Err("Position is outside the preview page".into());
+                }
+                (
+                    json!([
+                        "preview-inverse-precise",
+                        id,
+                        image.revision,
+                        image.sequence,
+                        image.page,
+                        x,
+                        y,
+                        null,
+                        false
+                    ]),
+                    "preview-inverse-result",
+                )
+            }
+            SearchQuery::Forward { file, line } => {
+                let file = self.project_source(&file).await?;
+                (
+                    json!(["preview-search-precise", id, file, line, image.sequence, 0]),
+                    "preview-source-precise",
+                )
+            }
+        };
+        self.send(command).await?;
+        loop {
+            let value = match self.recv().await? {
+                Message::Notice(value) => value,
+                Message::Broken(error) => return Err(error),
+                _ => continue,
+            };
+            if value[1].as_u64() != Some(u64::from(id)) {
+                continue;
+            }
+            if response == "preview-source-precise" && value[0] == "preview-cancelled" {
+                return Err("TeXpresso forward search was cancelled".into());
+            }
+            if value[0] != response {
+                continue;
+            }
+            if value[3].as_u64() != Some(image.sequence) {
+                return Err("TeXpresso source has changed".into());
+            }
+            if response == "preview-inverse-result" {
+                if value[2].as_u64() != Some(image.revision)
+                    || value[4].as_u64() != Some(u64::from(image.page))
+                {
+                    return Err("TeXpresso image has changed".into());
+                }
+                let location = &value[5];
+                let file = location["file"]
+                    .as_str()
+                    .ok_or("No source at this position")?;
+                let file = self.project_source(Path::new(file)).await?;
+                let line = location["line"]
+                    .as_u64()
+                    .and_then(|line| u32::try_from(line).ok())
+                    .filter(|line| *line > 0)
+                    .ok_or("Invalid SyncTeX line")?;
+                let mut refined = line;
+                if let Some(word) = location["word"].as_str().filter(|word| !word.is_empty()) {
+                    if let Some(text) = self.buffers.get(&file) {
+                        refined = refine_source_line(text, line, word);
+                    } else if let Ok(source) = tokio::fs::File::open(&file).await {
+                        let mut text = String::new();
+                        if source
+                            .take(MAX_BUFFER_BYTES as u64 + 1)
+                            .read_to_string(&mut text)
+                            .await
+                            .is_ok()
+                            && text.len() <= MAX_BUFFER_BYTES
+                        {
+                            refined = refine_source_line(&text, line, word);
+                        }
+                    }
+                }
+                return Ok(json!({
+                    "file": file.strip_prefix(&self.root).map_err(|e| e.to_string())?,
+                    "line": refined,
+                    "column": if refined == line { location["column"].as_u64().unwrap_or(0) } else { 0 }
+                }));
+            }
+            // Forward search may compile further pages for the same source sequence.
+            if let (Some(page), Some(x), Some(y)) =
+                (value[4].as_u64(), value[5].as_f64(), value[6].as_f64())
+            {
+                if page <= 100_000 {
+                    return Ok(json!({ "page": page, "x": x, "y": y, "revision": value[2] }));
+                }
+            }
+            return Err("No preview position for this source line".into());
+        }
+    }
+
+    async fn project_source(&self, path: &Path) -> Result<PathBuf, String> {
+        let root = self.root.clone();
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let path = util::canonical_project_file(&root, &path)?;
+            if path.to_str().is_none() {
+                return Err("SyncTeX source path must be valid Unicode".into());
+            }
+            Ok(path)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     async fn render(
@@ -482,6 +667,35 @@ impl Session {
     }
 }
 
+// XeTeX can associate a paragraph box with a nearby source line. Use the
+// renderer's clicked word only when it matches a single nearby source line.
+fn refine_source_line(text: &str, line: u32, word: &str) -> u32 {
+    const RADIUS: u32 = 12;
+    let start = line.saturating_sub(RADIUS).max(1);
+    let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut matches = text
+        .lines()
+        .skip((start - 1) as usize)
+        .take((line.saturating_add(RADIUS) - start + 1) as usize)
+        .enumerate()
+        .filter(|(_, source)| {
+            source.match_indices(word).any(|(offset, _)| {
+                !source[..offset]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_word_char)
+                    && !source[offset + word.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(is_word_char)
+            })
+        });
+    match (matches.next(), matches.next()) {
+        (Some((offset, _)), None) => start + offset as u32,
+        _ => line,
+    }
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Image {
@@ -542,11 +756,16 @@ async fn read_message(reader: &mut BufReader<ChildStdout>) -> io::Result<Message
     Ok(Message::Image(image, bytes))
 }
 
-async fn supervise(app: AppHandle, mut updates: watch::Receiver<(u64, Update)>) {
+async fn supervise(
+    app: AppHandle,
+    mut updates: watch::Receiver<(u64, Update)>,
+    mut searches: mpsc::Receiver<Search>,
+) {
     let mut worker = PreviewWorker::default();
     let mut recovery = Recovery::default();
     loop {
         let (generation, update) = updates.borrow_and_update().clone();
+        let mut displayed = None;
         let error = match update {
             Update::Stop => {
                 worker.stop().await;
@@ -568,6 +787,7 @@ async fn supervise(app: AppHandle, mut updates: watch::Receiver<(u64, Update)>) 
                 Some(result) => match result {
                     Ok(page) => {
                         if matches!(updates.has_changed(), Ok(false)) {
+                            displayed = Some((page.frame_id.clone(), page.image.clone()));
                             let _ = app.emit_to("main", "latex-texpresso-page", page);
                             emit_status(&app, generation, recovery.recovered(), None);
                         }
@@ -603,20 +823,59 @@ async fn supervise(app: AppHandle, mut updates: watch::Receiver<(u64, Update)>) 
             continue;
         }
 
-        let failure = if let Some(session) = &mut worker.session {
+        let failure = loop {
             tokio::select! {
                 changed = updates.changed() => {
-                    if changed.is_err() { break; }
-                    continue;
+                    if changed.is_err() {
+                        worker.stop().await;
+                        return;
+                    }
+                    break None;
                 }
-                reason = session.wait_for_failure() => reason,
+                Some(search) = searches.recv() => {
+                    let result = match (&mut worker.session, &displayed) {
+                        (Some(session), Some((frame_id, image)))
+                            if search.generation == generation && search.frame_id == *frame_id =>
+                        {
+                            let project_is_current = |root: &Path| {
+                                super::super::snapshot_project_path(&app.state::<Mutex<fs::ProjectState>>())
+                                    .is_ok_and(|project| Path::new(&project) == root)
+                            };
+                            if !project_is_current(&session.root) {
+                                let _ = search.reply.send(Err("Preview project changed".into()));
+                                continue;
+                            }
+                            let mut changes = updates.clone();
+                            let result = tokio::select! {
+                                result = timeout(STARTUP_TIMEOUT, session.search(image, search.query)) =>
+                                    result.unwrap_or_else(|_| Err("TeXpresso SyncTeX timed out".into())),
+                                _ = changes.changed() =>
+                                    Err("TeXpresso preview has changed".into()),
+                            };
+                            if project_is_current(&session.root) {
+                                result
+                            } else {
+                                Err("Preview project changed".into())
+                            }
+                        }
+                        _ => Err("TeXpresso preview is stale".into()),
+                    };
+                    let result = if matches!(updates.has_changed(), Ok(false)) {
+                        result
+                    } else {
+                        Err("TeXpresso preview has changed".into())
+                    };
+                    let _ = search.reply.send(result);
+                }
+                reason = async {
+                    match &mut worker.session {
+                        Some(session) => session.wait_for_failure().await,
+                        None => std::future::pending().await,
+                    }
+                } => break Some(reason),
             }
-        } else {
-            if updates.changed().await.is_err() {
-                break;
-            }
-            continue;
         };
+        let Some(failure) = failure else { continue };
         worker.stop_session().await;
         if matches!(updates.has_changed(), Ok(false)) {
             for &status in recovery.failed() {
@@ -631,6 +890,7 @@ async fn supervise(app: AppHandle, mut updates: watch::Receiver<(u64, Update)>) 
 #[serde(rename_all = "camelCase")]
 struct PageEvent {
     generation: u64,
+    frame_id: String,
     #[serde(flatten)]
     image: Image,
     data_url: String,
@@ -686,6 +946,7 @@ impl PreviewWorker {
         );
         Ok(PageEvent {
             generation,
+            frame_id: uuid::Uuid::new_v4().to_string(),
             image,
             data_url,
         })
@@ -695,6 +956,15 @@ impl PreviewWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicked_word_refines_only_an_unambiguous_nearby_source_line() {
+        let source = "First line.\nContains cinnabar.\nA cinnabarish color.";
+        assert_eq!(refine_source_line(source, 3, "cinnabar"), 2);
+        assert_eq!(refine_source_line(source, 16, "cinnabar"), 16);
+        assert_eq!(refine_source_line(source, 3, "absent"), 3);
+        assert_eq!(refine_source_line("cinnabar\ncinnabar\n", 3, "cinnabar"), 3);
+    }
 
     #[test]
     fn buffer_limits_and_paths_are_enforced() {
@@ -804,6 +1074,17 @@ mod tests {
         .unwrap();
         assert!(interrupted);
         session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn detects_driver_exit_while_a_descendant_holds_stdout_open() {
+        let document = test_document();
+        let mut command = util::command("/bin/sh");
+        command.args(["-c", "sleep 30 & exit 7"]);
+        let mut session = Session::spawn(command, &document).unwrap();
+        let result = timeout(Duration::from_secs(1), session.wait_for_failure()).await;
+        session.stop().await;
+        assert!(matches!(result, Ok(reason) if reason.contains("exited") && reason.contains('7')));
     }
 
     #[tokio::test]

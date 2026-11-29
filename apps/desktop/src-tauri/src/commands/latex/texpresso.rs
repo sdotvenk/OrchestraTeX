@@ -12,6 +12,7 @@ pub struct TexpressoStatus {
     pub path: Option<String>,
     pub version: Option<String>,
     pub svg: bool,
+    pub synctex_precision: bool,
     pub parent_watch: bool,
     pub reason: Option<String>,
 }
@@ -54,6 +55,7 @@ pub async fn latex_detect_texpresso(app: AppHandle) -> TexpressoStatus {
         path: None,
         version: None,
         svg: false,
+        synctex_precision: false,
         parent_watch: false,
         reason: None,
     };
@@ -91,6 +93,9 @@ pub async fn latex_detect_texpresso(app: AppHandle) -> TexpressoStatus {
     status.svg = capabilities
         .as_ref()
         .is_some_and(|value| supports_codec(value, "svg"));
+    status.synctex_precision = capabilities
+        .as_ref()
+        .is_some_and(|value| value["synctexPrecision"].as_u64() == Some(1));
     status.parent_watch = capabilities
         .as_ref()
         .is_some_and(|value| value["parentWatch"].as_bool() == Some(true));
@@ -254,4 +259,10 @@ mod tests {
         std::os::unix::fs::symlink("/bin/sh", &binary).unwrap();
         assert!(read_approved_executable(&settings).await.is_err());
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub fn latex_texpresso_synctex() -> Result<(), String> {
+    Err("TeXpresso preview is supported only on macOS".into())
 }

@@ -112,6 +112,12 @@ import {
 } from "@/lib/latex/missing-file-suggestions";
 import { documentStart, filterFigureFiles } from "@/lib/latex/quick-insert";
 import { planRenameReferences } from "@/lib/latex/rename-references";
+import {
+  type TexpressoForwardPosition,
+  type TexpressoHighlight,
+  type TexpressoPage,
+  texpressoImageMode,
+} from "@/lib/latex/texpresso-preview";
 import type { LatexDiagnostic, MainFileDetectionResult, SynctexResult } from "@/lib/latex/types";
 import { approvedFirstTurnPrompt, projectInstructionsPrompt } from "@/lib/memory";
 import { pathSync, pathsEqual } from "@/lib/path";
@@ -2109,13 +2115,38 @@ export default function EditorPage() {
     });
   }, [comments, commentMarkers, markerArtifact, markersCurrent]);
 
+  const [texpressoHighlight, setTexpressoHighlight] = useState<TexpressoHighlight | null>(null);
+
+  const handleTexpressoClick = useCallback(
+    async (page: TexpressoPage, x: number, y: number) => {
+      if (!daemon.projectPath) return;
+      try {
+        const result = await latexCompiler.searchTexpresso<SynctexResult>(page, {
+          direction: "inverse",
+          x,
+          y,
+        });
+        if (!result) return;
+        const file = projectRelativePath(daemon.projectPath, result.file);
+        if (!file) return;
+        await handleFileSelect(file);
+        setPendingGoToLine(result.line);
+      } catch {
+        toast("Could not find a source location for this image position.", "error");
+      }
+    },
+    [
+      daemon.projectPath,
+      handleFileSelect,
+      latexCompiler.searchTexpresso,
+      setPendingGoToLine,
+      toast,
+    ],
+  );
+
   const handleForwardSync = useCallback(
     async (line?: number, column?: number) => {
-      const artifact = latexCompiler.getDisplayedArtifact();
-      if (!daemon.projectPath || artifact?.projectPath !== daemon.projectPath) {
-        toast("Compile a PDF first to sync cursor position.", "error");
-        return;
-      }
+      if (!daemon.projectPath) return;
       const targetTex =
         selectedFile && /\.tex$/i.test(selectedFile)
           ? selectedFile
@@ -2126,6 +2157,40 @@ export default function EditorPage() {
       }
       const fullTexPath = pathSync.join(daemon.projectPath, targetTex);
       try {
+        const preview = latexCompiler.texpressoPreview;
+        const image = preview.page;
+        if (
+          image &&
+          liveEnabled &&
+          proposalView !== "proposed" &&
+          latexCompiler.texpressoStatus?.synctexPrecision &&
+          texpressoImageMode(
+            latexSettings.settings.experimentalTexpresso,
+            latexCompiler.texpressoStatus.available,
+            preview,
+          )
+        ) {
+          const position = await latexCompiler.searchTexpresso<TexpressoForwardPosition>(image, {
+            direction: "forward",
+            file: fullTexPath,
+            line: line ?? cursorPosition.line,
+          });
+          if (!position) return;
+          const generation =
+            position.page === image.page && position.revision === image.revision
+              ? image.generation
+              : latexCompiler.setTexpressoPage(position.page);
+          if (generation !== undefined) {
+            openPdfPreview();
+            setTexpressoHighlight({ ...position, generation, nonce: Date.now() });
+          }
+          return;
+        }
+        const artifact = latexCompiler.getDisplayedArtifact();
+        if (artifact?.projectPath !== daemon.projectPath) {
+          toast("Compile a PDF first to sync cursor position.", "error");
+          return;
+        }
         const res = await latexCompiler.forwardSync({
           pdfPath: artifact.path,
           texPath: fullTexPath,
@@ -2153,8 +2218,11 @@ export default function EditorPage() {
       cursorPosition.line,
       daemon.projectPath,
       latexCompiler,
+      latexSettings.settings.experimentalTexpresso,
       latexSettings.settings.mainFile,
+      liveEnabled,
       openPdfPreview,
+      proposalView,
       selectedFile,
       toast,
     ],
@@ -6194,6 +6262,8 @@ export default function EditorPage() {
                               texpressoEnabled={latexSettings.settings.experimentalTexpresso}
                               texpressoStatus={latexCompiler.texpressoStatus}
                               texpressoPreview={latexCompiler.texpressoPreview}
+                              texpressoHighlight={texpressoHighlight}
+                              onTexpressoClick={handleTexpressoClick}
                               onTexpressoPage={latexCompiler.setTexpressoPage}
                               onTexpressoPaint={latexCompiler.onTexpressoPaint}
                               onToggleLive={handleToggleLive}

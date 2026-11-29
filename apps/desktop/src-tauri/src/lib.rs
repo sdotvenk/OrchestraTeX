@@ -173,6 +173,7 @@ pub fn run() {
             commands::latex::texpresso::latex_detect_texpresso,
             commands::latex::texpresso::latex_set_texpresso_opt_in,
             commands::latex::texpresso::latex_texpresso_update,
+            commands::latex::texpresso::latex_texpresso_synctex,
             commands::latex::latex_detect_main_file,
             commands::latex::latex_compile,
             commands::latex::latex_stop_compilation,

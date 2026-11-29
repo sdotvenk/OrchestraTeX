@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   emptyTexpressoPreview,
   type TexpressoPage,
+  type TexpressoQuery,
   type TexpressoStateEvent,
   type TexpressoStatus,
   updateTexpressoPreview,
@@ -93,6 +94,8 @@ export function useLatexCompiler({
   const [texpressoStatus, setTexpressoStatus] = useState<TexpressoStatus | null>(null);
   const [texpressoPreview, setTexpressoPreview] = useState(emptyTexpressoPreview);
   const [texpressoListenersReady, setTexpressoListenersReady] = useState(false);
+  const texpressoGenerationRef = useRef(0);
+  const texpressoFrameRef = useRef<string | null>(null);
   const texpressoPageRef = useRef(0);
   const texpressoEditTimesRef = useRef(new Map<number, number>());
   const texpressoEnabledRef = useRef(false);
@@ -213,16 +216,20 @@ export function useLatexCompiler({
     let active = true;
     const subscriptions = Promise.all([
       listen<TexpressoPage>("latex-texpresso-page", ({ payload }) => {
-        if (active)
-          setTexpressoPreview((current) =>
-            updateTexpressoPreview(current, { type: "page", page: payload }),
-          );
+        if (!active) return;
+        if (payload.generation === texpressoGenerationRef.current)
+          texpressoFrameRef.current = payload.frameId;
+        setTexpressoPreview((current) =>
+          updateTexpressoPreview(current, { type: "page", page: payload }),
+        );
       }),
       listen<TexpressoStateEvent>("latex-texpresso-state", ({ payload }) => {
-        if (active)
-          setTexpressoPreview((current) =>
-            updateTexpressoPreview(current, { type: "state", state: payload }),
-          );
+        if (!active) return;
+        if (payload.generation === texpressoGenerationRef.current && payload.stale)
+          texpressoFrameRef.current = null;
+        setTexpressoPreview((current) =>
+          updateTexpressoPreview(current, { type: "state", state: payload }),
+        );
       }),
     ]);
     void subscriptions.then(() => {
@@ -282,6 +289,8 @@ export function useLatexCompiler({
             }
           : null;
       const generation = nextRequestId();
+      texpressoGenerationRef.current = generation;
+      texpressoFrameRef.current = null;
       setTexpressoPreview((current) =>
         updateTexpressoPreview(current, { type: "request", generation }),
       );
@@ -293,6 +302,7 @@ export function useLatexCompiler({
         enabled,
         request,
       }).catch((error) => console.debug("[TeXpresso preview]", error));
+      return generation;
     },
     [],
   );
@@ -653,10 +663,35 @@ export function useLatexCompiler({
   const setTexpressoPage = useCallback(
     (page: number) => {
       texpressoPageRef.current = Math.max(0, page);
-      if (texpressoEnabledRef.current) updateTexpresso(true, { rescan: false, restart: false });
+      if (texpressoEnabledRef.current)
+        return updateTexpresso(true, { rescan: false, restart: false });
     },
     [updateTexpresso],
   );
+
+  const searchTexpresso = useCallback(async <T>(page: TexpressoPage, query: TexpressoQuery) => {
+    const directory = projectPathRef.current;
+    const mainFile = settingsRef.current.mainFile;
+    const isCurrent = () =>
+      texpressoEnabledRef.current &&
+      liveEnabledRef.current &&
+      settingsRef.current.experimentalTexpresso &&
+      projectPathRef.current === directory &&
+      settingsRef.current.mainFile === mainFile &&
+      texpressoFrameRef.current === page.frameId;
+    if (!isCurrent()) return null;
+    try {
+      const result = await invoke<T>("latex_texpresso_synctex", {
+        generation: page.generation,
+        frameId: page.frameId,
+        query,
+      });
+      return isCurrent() ? result : null;
+    } catch (error) {
+      if (isCurrent()) throw error;
+      return null;
+    }
+  }, []);
 
   const onTexpressoPaint = useCallback((generation: number) => {
     const editedAt = texpressoEditTimesRef.current.get(generation);
@@ -683,6 +718,7 @@ export function useLatexCompiler({
     texpressoStatus,
     texpressoPreview,
     setTexpressoPage,
+    searchTexpresso,
     onTexpressoPaint,
     isDetecting,
     detectCompilers,
