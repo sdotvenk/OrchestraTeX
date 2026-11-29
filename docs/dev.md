@@ -66,8 +66,8 @@ In evolving OrchestraTeX from LMMs-Lab Writer to replace the legacy embedded Ope
    - *Original design*: Spawn `opencode serve` on localhost port 4096 and communicate over HTTP + SSE.
    - *How implemented*: Rust backend speaks directly over stdin/stdout to official TOS-compliant agent transports:
      - **Claude Code**: `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --forward-subagent-text` (live session controls, step-isolated multi-turn block IDs, `AskUserQuestion` cards, `ExitPlanMode` approvals, tool approvals, model cost & rate-limit snapshots).
-     - **OpenAI Codex**: Persistent `codex app-server --stdio` JSON-RPC 2.0 daemon (multi-thread, turn steer/interrupt/fork/compact, `requestUserInput` cards, command/file approvals, token usage & rate-limit windows).
-     - **Antigravity & Custom ACP**: `agy acp --stdio` (or custom ACP binary) over JSON-RPC 2.0 ACP (models, modes, usage updates, permission cards, bounded async `fs/*` & `terminal/*` client handlers).
+     - **OpenAI Codex**: `codex app-server --stdio` over JSON-RPC 2.0 (dedicated turn processes, steer/interrupt/fork/compact, `requestUserInput` cards, command/file approvals, token usage & rate-limit windows).
+     - ACP adapter code remains behind the Rust provider availability gate. Existing ACP threads remain in local storage.
 
 6. **macOS Version-Agnostic Packaging**:
    - Removed the hardcoded `"minimumSystemVersion": "10.15"` from [tauri.conf.json](../apps/desktop/src-tauri/tauri.conf.json) and `<volume-check>` OS version gating from [scripts/build-pkg.sh](../scripts/build-pkg.sh).
@@ -80,7 +80,7 @@ In evolving OrchestraTeX from LMMs-Lab Writer to replace the legacy embedded Ope
 
 | Command | Purpose |
 | --- | --- |
-| `agent_list_providers` | Detect `claude`, `codex`, `agy`, and Custom ACP availability, auth, models, commands |
+| `agent_list_providers` | Detect Claude Code and Codex availability, authentication, models and commands |
 | `agent_refresh_rate_limits` | Refresh provider quota/rate-limit windows |
 | `agent_list_threads` | List persisted threads for a project |
 | `agent_load_thread` | Load thread transcript, usage snapshot, tasks, and pending interaction |

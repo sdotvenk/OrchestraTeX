@@ -5,7 +5,7 @@ _Planning record. Started 2026-11-25. Nothing here is built yet unless marked._
 ## Positioning
 
 OrchestraTeX is a **small, local, agent-first LaTeX workspace**. The heavy lifting is done by the
-user's own agent CLIs (Claude Code, Codex, Antigravity, custom ACP), not by bundled libraries.
+user's own agent CLIs (Claude Code and Codex), not by bundled libraries.
 
 - **Small:** ~14 MB installer. We do not bundle TeX distributions, ML models or heavy editors.
 - **Robust:** one dependable build engine (Tectonic), git-backed checkpoints, plain files on disk.
@@ -244,25 +244,31 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 | J | Proposal previews (scratch compile) and sandboxed HTML artifacts | sol |
 | F | Agent-made graphics (TikZ, pgfplots, or SVG/PDF from sandbox tools) into `figures/` with `\includegraphics`; can preview via J | terra |
 
-**O agent orchestration.** Claude Code and Codex register the local server per session.
-Antigravity and custom ACP register it when they advertise HTTP MCP support. The thread setting
-**Let agents delegate** defaults on and gates tool calls. The app's loopback endpoint is bound
-to `127.0.0.1`, rejects browser origins and unexpected hosts, and requires a random in-memory
-credential scoped to one project, parent thread, and provider. Only the open project's delegated
-descendants are addressable. User-created forks have independent tool authority. Credentials are
-redacted from provider output captured by OrchestraTeX.
+**O agent orchestration.** The **Let agents delegate** setting is off by default on new,
+legacy, forked, delegated and scheduled threads. Claude Code and Codex receive the loopback
+MCP server only after the user opts in on that thread. The Rust provider gate disables ACP
+launch, discovery, delegation and usage. Existing ACP threads remain in local storage and
+are hidden while the adapters are disabled.
 
-Delegates use the parent's checkout and equal or narrower permissions and interaction mode.
-Provider executable approvals and persisted provider settings use the same dispatcher as manual
-turns. The first brief gets only user-approved instructions and opted-in memory supplied through
-the existing project trust checks. Approval requests and questions are answered in the UI.
+Children share the parent's checkout and inherit its permission ceiling. An autonomous change
+of provider, model or reasoning effort requires native approval for the exact destination.
+Transferring full-access consent to another provider also requires native approval. OrchestraTeX
+rejects delegated configurations where the destination cannot enforce the inherited restrictions.
+Custom launcher approval is tied to the canonical executable, its content and the resolved
+checkout inputs. Child results are untrusted evidence.
 
-Each project can run four delegated children at once. Each parent can retain eight direct
-delegates, with three levels of delegation. Each child can queue four follow-ups. The server
-limits each session to 60 tool calls per minute and waits to 25 seconds per request.
-Tool calls admitted by the limiter appear as cards in the parent's conversation and as activity
-in Score. Child states are shown in the thread lineage. Stop clears queued messages, and
-providers without in-place steering finish interrupting before a steered follow-up starts.
+The loopback service authenticates before allocating dispatch capacity. Each turn uses a fresh
+capability. The service limits a project to four starting or active children, with eight
+direct children per parent, 16 descendants per root and three levels of delegation. A child
+can queue four follow-ups. Each root has a lifetime budget of 64 agent-initiated work operations
+and 16 cancellation records. One wait per session can run for up to 25 seconds. Status and
+result reads keep the durable history untouched.
+
+Mutating tool calls carry a UUID so retries can recover the recorded outcome without repeating
+the action. Host-owned audit cards appear in the conversation and Score. Interrupted operations
+show an unknown outcome on reload. Stop, archive and delete settle the target and its descendants,
+clear queues and revoke capabilities. Changing projects and exiting settle the open project's
+agent work before releasing it.
 
 **J1 static HTML previews.** Chat opens a dedicated incognito window on macOS, Windows and Linux.
 Rust accepts only project-relative HTML files from the active project, walks the selected directory

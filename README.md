@@ -22,7 +22,7 @@
 
 ---
 
-Claude Code, OpenAI Codex, Antigravity and any ACP agent work on your paper like Overleaf collaborators. Their edits show up in the source with Keep and Undo, the PDF rebuilds as they work, and every turn lands in Git history. Everything runs on your machine through the CLIs you're already signed in to.
+Claude Code and OpenAI Codex work on your paper like Overleaf collaborators. Their edits show up in the source with Keep and Undo, the PDF rebuilds as they work, and every turn lands in Git history. Everything runs on your machine through the CLIs you're already signed in to.
 
 ## Write with agents in the document
 
@@ -60,10 +60,6 @@ Every agent turn is a checkpoint you can diff, restore or revert hunk by hunk. S
 
 Limit windows, tokens by harness and model, cache share and the heaviest threads. Quotas a provider doesn't report are shown as unknown, not zero.
 
-<div align="center">
-<img src="docs/imgs/usage-limits.png" alt="Usage and limits across Claude Code, Codex, Antigravity and Custom ACP" width="900">
-</div>
-
 ## Set up in one place
 
 Home lists recent projects with their thread state, detects or installs a LaTeX distribution (TinyTeX, Tectonic, BasicTeX, MacTeX, MiKTeX, TeX Live) and checks each agent CLI.
@@ -96,8 +92,7 @@ Auto follows the system appearance. Wide windows can show source, thread and PDF
 The Rust backend (`apps/desktop/src-tauri/src/commands/agent/`) talks to locally installed, signed-in CLIs over stdin/stdout, so your own subscriptions and limits apply.
 
 1. **Claude Code (`claude.rs`)**: `claude -p --input-format stream-json --output-format stream-json …`. Live model and permission changes, streaming, slash commands, question, plan and tool approval cards, cost and context tracking, rate-limit windows, forking and `/compact`.
-2. **OpenAI Codex (`codex.rs`)**: a persistent `codex app-server --stdio` JSON-RPC 2.0 process. Model list, reasoning effort, thread start/resume/fork/compact, turn steer and interrupt, input and approval cards, token usage and rate-limit windows.
-3. **Antigravity and Custom ACP (`acp.rs`)**: `agy acp --stdio`, or any ACP stdio server set in **Settings → Agents**. Sessions, modes, models, streaming updates, permission requests, usage, and project-scoped `fs/*` and `terminal/*` handlers.
+2. **OpenAI Codex (`codex.rs`)**: JSON-RPC 2.0 over `codex app-server --stdio` with a dedicated process for each dispatch. Model list, reasoning effort, thread start/resume/fork/compact, turn steer and interrupt, input and approval cards, token usage and rate-limit windows.
 
 ## Quick start
 
@@ -111,7 +106,6 @@ pnpm tauri:dev
 1. Sign in to the CLIs you use, or use **Sign in in Terminal** in the agent panel:
    - Claude Code: `claude auth login`
    - OpenAI Codex: `codex login`
-   - Antigravity: `agy acp --login`
 2. Install a TeX engine from Home if none is detected. Tectonic is the smallest and fetches packages on demand.
 3. Open a LaTeX folder. `Cmd/Ctrl+Enter` compiles, `Cmd/Ctrl+P` toggles the PDF, and `Cmd/Ctrl+L` opens the agent panel.
 
