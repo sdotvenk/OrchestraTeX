@@ -36,21 +36,17 @@ export class EditorErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       return (
         <div className="h-full flex flex-col items-center justify-center p-6 text-center">
-          <div className="size-12 border border-border flex items-center justify-center mb-4">
-            <WarningIcon className="size-6 text-muted-foreground" />
-          </div>
-          <h3 className="text-sm font-medium text-foreground mb-1">Editor Component Error</h3>
-          <p className="text-xs text-muted mb-4 max-w-[200px]">
-            {this.state.error?.message || "An unexpected error occurred"}
-          </p>
-          <button
-            type="button"
-            onClick={this.handleReset}
-            className="px-3 py-1.5 text-xs border border-foreground bg-background hover:bg-accent-hover transition-colors"
-            style={{ boxShadow: "2px 2px 0 0 var(--foreground)" }}
-          >
-            Try Again
+          <WarningIcon className="mb-2 size-6 text-muted" aria-hidden="true" />
+          <h3 className="mb-3 text-sm font-medium text-foreground">Editor couldn’t load</h3>
+          <button type="button" onClick={this.handleReset} className="btn btn-secondary btn-sm">
+            Retry
           </button>
+          {this.state.error && (
+            <details className="mt-3 max-w-full text-xs text-muted">
+              <summary>Error details</summary>
+              <p className="mt-1 wrap-anywhere">{this.state.error.message}</p>
+            </details>
+          )}
         </div>
       );
     }

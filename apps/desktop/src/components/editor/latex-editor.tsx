@@ -16,7 +16,6 @@ import {
 } from "@codemirror/commands";
 import {
   bracketMatching,
-  defaultHighlightStyle,
   foldGutter,
   HighlightStyle,
   indentOnInput,
@@ -42,46 +41,46 @@ import { EDITOR_MONO_FONT_FAMILY } from "@/lib/editor/font-stacks";
 const latexLanguage = StreamLanguage.define(stex);
 
 const latexHighlightStyle = HighlightStyle.define([
-  { tag: tags.keyword, color: "#d73a49" },
-  { tag: tags.comment, color: "#6a737d", fontStyle: "italic" },
-  { tag: tags.string, color: "#032f62" },
-  { tag: tags.number, color: "#005cc5" },
-  { tag: tags.operator, color: "#d73a49" },
-  { tag: tags.bracket, color: "#586069" },
-  { tag: tags.meta, color: "#6f42c1" },
-  { tag: tags.tagName, color: "#22863a" },
-  { tag: tags.attributeName, color: "#6f42c1" },
-  { tag: tags.atom, color: "#005cc5" },
-  { tag: tags.special(tags.string), color: "#032f62" },
+  { tag: tags.keyword, color: "var(--editor-keyword)" },
+  { tag: tags.comment, color: "var(--editor-muted)", fontStyle: "italic" },
+  { tag: tags.string, color: "var(--editor-string)" },
+  { tag: tags.number, color: "var(--editor-accent)" },
+  { tag: tags.operator, color: "var(--editor-keyword)" },
+  { tag: tags.bracket, color: "var(--editor-delimiter)" },
+  { tag: tags.meta, color: "var(--editor-violet)" },
+  { tag: tags.tagName, color: "var(--editor-green)" },
+  { tag: tags.attributeName, color: "var(--editor-violet)" },
+  { tag: tags.atom, color: "var(--editor-accent)" },
+  { tag: tags.special(tags.string), color: "var(--editor-string)" },
 ]);
 
-const monochromTheme = EditorView.theme({
+const latexEditorTheme = EditorView.theme({
   "&": {
     fontSize: "14px",
     fontFamily: EDITOR_MONO_FONT_FAMILY,
-    backgroundColor: "#fff",
-    color: "#24292e",
+    backgroundColor: "var(--editor-background)",
+    color: "var(--editor-text)",
     height: "100%",
   },
   ".cm-content": {
-    caretColor: "#24292e",
+    caretColor: "var(--editor-text)",
     padding: "16px 0",
   },
   ".cm-cursor": {
-    borderLeftColor: "#24292e",
+    borderLeftColor: "var(--editor-text)",
     borderLeftWidth: "2px",
   },
   ".cm-activeLine": {
-    backgroundColor: "#fafbfc",
+    backgroundColor: "var(--editor-line)",
   },
   ".cm-activeLineGutter": {
-    backgroundColor: "#fafbfc",
+    backgroundColor: "var(--editor-line)",
   },
   ".cm-gutters": {
-    backgroundColor: "#fff",
-    color: "#959da5",
+    backgroundColor: "var(--editor-background)",
+    color: "var(--editor-muted)",
     border: "none",
-    borderRight: "1px solid #e1e4e8",
+    borderRight: "1px solid var(--line)",
   },
   ".cm-lineNumbers .cm-gutterElement": {
     padding: "0 16px 0 8px",
@@ -90,14 +89,14 @@ const monochromTheme = EditorView.theme({
     padding: "0 4px",
   },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-    backgroundColor: "#c8c8fa",
+    backgroundColor: "var(--editor-selection)",
   },
   ".cm-selectionMatch": {
-    backgroundColor: "#c8c8fa88",
+    backgroundColor: "var(--editor-selection)",
   },
   ".cm-matchingBracket": {
-    backgroundColor: "#c8c8fa66",
-    outline: "1px solid #586069",
+    backgroundColor: "var(--editor-selection)",
+    outline: "1px solid var(--editor-delimiter)",
   },
   "&.cm-focused": {
     outline: "none",
@@ -109,23 +108,23 @@ const monochromTheme = EditorView.theme({
   ".cm-scroller::-webkit-scrollbar": {
     width: "12px",
     height: "12px",
-    backgroundColor: "#fafbfc",
+    backgroundColor: "var(--editor-line)",
   },
   ".cm-scroller::-webkit-scrollbar-track": {
-    backgroundColor: "#fafbfc",
-    borderLeft: "1px solid #e1e4e8",
+    backgroundColor: "var(--editor-line)",
+    borderLeft: "1px solid var(--line)",
   },
   ".cm-scroller::-webkit-scrollbar-thumb": {
-    backgroundColor: "#888",
-    border: "1px solid #777",
+    backgroundColor: "var(--editor-muted)",
+    border: "1px solid var(--editor-delimiter)",
     borderRadius: "0",
   },
   ".cm-scroller::-webkit-scrollbar-thumb:hover": {
-    backgroundColor: "#555",
-    borderColor: "#444",
+    backgroundColor: "var(--editor-delimiter)",
+    borderColor: "var(--editor-text)",
   },
   ".cm-scroller::-webkit-scrollbar-corner": {
-    backgroundColor: "#fafbfc",
+    backgroundColor: "var(--editor-line)",
   },
 });
 
@@ -178,9 +177,8 @@ export const LaTeXEditor = memo(function LaTeXEditor({
         closeBrackets(),
         highlightSelectionMatches(),
         latexLanguage,
-        syntaxHighlighting(defaultHighlightStyle),
         syntaxHighlighting(latexHighlightStyle),
-        monochromTheme,
+        latexEditorTheme,
         readOnlyCompartment.of(EditorState.readOnly.of(readOnly)),
         keymap.of([
           { key: "Mod-s", run: () => true },

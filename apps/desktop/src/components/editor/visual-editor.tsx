@@ -248,7 +248,7 @@ export function VisualEditor({
           type="button"
           disabled={readOnly}
           onClick={() => wrapSelectionInActiveTextarea("\\textbf{", "}", "bold")}
-          aria-label="Bold (Mod+B)"
+          aria-label="Bold"
           title="Bold (Mod+B)"
           className="rounded px-2 py-1 font-semibold hover:bg-[var(--subtle)] disabled:opacity-50"
         >
@@ -258,7 +258,7 @@ export function VisualEditor({
           type="button"
           disabled={readOnly}
           onClick={() => wrapSelectionInActiveTextarea("\\textit{", "}", "italic")}
-          aria-label="Italic (Mod+I)"
+          aria-label="Italic"
           title="Italic (Mod+I)"
           className="rounded px-2 py-1 italic hover:bg-[var(--subtle)] disabled:opacity-50"
         >

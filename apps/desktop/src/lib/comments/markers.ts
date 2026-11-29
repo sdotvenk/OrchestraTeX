@@ -8,6 +8,7 @@ export interface CommentMarker {
   width: number;
   height: number;
   pdfPath: string;
+  excerpt?: string;
 }
 
 export function markerFromSync(

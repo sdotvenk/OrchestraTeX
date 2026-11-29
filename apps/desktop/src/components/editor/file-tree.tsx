@@ -1058,7 +1058,11 @@ function FileTreeInner({
           if (!currentNode || !projectPath) break;
           e.preventDefault();
           const fullPath = pathSync.join(projectPath, currentNode.path);
-          revealInFileManager(fullPath).catch(console.error);
+          void revealInFileManager(fullPath).catch(() =>
+            setOperationError(
+              `Couldn’t reveal ‘${currentNode.name}’. Check that it still exists, then try again.`,
+            ),
+          );
           break;
         }
       }
@@ -1103,8 +1107,10 @@ function FileTreeInner({
                 directory: node.path,
               });
               if (imported.length > 0) onRefresh?.();
-            } catch (error) {
-              console.error("Failed to import files:", error);
+            } catch {
+              setOperationError(
+                `Couldn’t import into ‘${node.name}’. Check the folder permissions, then try again.`,
+              );
             }
           },
         });
@@ -1171,8 +1177,10 @@ function FileTreeInner({
             const fullPath = pathSync.join(projectPath, node.path);
             try {
               await revealInFileManager(fullPath);
-            } catch (error) {
-              console.error("Failed to reveal in file manager:", error);
+            } catch {
+              setOperationError(
+                `Couldn’t reveal ‘${node.name}’. Check that it still exists, then try again.`,
+              );
             }
           },
         });
@@ -1185,8 +1193,10 @@ function FileTreeInner({
               const fullPath = pathSync.join(projectPath, node.path);
               try {
                 await openInTerminal(fullPath);
-              } catch (error) {
-                console.error("Failed to open in terminal:", error);
+              } catch {
+                setOperationError(
+                  `Couldn’t open a terminal for ‘${node.name}’. Check that the folder still exists, then try again.`,
+                );
               }
             },
           });
@@ -1285,8 +1295,10 @@ function FileTreeInner({
         onClick: async () => {
           try {
             await revealInFileManager(projectPath);
-          } catch (error) {
-            console.error("Failed to reveal in file manager:", error);
+          } catch {
+            setOperationError(
+              "Couldn’t reveal the project folder. Check that it still exists, then try again.",
+            );
           }
         },
         icon: <ArrowSquareOutIcon size={16} />,
@@ -1297,8 +1309,10 @@ function FileTreeInner({
         onClick: async () => {
           try {
             await openInTerminal(projectPath);
-          } catch (error) {
-            console.error("Failed to open in terminal:", error);
+          } catch {
+            setOperationError(
+              "Couldn’t open a terminal for this project. Check that the project folder still exists, then try again.",
+            );
           }
         },
         icon: <TerminalWindowIcon size={16} />,

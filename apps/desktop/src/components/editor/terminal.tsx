@@ -3,61 +3,48 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal as XTerm } from "@xterm/xterm";
+import { type ITheme, Terminal as XTerm } from "@xterm/xterm";
 import { useTheme } from "next-themes";
 import { memo, useEffect, useRef, useState } from "react";
-import { isNocturneAppearance } from "@/lib/editor/appearance";
+import { useToast } from "@/components/ui/toast";
 import { resolveTerminalFontFamily } from "@/lib/editor/font-stacks";
 
-// GitHub Light terminal colors
-const LIGHT_TERMINAL_THEME = {
-  background: "#ffffff",
-  foreground: "#24292e",
-  cursor: "#24292e",
-  cursorAccent: "#ffffff",
-  selectionBackground: "#c8c8fa",
-  black: "#24292e",
-  red: "#d73a49",
-  green: "#22863a",
-  yellow: "#e36209",
-  blue: "#005cc5",
-  magenta: "#6f42c1",
-  cyan: "#032f62",
-  white: "#fafbfc",
-  brightBlack: "#959da5",
-  brightRed: "#cb2431",
-  brightGreen: "#28a745",
-  brightYellow: "#f9826c",
-  brightBlue: "#79b8ff",
-  brightMagenta: "#b392f0",
-  brightCyan: "#0366d6",
-  brightWhite: "#ffffff",
-};
-
-// GitHub Dark terminal colors (matched to app dark theme)
-const DARK_TERMINAL_THEME = {
-  background: "#2c323a",
-  foreground: "#c9d1d9",
-  cursor: "#d1d5da",
-  cursorAccent: "#2c323a",
-  selectionBackground: "#3b4048",
-  black: "#2c323a",
-  red: "#f85149",
-  green: "#56d364",
-  yellow: "#d29922",
-  blue: "#58a6ff",
-  magenta: "#a371f7",
-  cyan: "#76d9e6",
-  white: "#c9d1d9",
-  brightBlack: "#8b949e",
-  brightRed: "#ffa198",
-  brightGreen: "#7ee787",
-  brightYellow: "#e3b341",
-  brightBlue: "#79c0ff",
-  brightMagenta: "#bc8cff",
-  brightCyan: "#a5d6ff",
-  brightWhite: "#e6edf3",
-};
+function readTerminalTheme(): ITheme {
+  const styles = getComputedStyle(document.documentElement);
+  const token = (name: string) => styles.getPropertyValue(`--${name}`).trim();
+  const ansi = [
+    "black",
+    "red",
+    "green",
+    "yellow",
+    "blue",
+    "magenta",
+    "cyan",
+    "white",
+    "brightBlack",
+    "brightRed",
+    "brightGreen",
+    "brightYellow",
+    "brightBlue",
+    "brightMagenta",
+    "brightCyan",
+    "brightWhite",
+  ];
+  return {
+    background: token("editor-background"),
+    foreground: token("editor-text"),
+    cursor: token("editor-text"),
+    cursorAccent: token("editor-background"),
+    selectionBackground: token("editor-selection"),
+    selectionForeground: token("editor-text"),
+    ...Object.fromEntries(
+      ansi.map((key) => [
+        key,
+        token(`terminal-ansi-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`),
+      ]),
+    ),
+  };
+}
 
 type Props = {
   projectPath?: string;
@@ -86,6 +73,7 @@ export const Terminal = memo(function Terminal({
   pendingCommand = null,
   onPendingCommandSent,
 }: Props) {
+  const { toast } = useToast();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const ptyIdRef = useRef<string | null>(null);
@@ -95,13 +83,15 @@ export const Terminal = memo(function Terminal({
   pendingCommandRef.current = pendingCommand;
   onPendingCommandSentRef.current = onPendingCommandSent;
   const fitAddonRef = useRef<FitAddon | null>(null);
-  const themeRef = useRef(LIGHT_TERMINAL_THEME);
+  const themeRef = useRef<ITheme>({});
   const fontRef = useRef({
     fontFamily: resolveTerminalFontFamily(fontFamily),
     fontSize,
     lineHeight,
   });
   // Client-side mount check - intentionally set in effect for hydration safety
+  const [restartCount, setRestartCount] = useState(0);
+  const [terminalError, setTerminalError] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
   const { resolvedTheme } = useTheme();
 
@@ -111,9 +101,8 @@ export const Terminal = memo(function Terminal({
 
   // Reactively update terminal theme when app mode changes
   useEffect(() => {
-    const nextTheme = isNocturneAppearance(resolvedTheme)
-      ? DARK_TERMINAL_THEME
-      : LIGHT_TERMINAL_THEME;
+    void resolvedTheme;
+    const nextTheme = readTerminalTheme();
     themeRef.current = nextTheme;
 
     if (termRef.current) {
@@ -138,7 +127,10 @@ export const Terminal = memo(function Terminal({
   }, [fontFamily, fontSize, lineHeight]);
 
   useEffect(() => {
+    // A restart opens a fresh terminal session with the current shell settings.
+    void restartCount;
     if (!mounted || !containerRef.current || !projectPath) return;
+    setTerminalError(null);
 
     const preferredShell =
       shellMode === "custom" && customShell.trim().length > 0 ? customShell.trim() : null;
@@ -164,6 +156,7 @@ export const Terminal = memo(function Terminal({
       cursorStyle: "block",
       scrollback: 10000,
       screenReaderMode: false,
+      minimumContrastRatio: 4.5,
     });
 
     const fitAddon = new FitAddon();
@@ -173,6 +166,10 @@ export const Terminal = memo(function Terminal({
 
     termRef.current = term;
     fitAddonRef.current = fitAddon;
+
+    const reportFailure = (message: string) => {
+      if (!isCleanedUp) setTerminalError(message);
+    };
 
     const setup = async () => {
       try {
@@ -200,7 +197,6 @@ export const Terminal = memo(function Terminal({
         // Check again after async operation
         if (isCleanedUp) {
           unlistenOutput?.();
-          invoke("kill_pty", { id: ptyId }).catch(console.error);
           return;
         }
 
@@ -213,6 +209,8 @@ export const Terminal = memo(function Terminal({
           if (id === ptyId) {
             term.write(`\r\n[Process exited with code ${code}]\r\n`);
             ptyId = null;
+            ptyIdRef.current = null;
+            reportFailure("Terminal session ended.");
             return;
           }
 
@@ -225,19 +223,22 @@ export const Terminal = memo(function Terminal({
         if (isCleanedUp) {
           unlistenOutput?.();
           unlistenExit?.();
-          invoke("kill_pty", { id: ptyId }).catch(console.error);
           return;
         }
 
         dataDisposable = term.onData((data) => {
           if (ptyId && !isCleanedUp) {
-            invoke("write_pty", { id: ptyId, data }).catch(console.error);
+            void invoke("write_pty", { id: ptyId, data }).catch(() =>
+              reportFailure("Couldn’t send input to the terminal."),
+            );
           }
         });
 
         resizeDisposable = term.onResize(({ cols, rows }) => {
           if (ptyId && !isCleanedUp) {
-            invoke("resize_pty", { id: ptyId, cols, rows }).catch(console.error);
+            void invoke("resize_pty", { id: ptyId, cols, rows }).catch(() =>
+              reportFailure("Couldn’t resize the terminal."),
+            );
           }
         });
 
@@ -251,7 +252,12 @@ export const Terminal = memo(function Terminal({
         // Check again after async operation
         if (isCleanedUp) {
           // Component unmounted during spawn - kill the orphan process
-          invoke("kill_pty", { id: spawnedPtyId }).catch(console.error);
+          void invoke("kill_pty", { id: spawnedPtyId }).catch(() =>
+            toast(
+              "Couldn’t close the terminal. If it’s still running, close it from your system.",
+              "error",
+            ),
+          );
           return;
         }
 
@@ -269,9 +275,14 @@ export const Terminal = memo(function Terminal({
               void invoke("write_pty", {
                 id: spawnedPtyId,
                 data: `${cmd.command}\r`,
-              }).then(() => {
-                onPendingCommandSentRef.current?.();
-              });
+              })
+                .then(() => {
+                  onPendingCommandSentRef.current?.();
+                })
+                .catch(() => {
+                  sentCommandIdRef.current = null;
+                  reportFailure("Couldn’t send the command to the terminal.");
+                });
             }
           }, 250);
         }
@@ -288,13 +299,13 @@ export const Terminal = memo(function Terminal({
         if (exitCode !== undefined) {
           term.write(`\r\n[Process exited with code ${exitCode}]\r\n`);
           ptyId = null;
+          ptyIdRef.current = null;
+          reportFailure("Terminal session ended.");
           pendingExit.delete(spawnedPtyId);
         }
       } catch (err) {
-        if (!isCleanedUp) {
-          console.error("Failed to spawn PTY:", err);
-          term.write(`\r\nFailed to start terminal: ${err}\r\n`);
-        }
+        reportFailure("Couldn’t start the terminal. Check the shell setting and try again.");
+        if (!isCleanedUp) console.error("Failed to start terminal:", err);
       }
     };
 
@@ -339,14 +350,19 @@ export const Terminal = memo(function Terminal({
       // Kill PTY process if it exists
       ptyIdRef.current = null;
       if (ptyId) {
-        invoke("kill_pty", { id: ptyId }).catch(console.error);
+        void invoke("kill_pty", { id: ptyId }).catch(() =>
+          toast(
+            "Couldn’t close the terminal. If it’s still running, close it from your system.",
+            "error",
+          ),
+        );
       }
 
       term.dispose();
       termRef.current = null;
       fitAddonRef.current = null;
     };
-  }, [mounted, projectPath, shellMode, customShell]);
+  }, [mounted, projectPath, shellMode, customShell, restartCount, toast]);
 
   // Write pending command immediately when PTY is already running
   useEffect(() => {
@@ -361,7 +377,11 @@ export const Terminal = memo(function Terminal({
       .then(() => {
         onPendingCommandSentRef.current?.();
       })
-      .catch(console.error);
+      .catch(() => {
+        if (ptyIdRef.current !== activePty) return;
+        sentCommandIdRef.current = null;
+        setTerminalError("Couldn’t send the command to the terminal.");
+      });
   }, [pendingCommand]);
 
   if (!mounted) {
@@ -381,8 +401,25 @@ export const Terminal = memo(function Terminal({
   }
 
   return (
-    <div className={`bg-background ${className}`}>
-      <div ref={containerRef} className="terminal-xterm w-full h-full p-2" />
+    <div className={`flex min-h-0 flex-col bg-background ${className}`}>
+      {terminalError && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-panel px-3 py-1 text-xs">
+          <span role="alert" className="text-error">
+            {terminalError}
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm whitespace-nowrap"
+            onClick={() => {
+              setTerminalError(null);
+              setRestartCount((count) => count + 1);
+            }}
+          >
+            Restart terminal
+          </button>
+        </div>
+      )}
+      <div ref={containerRef} className="terminal-xterm min-h-0 w-full flex-1 p-2" />
     </div>
   );
 });

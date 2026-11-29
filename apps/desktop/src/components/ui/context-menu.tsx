@@ -21,9 +21,11 @@ interface ContextMenuProps {
   y: number;
   items: ContextMenuItem[];
   onClose: () => void;
+  compact?: boolean;
+  trigger?: HTMLElement;
 }
 
-export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
+export function ContextMenu({ x, y, items, onClose, compact = false, trigger }: ContextMenuProps) {
   const returnFocus = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ x, y });
@@ -62,7 +64,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
   }, [x, y]);
 
   useLayoutEffect(() => {
-    returnFocus.current =
+    returnFocus.current ??=
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const target =
       menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)") ??
@@ -72,21 +74,26 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
 
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {
-      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onClose();
+      if (
+        event.target instanceof Node &&
+        !trigger?.contains(event.target) &&
+        !menuRef.current?.contains(event.target)
+      )
+        onClose();
     };
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
-  }, [onClose]);
+  }, [onClose, trigger]);
 
   const handleItemClick = useCallback(
     (item: ContextMenuItem) => {
       if (!item.disabled) {
-        returnFocus.current?.focus();
+        (trigger ?? returnFocus.current)?.focus();
         onClose();
         item.onClick();
       }
     },
-    [onClose],
+    [onClose, trigger],
   );
 
   const menu = (
@@ -97,7 +104,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.95 }}
         transition={{ duration: 0.1 }}
-        className="fixed z-50 min-w-[245px] ox-popover p-[5px] text-foreground"
+        className={`fixed z-50 ox-popover p-[5px] text-foreground ${compact ? "w-44" : "min-w-[245px]"}`}
         style={{
           left: `${position.x}px`,
           top: `${position.y}px`,
@@ -111,7 +118,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
             if (event.key === "Escape" || event.key === "Tab") {
               if (event.key === "Escape") event.preventDefault();
               event.stopPropagation();
-              returnFocus.current?.focus();
+              (trigger ?? returnFocus.current)?.focus();
               onClose();
               return;
             }
@@ -136,6 +143,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
               <button
                 type="button"
                 role="menuitem"
+                aria-current={item.active || undefined}
                 tabIndex={-1}
                 onClick={() => handleItemClick(item)}
                 disabled={item.disabled}

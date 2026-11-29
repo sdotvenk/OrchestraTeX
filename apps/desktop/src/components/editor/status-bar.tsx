@@ -89,10 +89,10 @@ export function StatusBar({
   const isLatex = Boolean(selectedFile && /\.tex$/i.test(selectedFile));
 
   return (
-    <footer className="h-6 shrink-0 flex items-center gap-4 px-3.5 text-[11.5px] text-muted border-t border-border bg-bg select-none overflow-hidden whitespace-nowrap">
+    <footer className="@container h-6 shrink-0 flex items-center gap-2 px-3.5 text-[11.5px] text-muted border-t border-border bg-bg select-none overflow-hidden whitespace-nowrap">
       {branchLabel && (
         <span
-          className="inline-flex items-center gap-1 min-w-0 max-w-[35%] font-mono text-[11px]"
+          className="inline-flex items-center gap-1 min-w-0 max-w-[25%] font-mono text-[11px]"
           title={branchLabel}
         >
           <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
@@ -109,31 +109,37 @@ export function StatusBar({
 
       {workspaceView === "write" && (
         <>
-          <span className="inline-flex items-center gap-1.5">
+          <span role="status" className="inline-flex min-w-0 items-center gap-1.5">
             <span className={`size-2 rounded-full shrink-0 ${statusDotClass}`} aria-hidden="true" />
-            <span>{buildText}</span>
+            <span className="truncate" title={buildText}>
+              {buildText}
+            </span>
           </span>
 
           {compileStatus === "success" && warningCount > 0 && (
-            <span className="tabular-nums">
+            <span className="hidden tabular-nums @[430px]:inline">
               {warningCount} {warningCount === 1 ? "warning" : "warnings"}
             </span>
           )}
 
-          <div className="ml-auto flex items-center gap-4">
+          <div className="ml-auto flex shrink-0 items-center gap-3">
             {isTextFile && (
               <span className="font-mono text-[11px] tabular-nums">
                 Ln {cursorPosition.line}, Col {cursorPosition.column}
               </span>
             )}
             {activeThreadContext && (
-              <span className="tabular-nums">
+              <span className="hidden tabular-nums @[760px]:inline">
                 {activeThreadContext.providerLabel} context {activeThreadContext.percent}%
               </span>
             )}
-            {isTextFile && <span>UTF-8</span>}
-            {isLatex && <span>LaTeX</span>}
-            {isLatex && <span className="tabular-nums">{wordCount.toLocaleString()} words</span>}
+            {isTextFile && <span className="hidden @[680px]:inline">UTF-8</span>}
+            {isLatex && <span className="hidden @[600px]:inline">LaTeX</span>}
+            {isLatex && (
+              <span className="hidden tabular-nums @[510px]:inline">
+                {wordCount.toLocaleString()} words
+              </span>
+            )}
           </div>
         </>
       )}
@@ -146,7 +152,7 @@ export function StatusBar({
             {agentSummary.scheduled > 0 ? ` · ${agentSummary.scheduled} scheduled` : ""}
           </span>
           {cacheSummaryLabel && (
-            <div className="ml-auto flex items-center gap-4">
+            <div className="ml-auto flex shrink-0 items-center gap-3">
               <span className="tabular-nums">{cacheSummaryLabel}</span>
             </div>
           )}
@@ -154,7 +160,7 @@ export function StatusBar({
       )}
 
       {workspaceView === "history" && (
-        <div className="ml-auto flex items-center gap-4">
+        <div className="ml-auto flex shrink-0 items-center gap-3">
           {lastFetchLabel ? (
             <span className="tabular-nums">{lastFetchLabel}</span>
           ) : gitStatus?.remote ? (

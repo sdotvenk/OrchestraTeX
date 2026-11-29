@@ -384,7 +384,7 @@ export const MonacoEditor = memo(function MonacoEditor({
 
     editor.addAction({
       id: "latex-compile-shortcut",
-      label: "LaTeX: Compile Document",
+      label: "Compile",
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
       run: () => {
         onCompileShortcutRef.current?.();
@@ -393,7 +393,7 @@ export const MonacoEditor = memo(function MonacoEditor({
 
     editor.addAction({
       id: "latex-sync-to-pdf",
-      label: "Sync to PDF (SyncTeX)",
+      label: "Go to PDF",
       contextMenuGroupId: "navigation",
       contextMenuOrder: 1.5,
       run: (ed) => {
@@ -905,7 +905,7 @@ export const MonacoEditor = memo(function MonacoEditor({
               aria-hidden="true"
             />
             <span className="min-w-0 truncate" title={`Ask ${activeProviderName} about selection`}>
-              Ask agent
+              Ask agent about selection
             </span>
           </button>
           {onNewThreadFromSelection && (

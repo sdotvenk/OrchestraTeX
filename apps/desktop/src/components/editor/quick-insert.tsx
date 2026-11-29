@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { memo, useEffect, useRef, useState } from "react";
 import type { BibEntry, LabelEntry } from "@/lib/latex/bib-parser";
 import { figureSnippet, hasPackage, tableSnippet } from "@/lib/latex/quick-insert";
 
@@ -18,9 +19,10 @@ type Props = {
     replaceSelection?: boolean,
   ) => void;
   onAddGraphicx: () => void;
+  onReturnFocus: () => boolean;
 };
 
-export function QuickInsert({
+export const QuickInsert = memo(function QuickInsert({
   bibEntries,
   bibFiles,
   labels,
@@ -29,37 +31,19 @@ export function QuickInsert({
   preamble,
   onInsert,
   onAddGraphicx,
+  onReturnFocus,
 }: Props) {
   const [menu, setMenu] = useState<"insert" | "table" | "citation" | "figure" | "reference" | null>(
     null,
   );
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
-    dialogRef.current?.focus();
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
-        setMenu(null);
-        setSelected([]);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setMenu(null);
-        setSelected([]);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
+    const dialog = dialogRef.current;
+    (
+      dialog?.querySelector<HTMLInputElement>("input[type=text]") ??
+      dialog?.querySelector<HTMLButtonElement>("button")
+    )?.focus();
   }, [menu]);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -86,24 +70,26 @@ export function QuickInsert({
   const button =
     "block w-full rounded px-2 py-1 text-left text-[12px] hover:bg-subtle focus:bg-subtle";
   return (
-    <div ref={rootRef} className="relative">
-      <button
-        type="button"
-        ref={triggerRef}
-        className="btn-ghost rounded px-2 py-1 text-[12px]"
-        aria-expanded={menu !== null}
-        onClick={() => open(menu ? null : "insert")}
-      >
-        Insert
-      </button>
+    <Dialog.Root
+      open={menu !== null}
+      onOpenChange={(openState) => open(openState ? "insert" : null)}
+    >
+      <Dialog.Trigger asChild>
+        <button type="button" className="btn-ghost rounded px-2 py-1 text-[12px]">
+          Insert
+        </button>
+      </Dialog.Trigger>
       {menu && (
-        <div
-          role="dialog"
-          aria-label="Quick insert"
+        <Dialog.Content
+          aria-describedby={undefined}
           ref={dialogRef}
-          tabIndex={-1}
-          className="absolute left-0 top-full z-50 mt-1 w-72 max-w-[calc(100vw-2rem)] max-h-96 overflow-auto rounded-lg border border-border bg-panel p-2 shadow-[var(--shadow-2)]"
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => {
+            if (onReturnFocus()) event.preventDefault();
+          }}
+          className="absolute left-2 top-full z-50 mt-1 w-72 max-w-[calc(100cqw-1rem)] max-h-[min(24rem,55vh)] overflow-auto rounded-lg border border-border bg-panel p-2 shadow-[var(--shadow-2)]"
         >
+          <Dialog.Title className="sr-only">Quick insert</Dialog.Title>
           {menu !== "insert" && (
             <button type="button" className={button} onClick={() => open("insert")}>
               ← Back
@@ -140,7 +126,7 @@ export function QuickInsert({
               <p className="px-2 py-1 text-xs">
                 {size.rows} × {size.columns} table
               </p>
-              <fieldset className="grid grid-cols-10 gap-1 p-2" aria-label="Table size">
+              <fieldset className="grid grid-cols-10 gap-0.5 p-2" aria-label="Table size">
                 {Array.from({ length: 100 }, (_, i) => {
                   const rows = Math.floor(i / 10) + 1;
                   const columns = (i % 10) + 1;
@@ -159,7 +145,7 @@ export function QuickInsert({
                         );
                         insert(snippet.before, snippet.after);
                       }}
-                      className={`size-4 rounded-sm border border-border ${rows <= size.rows && columns <= size.columns ? "bg-accent" : "bg-panel"}`}
+                      className={`w-full aspect-square rounded-sm border border-border ${rows <= size.rows && columns <= size.columns ? "bg-accent" : "bg-panel"}`}
                     />
                   );
                 })}
@@ -168,6 +154,7 @@ export function QuickInsert({
           )}
           {(menu === "citation" || menu === "figure" || menu === "reference") && (
             <input
+              type="text"
               aria-label={`Search ${menu}`}
               placeholder="Search…"
               value={query}
@@ -230,7 +217,14 @@ export function QuickInsert({
               {!hasPackage(preamble, "graphicx") && (
                 <div className="p-2 text-xs text-muted">
                   graphicx is not loaded.{" "}
-                  <button type="button" className="underline" onClick={onAddGraphicx}>
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => {
+                      open(null);
+                      onAddGraphicx();
+                    }}
+                  >
                     Add graphicx
                   </button>
                 </div>
@@ -290,8 +284,8 @@ export function QuickInsert({
                 ))}
             </>
           )}
-        </div>
+        </Dialog.Content>
       )}
-    </div>
+    </Dialog.Root>
   );
-}
+});

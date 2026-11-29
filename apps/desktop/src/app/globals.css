@@ -80,6 +80,40 @@
 /* Lux and Nocturne share tokens with their preview cards. */
 :root,
 .theme-preview-lux {
+  --editor-background: #ffffff;
+  --editor-text: #1c1b19;
+  --editor-strong: #1b1f33;
+  --editor-muted: #55514b;
+  --editor-accent: #394c66;
+  --editor-string: #75400e;
+  --editor-delimiter: #55586a;
+  --editor-keyword: #862539;
+  --editor-green: #235333;
+  --editor-violet: #633e8b;
+  --editor-line: #f5f2ec;
+  --editor-selection: #e5e8ef;
+  --editor-added: #e4f2e6;
+  --editor-removed: #f6e6e5;
+  --editor-added-word: #d3ead8;
+  --editor-removed-word: #f3d8d7;
+  --editor-find: #f8e3a6;
+  --terminal-ansi-black: #272b30;
+  --terminal-ansi-red: #a12636;
+  --terminal-ansi-green: #286036;
+  --terminal-ansi-yellow: #76500c;
+  --terminal-ansi-blue: #174f90;
+  --terminal-ansi-magenta: #684191;
+  --terminal-ansi-cyan: #155a63;
+  --terminal-ansi-white: #515763;
+  --terminal-ansi-bright-black: #555b66;
+  --terminal-ansi-bright-red: #a73149;
+  --terminal-ansi-bright-green: #37623a;
+  --terminal-ansi-bright-yellow: #805314;
+  --terminal-ansi-bright-blue: #2e5399;
+  --terminal-ansi-bright-magenta: #785294;
+  --terminal-ansi-bright-cyan: #28606e;
+  --terminal-ansi-bright-white: #353946;
+
   color-scheme: light;
   --bg: var(--lux-frame);
   --panel: #fcfaf5;
@@ -163,6 +197,40 @@
 
 :root.dark,
 .theme-preview-nocturne {
+  --editor-background: #191c27;
+  --editor-text: #e8e4da;
+  --editor-strong: #edf0f8;
+  --editor-muted: #adb2c1;
+  --editor-accent: #b5c5dc;
+  --editor-string: #f0bb78;
+  --editor-delimiter: #b7bac8;
+  --editor-keyword: #ff9eaa;
+  --editor-green: #97e1ab;
+  --editor-violet: #d6adff;
+  --editor-line: #212533;
+  --editor-selection: #32394a;
+  --editor-added: #273a32;
+  --editor-removed: #422e35;
+  --editor-added-word: #314a3b;
+  --editor-removed-word: #523640;
+  --editor-find: #4b3b28;
+  --terminal-ansi-black: #a6aab7;
+  --terminal-ansi-red: #ff939a;
+  --terminal-ansi-green: #8cda9c;
+  --terminal-ansi-yellow: #ecc879;
+  --terminal-ansi-blue: #95c0ff;
+  --terminal-ansi-magenta: #d6acff;
+  --terminal-ansi-cyan: #95e0e5;
+  --terminal-ansi-white: #e8e4da;
+  --terminal-ansi-bright-black: #b5bbcb;
+  --terminal-ansi-bright-red: #ffabb1;
+  --terminal-ansi-bright-green: #aff0bc;
+  --terminal-ansi-bright-yellow: #ffdc91;
+  --terminal-ansi-bright-blue: #b2d2ff;
+  --terminal-ansi-bright-magenta: #eccaff;
+  --terminal-ansi-bright-cyan: #b2edf0;
+  --terminal-ansi-bright-white: #f2ede2;
+
   color-scheme: dark;
   --bg: #14161f;
   --panel: #1b1e2a;
@@ -242,12 +310,33 @@
   --voice-custom-line: #5a3b73;
 }
 
+:root {
+  --gemini-blue: #3186ff;
+  --gemini-red: #ff4641;
+  --gemini-yellow: #ffd314;
+  --gemini-green: #00b95c;
+  --editor-toolbar-height: 36px;
+}
+
 /* ============================================================================
    BASE & LAYOUT
    ============================================================================ */
 
-.dockview-editor-layout {
+.dockview-editor-layout.dockview-theme-light {
+  --dv-tabs-and-actions-container-height: var(--editor-toolbar-height);
   --dv-group-view-background-color: var(--panel);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--panel);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--panel);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--tab-strip-bg);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--tab-strip-bg);
+  --dv-activegroup-visiblepanel-tab-color: var(--text-strong);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--text-strong);
+  --dv-activegroup-hiddenpanel-tab-color: var(--muted);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--muted);
+  --dv-drag-over-background-color: var(--accent-soft);
+  --dv-paneview-header-border-color: var(--line);
+  --dv-scrollbar-background-color: var(--line-strong);
+  --dv-floating-box-shadow: var(--shadow-2);
   --dv-tabs-and-actions-container-background-color: var(--panel);
   --dv-tab-divider-color: var(--line);
   --dv-separator-border: var(--line);

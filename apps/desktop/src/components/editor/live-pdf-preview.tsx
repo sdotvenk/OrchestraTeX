@@ -6,7 +6,6 @@ import {
   CaretRight,
   Check,
   Crosshair,
-  DotsThree,
   DownloadSimple,
   FilePdf,
   GearSix,
@@ -16,7 +15,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import type { CommentMarker } from "@/lib/comments/markers";
 import {
   type TexpressoPreview,
@@ -32,6 +31,7 @@ import type {
   LatexDiagnostic,
   LatexPreviewArtifact,
 } from "@/lib/latex/types";
+import { PdfViewOptions } from "./pdf-view-options";
 import { type PdfHighlightTarget, PdfViewer, type PdfViewerControls } from "./pdf-viewer";
 import { ProposalPreviewControls } from "./proposal-preview-controls";
 
@@ -162,7 +162,6 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"issues" | "log">("issues");
   const [compileMenuOpen, setCompileMenuOpen] = useState(false);
-  const [fitMenuOpen, setFitMenuOpen] = useState(false);
   const [pdfState, setPdfState] = useState<{
     currentPage: number;
     numPages: number;
@@ -170,9 +169,6 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     scale: number;
   }>({ currentPage: 1, numPages: 0, fitMode: "width", scale: 1 });
   const pdfControlRef = useRef<PdfViewerControls | null>(null);
-  const fitMenuRef = useRef<HTMLDivElement>(null);
-  const fitMenuButton = useRef<HTMLButtonElement>(null);
-  const fitMenuId = useId();
   const compileMenuId = useId();
   const compileMenuRef = useRef<HTMLDivElement>(null);
   const compileMenuButton = useRef<HTMLButtonElement>(null);
@@ -249,34 +245,6 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
   const mainFileName = mainFile ? (mainFile.split("/").pop() ?? mainFile) : "Select…";
 
-  const closeFitMenu = useCallback(() => {
-    setFitMenuOpen(false);
-    fitMenuButton.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    if (!fitMenuOpen) return;
-    const dismissOutside = (event: Event) => {
-      if (event.target instanceof Node && !fitMenuRef.current?.contains(event.target)) {
-        setFitMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && fitMenuRef.current?.contains(document.activeElement)) {
-        event.stopPropagation();
-        closeFitMenu();
-      }
-    };
-    document.addEventListener("pointerdown", dismissOutside);
-    document.addEventListener("focusin", dismissOutside);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", dismissOutside);
-      document.removeEventListener("focusin", dismissOutside);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [closeFitMenu, fitMenuOpen]);
-
   const previewState = texpressoPreview.state;
   const isDraft = !imageMode && displayedArtifact?.mode === "draft";
   const usesLiveRenderer = texpressoEnabled && liveEnabled && !showingProposal;
@@ -324,6 +292,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           { label: "Fit page", run: () => pdfControlRef.current?.setFitPage() },
           { label: "Zoom in", run: () => pdfControlRef.current?.zoomIn() },
           { label: "Zoom out", run: () => pdfControlRef.current?.zoomOut() },
+          { label: "Reset to 100%", run: () => pdfControlRef.current?.resetZoom() },
         ]
       : []),
     ...(canNavigate && pdfState.numPages > 1
@@ -335,19 +304,16 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     {
       label: "Sync from source",
       run: onForwardSync,
-      visibility: "@[410px]:hidden",
       disabled: !canSync,
     },
     {
       label: "Export PDF",
       run: () => void handleDownloadPdf(),
-      visibility: "@[410px]:hidden",
       disabled: !canExport,
     },
     {
       label: liveEnabled ? "Turn live preview off" : "Turn live preview on",
       run: onToggleLive,
-      visibility: "@[340px]:hidden",
     },
   ];
 
@@ -684,57 +650,19 @@ export const LivePdfPreview = memo(function LivePdfPreview({
               </button>
             </div>
           )}
-          <div ref={fitMenuRef} className={`relative ${canZoom ? "" : "@[500px]:hidden"}`}>
-            <button
-              ref={fitMenuButton}
-              type="button"
-              onClick={() => setFitMenuOpen((open) => !open)}
-              className="h-7 min-w-7 px-1.5 @[410px]:px-2 rounded-md inline-flex items-center justify-center text-xs text-foreground hover:bg-subtle whitespace-nowrap"
-              aria-expanded={fitMenuOpen}
-              aria-controls={fitMenuOpen ? fitMenuId : undefined}
-              aria-label="PDF view options"
-              title="PDF view options"
-            >
-              <DotsThree
-                className={`size-4 ${canZoom ? "@[410px]:hidden" : ""}`}
-                weight="bold"
-                aria-hidden="true"
-              />
-              <span className={canZoom ? "hidden @[410px]:inline" : "hidden"}>
-                {pdfState.fitMode === "width"
-                  ? "Fit width"
-                  : pdfState.fitMode === "page"
-                    ? "Fit page"
-                    : `${Math.round(pdfState.scale * 100)}%`}
-              </span>
-            </button>
-            {fitMenuOpen && (
-              <div
-                id={fitMenuId}
-                className="ox-popover absolute right-0 top-full mt-1 w-40 p-1 z-50 text-xs flex flex-col gap-0.5"
-              >
-                {canNavigate && (
-                  <span className="px-2 py-1 text-muted tabular-nums whitespace-nowrap @[500px]:hidden">
-                    Page {currentPage} of {pdfState.numPages}
-                  </span>
-                )}
-                {viewActions.map(({ label, run, disabled, visibility }) => (
-                  <button
-                    key={label}
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => {
-                      run();
-                      closeFitMenu();
-                    }}
-                    className={`w-full px-2 h-7 rounded text-left whitespace-nowrap hover:bg-subtle text-foreground disabled:opacity-40 ${visibility ?? ""}`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <PdfViewOptions
+            compact
+            fitMode={canZoom ? pdfState.fitMode : undefined}
+            scale={pdfState.scale}
+            items={viewActions.map(({ label, run, disabled }) => ({
+              label,
+              onClick: run,
+              disabled,
+              active:
+                (label === "Fit width" && pdfState.fitMode === "width") ||
+                (label === "Fit page" && pdfState.fitMode === "page"),
+            }))}
+          />
           <button
             type="button"
             disabled={!canSync}

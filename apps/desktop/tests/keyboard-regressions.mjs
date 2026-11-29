@@ -14,6 +14,7 @@ try {
   );
   await page.addInitScript(() => {
     const project = "/demo/Keyboard test";
+    const file = { name: "main.tex", path: `${project}/main.tex`, type: "file" };
     const threads = ["First request", "Second request"].map((title, index) => {
       const id = `demo-${index}`;
       return {
@@ -64,15 +65,17 @@ try {
           case "plugin:dialog|open":
             return project;
           case "set_project_path":
-            return { path: project, files: [], aliases: [] };
+            return { path: project, files: [file], aliases: [] };
           case "plugin:path|resolve_directory":
             return "/demo";
           case "plugin:path|join":
             return args.paths.join("/");
           case "latex_detect_main_file":
-            return { main_file: null, tex_files: [], needs_user_input: false };
+            return { main_file: "main.tex", tex_files: ["main.tex"], needs_user_input: false };
           case "get_file_tree":
-            return [];
+            return [file];
+          case "read_file":
+            return "\\documentclass{article}\n\\begin{document}\n\\section{Results}\nA test paragraph.\n\\end{document}";
           case "git_status":
             return { isRepo: false, changes: [] };
           case "latex_detect_compilers":
@@ -115,6 +118,35 @@ try {
   const button = (name) => page.getByRole("button", { name, exact: true });
   await page.goto(origin);
   await button("Open folder…").first().click();
+  const quickInsert = page.getByRole("dialog", { name: "Quick insert" });
+  const insertButton = button("Insert");
+  const source = page.locator(".monaco-editor textarea").first();
+  await source.focus();
+  await insertButton.click();
+  const firstInsert = quickInsert.getByRole("button", { name: "Table…" });
+  const lastInsert = quickInsert.getByRole("button", { name: "Section" });
+  await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Table…");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await lastInsert.evaluate((element) => element === document.activeElement), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await firstInsert.evaluate((element) => element === document.activeElement), true);
+  await page.keyboard.press("Escape");
+  await quickInsert.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => document.activeElement?.closest(".monaco-editor"));
+
+  await button("Visual").click();
+  const paragraph = page.getByText("A test paragraph.", { exact: true });
+  await paragraph.click();
+  const visualField = page.locator('[data-testid="visual-latex-editor"] textarea').last();
+  await visualField.focus();
+  await insertButton.click();
+  await firstInsert.waitFor();
+  await page.keyboard.press("Escape");
+  await quickInsert.waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    document.activeElement?.matches('[data-testid="visual-latex-editor"] textarea'),
+  );
+
   await button("Chat").click();
   await button("Threads").click();
   await button("First request").click();

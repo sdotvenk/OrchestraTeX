@@ -2096,10 +2096,17 @@ export default function EditorPage() {
       commentMarkers.revision !== markerArtifact.revision
     )
       return [];
-    const active = new Set(
-      comments.filter((comment) => comment.status !== "resolved").map((comment) => comment.id),
+    const active = new Map(
+      comments
+        .filter((comment) => comment.status !== "resolved")
+        .map((comment) => [comment.id, comment.body]),
     );
-    return commentMarkers.markers.filter((marker) => active.has(marker.id));
+    return commentMarkers.markers.flatMap((marker) => {
+      const body = active.get(marker.id);
+      if (body === undefined) return [];
+      const text = body.trim().replace(/\s+/g, " ");
+      return [{ ...marker, excerpt: text.length > 75 ? `${text.slice(0, 72)}…` : text }];
+    });
   }, [comments, commentMarkers, markerArtifact, markersCurrent]);
 
   const handleForwardSync = useCallback(
@@ -4529,6 +4536,84 @@ export default function EditorPage() {
     </>
   );
 
+  const primaryEditorSurface = useRef<HTMLDivElement>(null);
+  const lastEditorFocus = useRef<HTMLElement | null>(null);
+  const returnToEditor = useCallback(() => {
+    const surface = primaryEditorSurface.current;
+    const previous = lastEditorFocus.current;
+    const editor =
+      previous && surface?.contains(previous)
+        ? previous
+        : surface?.querySelector<HTMLElement>(
+            ".monaco-editor textarea, [data-testid=visual-latex-editor] textarea, [data-testid=visual-latex-editor] input",
+          );
+    editor?.focus({ preventScroll: true });
+    return Boolean(editor && document.activeElement === editor);
+  }, []);
+  const quickInsertFiles = useMemo(() => {
+    const root = daemon.projectPath ?? "";
+    const main = latexSettings.settings.mainFile;
+    const mainFile = main ? (projectRelativePath(root, main) ?? main) : null;
+    return {
+      mainFile,
+      bibFiles: collectRelativeFilesByExt(daemon.files, root, /\.bib$/i),
+      images: filterFigureFiles(
+        collectRelativeFilesByExt(daemon.files, root, /\.(?:png|jpe?g|pdf|eps)$/i),
+        collectRelativeFilesByExt(daemon.files, root, /\.(?:tex|synctex\.gz)$/i),
+        mainFile,
+      ),
+    };
+  }, [daemon.files, daemon.projectPath, latexSettings.settings.mainFile]);
+  const activeAttributedEdits = useMemo(
+    () =>
+      attributedEdits.filter(
+        (edit) =>
+          edit.status !== "rejected" &&
+          edit.filePath === selectedFile &&
+          edit.after === fileContent,
+      ),
+    [attributedEdits, fileContent, selectedFile],
+  );
+  const consumeSnippet = useCallback((id: number) => {
+    setPendingSnippet((current) => (current?.id === id ? null : current));
+  }, []);
+  const addGraphicx = useCallback(() => {
+    const main = latexSettings.settings.mainFile;
+    if (
+      !main ||
+      !selectedFile ||
+      !daemon.projectPath ||
+      !pathsEqual(
+        projectRelativePath(daemon.projectPath, main) ?? main,
+        projectRelativePath(daemon.projectPath, selectedFile) ?? selectedFile,
+      )
+    ) {
+      if (main) void handleFileSelect(main);
+      toast("Open the main file to add graphicx, then choose Add graphicx again.", "info");
+      return;
+    }
+    const marker = documentStart(fileContent);
+    if (marker < 0) {
+      toast("Could not find the document preamble.", "error");
+      return;
+    }
+    setVisualMode(false);
+    snippetCounterRef.current += 1;
+    setPendingSnippet({
+      id: snippetCounterRef.current,
+      filePath: selectedFile,
+      before: "",
+      after: "",
+      addGraphicx: true,
+    });
+  }, [
+    daemon.projectPath,
+    fileContent,
+    handleFileSelect,
+    latexSettings.settings.mainFile,
+    selectedFile,
+    toast,
+  ]);
   const primaryEditorPaneContent = (
     <div className="relative h-full min-h-0 flex flex-col overflow-hidden">
       {workspaceMode !== "chat" && commentControls}
@@ -4550,7 +4635,7 @@ export default function EditorPage() {
       )}
 
       {selectedFile && /\.tex$/i.test(selectedFile) && !isShowingGitDiff && !binaryPreviewUrl && (
-        <div className="h-[34px] px-2 border-b border-border/70 flex items-center gap-1 bg-panel shrink-0">
+        <div className="@container relative h-[34px] px-2 border-b border-border/70 flex items-center gap-1 bg-panel shrink-0">
           <fieldset
             aria-label="Editing mode"
             className="inline-flex bg-sunken rounded-[7px] p-0.5 border-0"
@@ -4599,66 +4684,12 @@ export default function EditorPage() {
           </button>
           <QuickInsert
             bibEntries={bibEntries}
-            bibFiles={collectRelativeFilesByExt(daemon.files, daemon.projectPath ?? "", /\.bib$/i)}
+            {...quickInsertFiles}
             labels={texLabels}
-            images={filterFigureFiles(
-              collectRelativeFilesByExt(
-                daemon.files,
-                daemon.projectPath ?? "",
-                /\.(?:png|jpe?g|pdf|eps)$/i,
-              ),
-              collectRelativeFilesByExt(
-                daemon.files,
-                daemon.projectPath ?? "",
-                /\.(?:tex|synctex\.gz)$/i,
-              ),
-              latexSettings.settings.mainFile
-                ? (projectRelativePath(daemon.projectPath ?? "", latexSettings.settings.mainFile) ??
-                    latexSettings.settings.mainFile)
-                : null,
-            )}
-            mainFile={
-              latexSettings.settings.mainFile
-                ? ((daemon.projectPath
-                    ? projectRelativePath(daemon.projectPath, latexSettings.settings.mainFile)
-                    : null) ?? latexSettings.settings.mainFile)
-                : null
-            }
+            onReturnFocus={returnToEditor}
             preamble={mainPreamble}
             onInsert={triggerLatexSnippet}
-            onAddGraphicx={() => {
-              const main = latexSettings.settings.mainFile;
-              if (
-                !main ||
-                !selectedFile ||
-                !daemon.projectPath ||
-                !pathsEqual(
-                  projectRelativePath(daemon.projectPath, main) ?? main,
-                  projectRelativePath(daemon.projectPath, selectedFile) ?? selectedFile,
-                )
-              ) {
-                if (main) void handleFileSelect(main);
-                toast(
-                  "Open the main file to add graphicx, then choose Add graphicx again.",
-                  "info",
-                );
-                return;
-              }
-              const marker = documentStart(fileContent);
-              if (marker < 0) {
-                toast("Could not find the document preamble.", "error");
-                return;
-              }
-              setVisualMode(false);
-              snippetCounterRef.current += 1;
-              setPendingSnippet({
-                id: snippetCounterRef.current,
-                filePath: selectedFile,
-                before: "",
-                after: "",
-                addGraphicx: true,
-              });
-            }}
+            onAddGraphicx={addGraphicx}
           />
           <span className="ml-auto font-mono text-[11.5px] text-muted truncate">
             {(
@@ -4753,65 +4784,70 @@ export default function EditorPage() {
             className="flex-1 min-h-0"
           >
             <EditorErrorBoundary>
-              {visualMode && /\.tex$/i.test(selectedFile) ? (
-                <VisualEditor
-                  value={fileContent}
-                  onChange={handleContentChange}
-                  filePath={selectedFile}
-                  className="h-full"
-                />
-              ) : (
-                <MonacoEditor
-                  onToggleSidebar={toggleSidebar}
-                  content={fileContent}
-                  comments={currentComments}
-                  onAddComment={addEditorComment}
-                  readOnly={false}
-                  onContentChange={handleContentChange}
-                  language={getFileLanguage(selectedFile)}
-                  filePath={selectedFile}
-                  attributedEdits={attributedEdits.filter(
-                    (edit) =>
-                      edit.status !== "rejected" &&
-                      edit.filePath === selectedFile &&
-                      edit.after === fileContent,
-                  )}
-                  onKeepEdit={keepAttributedEdit}
-                  onUndoEdit={undoAttributedEdit}
-                  diagnostics={activeFileDiagnostics}
-                  bibEntries={bibEntries}
-                  texLabels={texLabels}
-                  onCompileShortcut={handleCompileShortcut}
-                  onForwardSync={handleEditorForwardSync}
-                  onAskAgent={handleAskAgentSelection}
-                  onNewThreadFromSelection={handleNewThreadFromSelection}
-                  onExplainSelection={handleExplainSelection}
-                  activeProviderId={
-                    agent.activeProviderStatus?.id ?? agentSettings.settings.defaultProvider
-                  }
-                  activeProviderName={
-                    (agent.activeProviderStatus?.id ?? agentSettings.settings.defaultProvider) ===
-                    "claude"
-                      ? "Claude"
-                      : (agent.activeProviderStatus?.id ??
-                            agentSettings.settings.defaultProvider) === "codex"
-                        ? "Codex"
+              <div
+                ref={primaryEditorSurface}
+                className="h-full"
+                onFocusCapture={(event) => {
+                  if (
+                    event.target instanceof HTMLTextAreaElement ||
+                    event.target instanceof HTMLInputElement
+                  )
+                    lastEditorFocus.current = event.target;
+                }}
+              >
+                {visualMode && /\.tex$/i.test(selectedFile) ? (
+                  <VisualEditor
+                    value={fileContent}
+                    onChange={handleContentChange}
+                    filePath={selectedFile}
+                    className="h-full"
+                  />
+                ) : (
+                  <MonacoEditor
+                    onToggleSidebar={toggleSidebar}
+                    content={fileContent}
+                    comments={currentComments}
+                    onAddComment={addEditorComment}
+                    readOnly={false}
+                    onContentChange={handleContentChange}
+                    language={getFileLanguage(selectedFile)}
+                    filePath={selectedFile}
+                    attributedEdits={activeAttributedEdits}
+                    onKeepEdit={keepAttributedEdit}
+                    onUndoEdit={undoAttributedEdit}
+                    diagnostics={activeFileDiagnostics}
+                    bibEntries={bibEntries}
+                    texLabels={texLabels}
+                    onCompileShortcut={handleCompileShortcut}
+                    onForwardSync={handleEditorForwardSync}
+                    onAskAgent={handleAskAgentSelection}
+                    onNewThreadFromSelection={handleNewThreadFromSelection}
+                    onExplainSelection={handleExplainSelection}
+                    activeProviderId={
+                      agent.activeProviderStatus?.id ?? agentSettings.settings.defaultProvider
+                    }
+                    activeProviderName={
+                      (agent.activeProviderStatus?.id ?? agentSettings.settings.defaultProvider) ===
+                      "claude"
+                        ? "Claude"
                         : (agent.activeProviderStatus?.id ??
-                              agentSettings.settings.defaultProvider) === "antigravity"
-                          ? "Antigravity"
-                          : "Custom ACP"
-                  }
-                  onCursorChange={setCursorPosition}
-                  editorSettings={editorSettings.settings}
-                  editorTheme={editorSettings.editorTheme}
-                  goToLine={pendingGoToLine}
-                  pendingSnippet={pendingSnippet}
-                  onSnippetConsumed={(id) =>
-                    setPendingSnippet((current) => (current?.id === id ? null : current))
-                  }
-                  className="h-full"
-                />
-              )}
+                              agentSettings.settings.defaultProvider) === "codex"
+                          ? "Codex"
+                          : (agent.activeProviderStatus?.id ??
+                                agentSettings.settings.defaultProvider) === "antigravity"
+                            ? "Antigravity"
+                            : "Custom ACP"
+                    }
+                    onCursorChange={setCursorPosition}
+                    editorSettings={editorSettings.settings}
+                    editorTheme={editorSettings.editorTheme}
+                    goToLine={pendingGoToLine}
+                    pendingSnippet={pendingSnippet}
+                    onSnippetConsumed={consumeSnippet}
+                    className="h-full"
+                  />
+                )}
+              </div>
             </EditorErrorBoundary>
           </motion.div>
         )

@@ -436,7 +436,7 @@ export function TabBar<T extends TabItem>({
     <>
       <div
         ref={containerRef}
-        className={`flex items-center h-9 border-b border-border bg-[var(--tab-strip-bg)] overflow-x-auto ${className}`}
+        className={`flex h-[var(--editor-toolbar-height)] shrink-0 items-center border-b border-border bg-[var(--tab-strip-bg)] overflow-x-auto ${className}`}
         style={{
           cursor: onTabReorder && dragState.isDragging ? "grabbing" : undefined,
         }}
@@ -456,7 +456,7 @@ export function TabBar<T extends TabItem>({
               key={tab.id}
               ref={(node) => setTabRef(tab.id, node)}
               data-tab-id={tab.id}
-              className={`group relative flex shrink-0 items-center h-9 border-r border-border font-mono text-[12px] transition-colors select-none ${
+              className={`group relative flex shrink-0 h-full items-center border-r border-border font-mono text-[12px] transition-colors select-none ${
                 isActive
                   ? "bg-panel text-foreground-strong font-medium shadow-[inset_0_-2px_0_var(--text-strong)]"
                   : "text-muted hover:text-foreground"

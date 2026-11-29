@@ -1,12 +1,13 @@
 "use client";
 
-import { Crosshair, MagnifyingGlassMinus, MagnifyingGlassPlus } from "@phosphor-icons/react";
+import { ChatCircle, Crosshair } from "@phosphor-icons/react";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import { type CommentMarker, markerPosition } from "@/lib/comments/markers";
+import { PdfViewOptions } from "./pdf-view-options";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -30,6 +31,7 @@ export interface PdfViewerControls {
   setFitPage: () => void;
   zoomIn: () => void;
   zoomOut: () => void;
+  resetZoom: () => void;
 }
 
 type Props = {
@@ -307,9 +309,9 @@ function PdfLayer({
                           <button
                             key={marker.id}
                             type="button"
-                            aria-label={`Open comment on page ${marker.page}`}
-                            title="Open comment"
-                            className="absolute z-20 size-4 rounded-full bg-primary text-primary-foreground border border-panel"
+                            aria-label={`Open comment on page ${marker.page}${marker.excerpt ? `: ${marker.excerpt}` : ""}`}
+                            title={marker.excerpt || "Open comment"}
+                            className="absolute z-20 inline-flex size-6 items-center justify-center rounded-full border border-accent bg-panel text-accent hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-accent"
                             style={{
                               left: position.left,
                               top: position.top,
@@ -321,7 +323,9 @@ function PdfLayer({
                               event.stopPropagation();
                               onCommentMarkerClick?.(marker.id);
                             }}
-                          />
+                          >
+                            <ChatCircle className="size-3.5" weight="fill" aria-hidden="true" />
+                          </button>
                         )
                       );
                     })}
@@ -374,30 +378,7 @@ export const PdfViewer = memo(function PdfViewer({
   const [activeHighlight, setActiveHighlight] = useState<PdfHighlightTarget | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const visibleLayerRef = useRef<HTMLDivElement>(null);
-  const fitOptionsRef = useRef<HTMLDetailsElement>(null);
   const anchorRef = useRef<{ page: number; offset: number; left: number } | null>(null);
-
-  useEffect(() => {
-    const dismissFitOptions = (event: PointerEvent) => {
-      const options = fitOptionsRef.current;
-      if (options?.open && event.target instanceof Node && !options.contains(event.target)) {
-        options.open = false;
-      }
-    };
-    const handleEscape = (event: KeyboardEvent) => {
-      const options = fitOptionsRef.current;
-      if (event.key !== "Escape" || !options?.open) return;
-      event.preventDefault();
-      options.open = false;
-      options.querySelector("summary")?.focus();
-    };
-    document.addEventListener("pointerdown", dismissFitOptions);
-    window.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("pointerdown", dismissFitOptions);
-      window.removeEventListener("keydown", handleEscape);
-    };
-  }, []);
 
   // Clone Uint8Array so PDF.js worker transfer cannot detach caller state.
   const incoming = useMemo<DocumentSlot | null>(() => {
@@ -622,6 +603,11 @@ export const PdfViewer = memo(function PdfViewer({
     setScale((s) => Math.max(Number((s - 0.2).toFixed(2)), 0.25));
   }, []);
 
+  const resetZoom = useCallback(() => {
+    setFitMode("custom");
+    setScale(1);
+  }, []);
+
   useEffect(() => {
     onStateChange?.({ currentPage, numPages, fitMode, scale });
   }, [currentPage, numPages, fitMode, scale, onStateChange]);
@@ -633,19 +619,14 @@ export const PdfViewer = memo(function PdfViewer({
       nextPage: () => jumpToPage(currentPageRef.current + 1),
       setFitWidth: () => setFitMode("width"),
       setFitPage: () => setFitMode("page"),
-      zoomIn: () => {
-        setFitMode("custom");
-        setScale((s) => Math.min(Number((s + 0.2).toFixed(2)), 4.0));
-      },
-      zoomOut: () => {
-        setFitMode("custom");
-        setScale((s) => Math.max(Number((s - 0.2).toFixed(2)), 0.25));
-      },
+      zoomIn,
+      zoomOut,
+      resetZoom,
     };
     return () => {
       controlRef.current = null;
     };
-  }, [controlRef, jumpToPage]);
+  }, [controlRef, jumpToPage, resetZoom, zoomIn, zoomOut]);
 
   if (!incoming && !visible) {
     return (
@@ -693,77 +674,24 @@ export const PdfViewer = memo(function PdfViewer({
             )}
           </div>
 
-          <details
-            ref={fitOptionsRef}
-            className="relative shrink-0"
-            onBlur={(event) => {
-              if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
-                event.currentTarget.open = false;
-              }
-            }}
-          >
-            <summary className="cursor-pointer flex h-7 items-center whitespace-nowrap list-none rounded px-2 text-[12px] text-foreground hover:bg-subtle focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
-              {fitMode === "width"
-                ? "Fit width"
-                : fitMode === "page"
-                  ? "Fit page"
-                  : `${Math.round(scale * 100)}%`}
-            </summary>
-            <div className="absolute right-0 top-full z-50 flex flex-col gap-1 rounded-lg border border-border bg-panel p-1.5 shadow-[var(--shadow-2)]">
-              <div className="flex gap-1 whitespace-nowrap">
-                {(["width", "page"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={fitMode === mode}
-                    className={`btn btn-sm ${fitMode === mode ? "btn-secondary" : "btn-ghost"}`}
-                    onClick={() => {
-                      setFitMode(mode);
-                      computeFitScale(mode);
-                      const options = fitOptionsRef.current;
-                      if (options) {
-                        options.open = false;
-                        options.querySelector("summary")?.focus();
-                      }
-                    }}
-                  >
-                    {mode === "width" ? "Fit width" : "Fit page"}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center justify-between gap-1 border-t border-border pt-1">
-                <button
-                  type="button"
-                  onClick={zoomOut}
-                  className="btn btn-ghost btn-sm"
-                  title="Zoom out"
-                  aria-label="Zoom out"
-                >
-                  <MagnifyingGlassMinus className="size-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFitMode("custom");
-                    setScale(1.0);
-                  }}
-                  className="btn btn-ghost btn-sm font-mono tabular-nums"
-                  title="Reset zoom to 100%"
-                >
-                  {Math.round(scale * 100)}%
-                </button>
-                <button
-                  type="button"
-                  onClick={zoomIn}
-                  className="btn btn-ghost btn-sm"
-                  title="Zoom in"
-                  aria-label="Zoom in"
-                >
-                  <MagnifyingGlassPlus className="size-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          </details>
+          <PdfViewOptions
+            fitMode={fitMode}
+            scale={scale}
+            items={[
+              {
+                label: "Fit width",
+                active: fitMode === "width",
+                onClick: () => setFitMode("width"),
+              },
+              { label: "Fit page", active: fitMode === "page", onClick: () => setFitMode("page") },
+              { label: "Zoom in", onClick: zoomIn },
+              { label: "Zoom out", onClick: zoomOut },
+              {
+                label: "Reset to 100%",
+                onClick: resetZoom,
+              },
+            ]}
+          />
         </div>
       )}
 

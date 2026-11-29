@@ -3,160 +3,109 @@
 import type { Monaco } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 
-// Design C Lux palette (matches globals.css :root)
-const luxTokenRules: editor.ITokenThemeRule[] = [
-  { token: "", foreground: "1c1b19", background: "ffffff" },
-  { token: "comment", foreground: "878073", fontStyle: "italic" },
-  { token: "punctuation.definition.comment", foreground: "878073", fontStyle: "italic" },
-  { token: "string.comment", foreground: "878073", fontStyle: "italic" },
-  { token: "keyword", foreground: "1b1f33", fontStyle: "bold" },
-  { token: "keyword.control", foreground: "435670", fontStyle: "bold" },
-  { token: "markup.heading", foreground: "1b1f33", fontStyle: "bold" },
-  { token: "storage", foreground: "435670" },
-  { token: "storage.type", foreground: "435670" },
-  { token: "support", foreground: "435670" },
-  { token: "entity", foreground: "1b1f33" },
-  { token: "entity.name", foreground: "1b1f33" },
-  { token: "entity.name.tag", foreground: "435670" },
-  { token: "variable.parameter", foreground: "9a5a18" },
-  { token: "variable", foreground: "9a5a18" },
-  { token: "string", foreground: "9a5a18" },
-  { token: "string.math", foreground: "435670" },
-  { token: "punctuation.definition.string", foreground: "9a5a18" },
-  { token: "constant", foreground: "435670" },
-  { token: "number", foreground: "9a5a18" },
-  { token: "delimiter.bracket", foreground: "616575" },
+const tokenGroups = [
+  {
+    tokens: ["comment", "punctuation.definition.comment", "string.comment"],
+    color: "muted",
+    fontStyle: "italic",
+  },
+  { tokens: ["keyword", "markup.heading"], color: "keyword", fontStyle: "bold" },
+  {
+    tokens: ["storage", "support", "constant", "string.math", "type", "namespace"],
+    color: "accent",
+  },
+  { tokens: ["entity.name", "entity.name.function", "identifier.function"], color: "violet" },
+  { tokens: ["entity.name.tag", "tag", "attribute.name"], color: "green" },
+  {
+    tokens: [
+      "variable",
+      "string",
+      "number",
+      "regexp",
+      "attribute.value",
+      "punctuation.definition.string",
+    ],
+    color: "string",
+  },
+  { tokens: ["delimiter", "operator"], color: "delimiter" },
 ];
 
-const luxEditorColors: Record<string, string> = {
-  "editor.background": "#ffffff",
-  "editor.foreground": "#1c1b19",
-  "editorLineNumber.foreground": "#878073",
-  "editorLineNumber.activeForeground": "#1c1b19",
-  "editorCursor.foreground": "#1b1f33",
-  "editorCursor.background": "#ffffff",
-  "editor.lineHighlightBackground": "#f3f1ec",
-  "editor.lineHighlightBorder": "#00000000",
-  "editor.selectionBackground": "#43567028",
-  "editor.inactiveSelectionBackground": "#43567016",
-  "editor.selectionHighlightBackground": "#43567014",
-  "editorBracketMatch.background": "#43567020",
-  "editorBracketMatch.border": "#43567066",
-  "editorGutter.background": "#ffffff",
-  "editorGutter.modifiedBackground": "#9a5a18",
-  "editorGutter.addedBackground": "#1f5233",
-  "editorGutter.deletedBackground": "#7a1f14",
-  "scrollbar.shadow": "#00000000",
-  "scrollbarSlider.background": "#bfb5a355",
-  "scrollbarSlider.hoverBackground": "#87807388",
-  "scrollbarSlider.activeBackground": "#5a5e70aa",
-  "editorWidget.background": "#fcfaf5",
-  "editorWidget.border": "#dcd4c4",
-  "editorWidget.foreground": "#1c1b19",
-  "editorSuggestWidget.background": "#fcfaf5",
-  "editorSuggestWidget.border": "#dcd4c4",
-  "editorSuggestWidget.foreground": "#1c1b19",
-  "editorSuggestWidget.selectedBackground": "#f1ede4",
-  "editorSuggestWidget.highlightForeground": "#435670",
-  "editorHoverWidget.background": "#fcfaf5",
-  "editorHoverWidget.border": "#dcd4c4",
-  "editorHoverWidget.foreground": "#1c1b19",
-  "editor.findMatchBackground": "#f8e3a699",
-  "editor.findMatchHighlightBackground": "#f8e3a655",
-  "editor.findMatchBorder": "#9a5a18",
-  "editor.wordHighlightBackground": "#4356701a",
-  "editor.wordHighlightStrongBackground": "#43567028",
-  "minimap.background": "#fcfaf5",
-  "minimap.selectionHighlight": "#43567044",
-  "editorOverviewRuler.border": "#dcd4c4",
-  "editorError.foreground": "#7a1f14",
-  "editorWarning.foreground": "#9a5a18",
-  "editorInfo.foreground": "#435670",
-};
-
-// Design C Nocturne palette (matches globals.css :root.dark)
-const nocturneTokenRules: editor.ITokenThemeRule[] = [
-  { token: "", foreground: "e8e4da", background: "191c27" },
-  { token: "comment", foreground: "767b8d", fontStyle: "italic" },
-  { token: "punctuation.definition.comment", foreground: "767b8d", fontStyle: "italic" },
-  { token: "string.comment", foreground: "767b8d", fontStyle: "italic" },
-  { token: "keyword", foreground: "d4deef", fontStyle: "bold" },
-  { token: "keyword.control", foreground: "a3b3ca", fontStyle: "bold" },
-  { token: "markup.heading", foreground: "d4deef", fontStyle: "bold" },
-  { token: "storage", foreground: "a3b3ca" },
-  { token: "storage.type", foreground: "a3b3ca" },
-  { token: "support", foreground: "a3b3ca" },
-  { token: "entity", foreground: "d4deef" },
-  { token: "entity.name", foreground: "d4deef" },
-  { token: "entity.name.tag", foreground: "a3b3ca" },
-  { token: "variable.parameter", foreground: "e0a458" },
-  { token: "variable", foreground: "e0a458" },
-  { token: "string", foreground: "e0a458" },
-  { token: "string.math", foreground: "a3b3ca" },
-  { token: "punctuation.definition.string", foreground: "e0a458" },
-  { token: "constant", foreground: "a3b3ca" },
-  { token: "number", foreground: "e0a458" },
-  { token: "delimiter.bracket", foreground: "9a9dad" },
-];
-
-const nocturneEditorColors: Record<string, string> = {
-  "editor.background": "#191c27",
-  "editor.foreground": "#e8e4da",
-  "editorLineNumber.foreground": "#767b8d",
-  "editorLineNumber.activeForeground": "#e8e4da",
-  "editorCursor.foreground": "#f2ede2",
-  "editorCursor.background": "#191c27",
-  "editor.lineHighlightBackground": "#202432",
-  "editor.lineHighlightBorder": "#00000000",
-  "editor.selectionBackground": "#a3b3ca33",
-  "editor.inactiveSelectionBackground": "#a3b3ca1c",
-  "editor.selectionHighlightBackground": "#a3b3ca1a",
-  "editorBracketMatch.background": "#a3b3ca26",
-  "editorBracketMatch.border": "#a3b3ca66",
-  "editorGutter.background": "#191c27",
-  "editorGutter.modifiedBackground": "#e0a458",
-  "editorGutter.addedBackground": "#6ac490",
-  "editorGutter.deletedBackground": "#eb8a7c",
-  "scrollbar.shadow": "#00000000",
-  "scrollbarSlider.background": "#4a4f6655",
-  "scrollbarSlider.hoverBackground": "#767b8d88",
-  "scrollbarSlider.activeBackground": "#a4a7b6aa",
-  "editorWidget.background": "#1b1e2a",
-  "editorWidget.border": "#2e3242",
-  "editorWidget.foreground": "#e8e4da",
-  "editorSuggestWidget.background": "#1b1e2a",
-  "editorSuggestWidget.border": "#2e3242",
-  "editorSuggestWidget.foreground": "#e8e4da",
-  "editorSuggestWidget.selectedBackground": "#2e3242",
-  "editorSuggestWidget.highlightForeground": "#a3b3ca",
-  "editorHoverWidget.background": "#1b1e2a",
-  "editorHoverWidget.border": "#2e3242",
-  "editorHoverWidget.foreground": "#e8e4da",
-  "editor.findMatchBackground": "#e0a45844",
-  "editor.findMatchHighlightBackground": "#e0a45826",
-  "editor.findMatchBorder": "#e0a458",
-  "editor.wordHighlightBackground": "#a3b3ca22",
-  "editor.wordHighlightStrongBackground": "#a3b3ca33",
-  "minimap.background": "#191c27",
-  "minimap.selectionHighlight": "#a3b3ca55",
-  "editorOverviewRuler.border": "#2e3242",
-  "editorError.foreground": "#eb8a7c",
-  "editorWarning.foreground": "#e0a458",
-  "editorInfo.foreground": "#a3b3ca",
-};
-
-export const defineEditorThemes = (monaco: Monaco) => {
-  monaco.editor.defineTheme("one-light", {
-    base: "vs",
-    inherit: true,
-    rules: luxTokenRules,
-    colors: luxEditorColors,
-  });
-
-  monaco.editor.defineTheme("one-dark", {
-    base: "vs-dark",
-    inherit: true,
-    rules: nocturneTokenRules,
-    colors: nocturneEditorColors,
-  });
-};
+export function defineEditorThemes(monaco: Monaco, diff = false) {
+  for (const mode of ["light", "dark"] as const) {
+    const probe = document.createElement("span");
+    probe.hidden = true;
+    probe.className = mode === "dark" ? "theme-preview-nocturne" : "theme-preview-lux";
+    document.body.append(probe);
+    const styles = getComputedStyle(probe);
+    const token = (name: string) => styles.getPropertyValue(`--${name}`).trim();
+    const color = (name: string) => token(`editor-${name}`);
+    const tokenHex = (name: string) => {
+      const hex = color(name).slice(1);
+      return hex.length === 3 ? Array.from(hex, (digit) => digit.repeat(2)).join("") : hex;
+    };
+    const background = color("background");
+    const foreground = color("text");
+    if (!background || !foreground) {
+      probe.remove();
+      continue;
+    }
+    const rules: editor.ITokenThemeRule[] = [
+      { token: "", foreground: tokenHex("text"), background: tokenHex("background") },
+      ...tokenGroups.flatMap(({ tokens, color: name, fontStyle }) =>
+        tokens.map((token) => ({ token, foreground: tokenHex(name), fontStyle })),
+      ),
+    ];
+    const colors: Record<string, string> = {
+      "editor.background": background,
+      "editor.foreground": foreground,
+      "editorLineNumber.foreground": color("muted"),
+      "editorLineNumber.activeForeground": foreground,
+      "editorCursor.foreground": color("strong"),
+      "editorCursor.background": background,
+      "editor.lineHighlightBackground": color("line"),
+      "editor.lineHighlightBorder": color("line"),
+      "editor.selectionBackground": color("selection"),
+      "editor.inactiveSelectionBackground": color("selection"),
+      "editor.selectionHighlightBackground": color("selection"),
+      "editorBracketMatch.background": color("selection"),
+      "editorBracketMatch.border": color("delimiter"),
+      "editor.findMatchBackground": color("find"),
+      "editor.findMatchHighlightBackground": color("find"),
+      "editor.wordHighlightBackground": color("selection"),
+      "editor.wordHighlightStrongBackground": color("selection"),
+      "editorGutter.background": background,
+      "editorGutter.modifiedBackground": color("accent"),
+      "editorGutter.addedBackground": color("green"),
+      "editorGutter.deletedBackground": color("keyword"),
+      "editorWidget.background": token("panel"),
+      "editorWidget.border": token("line"),
+      "editorWidget.foreground": foreground,
+      "editorSuggestWidget.background": token("panel"),
+      "editorSuggestWidget.border": token("line"),
+      "editorSuggestWidget.foreground": foreground,
+      "editorSuggestWidget.selectedBackground": color("selection"),
+      "editorSuggestWidget.highlightForeground": color("accent"),
+      "editorHoverWidget.background": token("panel"),
+      "editorHoverWidget.border": token("line"),
+      "editorHoverWidget.foreground": foreground,
+      "editorError.foreground": color("keyword"),
+      "editorWarning.foreground": color("string"),
+      "editorInfo.foreground": color("accent"),
+      "diffEditor.insertedTextBackground": color("added-word"),
+      "diffEditor.removedTextBackground": color("removed-word"),
+      "diffEditor.insertedLineBackground": color("added"),
+      "diffEditor.removedLineBackground": color("removed"),
+      "diffEditorGutter.insertedLineBackground": color("added"),
+      "diffEditorGutter.removedLineBackground": color("removed"),
+      "diffEditor.border": token("line"),
+      "diffEditor.diagonalFill": color("line"),
+    };
+    probe.remove();
+    monaco.editor.defineTheme(`${diff ? "diff" : "one"}-${mode}`, {
+      base: mode === "dark" ? "vs-dark" : "vs",
+      inherit: false,
+      rules,
+      colors,
+    });
+  }
+}

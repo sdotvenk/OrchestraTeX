@@ -13,6 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { type ComponentProps, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { EditorErrorBoundary } from "@/components/editor/editor-error-boundary";
 import { type FileOperations, FileTree, type FileVoiceDot } from "@/components/editor/file-tree";
+import { useToast } from "@/components/ui/toast";
 import { createSearchPattern } from "@/lib/editor/project-search";
 import { shouldFocusSearch } from "@/lib/editor/search-focus";
 
@@ -174,6 +175,8 @@ export function FileSidebarPanel({
     }
   }, [lastHandledSearchFocus, searchFocusRequest]);
 
+  const { toast } = useToast();
+
   if (!projectPath) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-4 text-center text-muted">
@@ -189,8 +192,11 @@ export function FileSidebarPanel({
       if (imported.length === 0) return;
       await onRefreshFiles();
       for (const path of imported) onFileSelect(path);
-    } catch (error) {
-      console.error("Failed to import files:", error);
+    } catch {
+      toast(
+        "Couldn’t import files. Check that the project folder is writable, then try again.",
+        "error",
+      );
     }
   };
 

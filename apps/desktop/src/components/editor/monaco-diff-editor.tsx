@@ -10,88 +10,7 @@ import { isNocturneAppearance } from "@/lib/editor/appearance";
 import { resolveMonoFontFamily } from "@/lib/editor/font-stacks";
 import type { EditorSettings } from "@/lib/editor/types";
 
-// Define diff themes for both light and dark
-const defineDiffThemes = (monaco: Monaco) => {
-  monaco.editor.defineTheme("diff-light", {
-    base: "vs",
-    inherit: true,
-    rules: [
-      { token: "", foreground: "24292e", background: "ffffff" },
-      { token: "comment", foreground: "6a737d", fontStyle: "italic" },
-      { token: "keyword", foreground: "d73a49" },
-      { token: "string", foreground: "032f62" },
-      { token: "number", foreground: "005cc5" },
-      { token: "variable", foreground: "e36209" },
-      { token: "operator", foreground: "d73a49" },
-      { token: "delimiter", foreground: "586069" },
-      { token: "entity.name.function", foreground: "6f42c1" },
-      { token: "entity.name.tag", foreground: "22863a" },
-      { token: "constant", foreground: "005cc5" },
-      { token: "support", foreground: "005cc5" },
-    ],
-    colors: {
-      "editor.background": "#ffffff",
-      "editor.foreground": "#24292e",
-      "editorLineNumber.foreground": "#959da5",
-      "editorLineNumber.activeForeground": "#24292e",
-      "editor.selectionBackground": "#c8c8fa",
-      "editor.lineHighlightBackground": "#fafbfc",
-      "editorGutter.background": "#ffffff",
-      "editorOverviewRuler.border": "#e1e4e8",
-      "diffEditor.insertedTextBackground": "#bbf7d0",
-      "diffEditor.removedTextBackground": "#fecaca",
-      "diffEditor.insertedLineBackground": "#f0fdf4",
-      "diffEditor.removedLineBackground": "#fef2f2",
-      "diffEditorGutter.insertedLineBackground": "#dcfce7",
-      "diffEditorGutter.removedLineBackground": "#fee2e2",
-      "diffEditor.border": "#e5e5e5",
-      "diffEditor.diagonalFill": "#f5f5f5",
-      "scrollbar.shadow": "#00000000",
-      "scrollbarSlider.background": "#d4d4d4",
-      "scrollbarSlider.hoverBackground": "#a3a3a3",
-    },
-  });
-
-  monaco.editor.defineTheme("diff-dark", {
-    base: "vs-dark",
-    inherit: true,
-    rules: [
-      { token: "", foreground: "c9d1d9", background: "24292e" },
-      { token: "comment", foreground: "8b949e", fontStyle: "italic" },
-      { token: "keyword", foreground: "f47067" },
-      { token: "string", foreground: "79c0ff" },
-      { token: "number", foreground: "a5d6ff" },
-      { token: "variable", foreground: "f0883e" },
-      { token: "operator", foreground: "f47067" },
-      { token: "delimiter", foreground: "c9d1d9" },
-      { token: "entity.name.function", foreground: "a371f7" },
-      { token: "entity.name.tag", foreground: "56d364" },
-      { token: "constant", foreground: "a5d6ff" },
-      { token: "support", foreground: "a5d6ff" },
-    ],
-    colors: {
-      "editor.background": "#24292e",
-      "editor.foreground": "#c9d1d9",
-      "editorLineNumber.foreground": "#636e7b",
-      "editorLineNumber.activeForeground": "#d1d5da",
-      "editor.selectionBackground": "#3b4048",
-      "editor.lineHighlightBackground": "#2b3137",
-      "editorGutter.background": "#24292e",
-      "editorOverviewRuler.border": "#3b4048",
-      "diffEditor.insertedTextBackground": "#56d36433",
-      "diffEditor.removedTextBackground": "#f8514933",
-      "diffEditor.insertedLineBackground": "#56d36418",
-      "diffEditor.removedLineBackground": "#f8514918",
-      "diffEditorGutter.insertedLineBackground": "#56d36425",
-      "diffEditorGutter.removedLineBackground": "#f8514925",
-      "diffEditor.border": "#3b4048",
-      "diffEditor.diagonalFill": "#2b3137",
-      "scrollbar.shadow": "#01040900",
-      "scrollbarSlider.background": "#636e7b33",
-      "scrollbarSlider.hoverBackground": "#636e7b55",
-    },
-  });
-};
+import { defineEditorThemes } from "@/lib/monaco/themes";
 
 // Detect language from file path
 const getLanguageFromPath = (filePath: string): string => {
@@ -148,7 +67,7 @@ export const MonacoDiffEditor = memo(function MonacoDiffEditor({
   const detectedLanguage = language || (filePath ? getLanguageFromPath(filePath) : "plaintext");
 
   const handleBeforeMount = useCallback((monaco: Monaco) => {
-    defineDiffThemes(monaco);
+    defineEditorThemes(monaco, true);
   }, []);
 
   const handleEditorDidMount: DiffOnMount = useCallback((editor, monaco) => {
