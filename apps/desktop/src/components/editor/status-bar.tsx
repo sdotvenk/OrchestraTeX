@@ -13,6 +13,8 @@ interface StatusBarProps {
   compiler: LaTeXCompiler;
   errorCount: number;
   warningCount: number;
+  isSaving?: boolean;
+  hasSaveError?: boolean;
   selectedFile?: string;
   isTextFile?: boolean;
   cursorPosition: { line: number; column: number };
@@ -48,6 +50,8 @@ export function StatusBar({
   compiler,
   errorCount,
   warningCount,
+  isSaving,
+  hasSaveError,
   selectedFile,
   isTextFile,
   cursorPosition,
@@ -87,11 +91,21 @@ export function StatusBar({
   return (
     <footer className="h-6 shrink-0 flex items-center gap-4 px-3.5 text-[11.5px] text-muted border-t border-border bg-bg select-none overflow-hidden whitespace-nowrap">
       {branchLabel && (
-        <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-          <GitBranchIcon className="size-3" aria-hidden="true" />
-          {branchLabel}
+        <span
+          className="inline-flex items-center gap-1 min-w-0 max-w-[35%] font-mono text-[11px]"
+          title={branchLabel}
+        >
+          <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
+          <span className="truncate">{branchLabel}</span>
         </span>
       )}
+
+      <span
+        role="status"
+        className={hasSaveError ? "text-error" : isSaving ? undefined : "sr-only"}
+      >
+        {hasSaveError ? "Save failed" : isSaving ? "Saving…" : ""}
+      </span>
 
       {workspaceView === "write" && (
         <>

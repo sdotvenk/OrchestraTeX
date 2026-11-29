@@ -1,10 +1,10 @@
 "use client";
 
-import { CheckIcon, SwatchesIcon } from "@phosphor-icons/react";
+import { CheckIcon } from "@phosphor-icons/react";
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useId, useRef } from "react";
 
-const THEMES = [
+export const THEMES = [
   { value: "lux", label: "Lux" },
   { value: "nocturne", label: "Nocturne" },
   { value: "system", label: "Auto" },
@@ -37,19 +37,20 @@ function ThemePreview({ dark }: { dark: boolean }) {
 export function ThemePicker({
   open,
   onOpenChange,
+  returnFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  returnFocus: () => void;
 }) {
   const { theme, setTheme } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
   const selected = THEMES.find((option) => option.value === theme) ?? THEMES[2];
   const dismissAndFocus = useCallback(() => {
     onOpenChange(false);
-    triggerRef.current?.focus();
-  }, [onOpenChange]);
+    returnFocus();
+  }, [onOpenChange, returnFocus]);
 
   useEffect(() => {
     if (!open) return;
@@ -79,23 +80,26 @@ export function ThemePicker({
   }, [open, onOpenChange, dismissAndFocus]);
 
   return (
-    <div ref={containerRef} className="relative">
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => onOpenChange(!open)}
-        aria-label="Choose theme"
-        aria-expanded={open}
-        aria-controls={open ? popoverId : undefined}
-        title="Choose theme"
-        className={`inline-flex size-8 items-center justify-center rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-accent ${open ? "bg-accent-soft text-accent" : "text-muted hover:bg-subtle hover:text-foreground"}`}
-      >
-        <SwatchesIcon className="size-4" aria-hidden="true" />
-      </button>
+    <div ref={containerRef} className="absolute right-0 top-full">
       {open && (
         <section
           id={popoverId}
           aria-label="Theme"
+          role="dialog"
+          onKeyDown={(event) => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+            const index = buttons.indexOf(event.target as HTMLButtonElement);
+            const next =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? buttons.length - 1
+                  : (index + (event.key === "ArrowLeft" ? -1 : 1) + buttons.length) %
+                    buttons.length;
+            buttons[next]?.focus();
+          }}
           className="absolute right-0 top-full z-50 mt-1.5 grid w-[min(22rem,calc(100vw-1rem))] grid-cols-3 gap-2 rounded-xl border border-border bg-panel p-2 shadow-[var(--shadow-2)]"
         >
           {THEMES.map(({ value, label }) => {

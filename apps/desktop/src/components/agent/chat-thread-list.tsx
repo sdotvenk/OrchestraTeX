@@ -30,7 +30,9 @@ export function ChatThreadList({
   return (
     <aside className="ox-frame w-[230px] shrink-0 overflow-auto p-3" aria-label="Project threads">
       <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold">Chat threads</h2>
+        <h2 id="chat-project-threads" tabIndex={-1} className="text-sm font-semibold">
+          Chat threads
+        </h2>
         <button type="button" className="btn btn-ghost btn-sm" onClick={onNew}>
           New
         </button>

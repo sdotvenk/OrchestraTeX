@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { AgentProviderId } from "@/lib/agent/types";
 import { ProviderIcon } from "./icons";
 import {
@@ -66,18 +66,6 @@ export function OrchestrationSidebar({
   const [filter, setFilter] = useState<ThreadFilterMode>("all");
   const [showArchivedByProject, setShowArchivedByProject] = useState<Record<string, boolean>>({});
   const searchInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
 
   const counts = useMemo(() => {
     let running = 0;

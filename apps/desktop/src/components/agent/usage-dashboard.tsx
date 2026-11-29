@@ -18,11 +18,9 @@ import { HarnessQuotaCard } from "./harness-quota-card";
 import { ProviderIcon } from "./icons";
 import { formatTokenCount } from "./utils";
 
-export interface UsageDashboardTopBarState {
-  refreshedAt: string | null;
+export interface UsageDashboardActions {
   loading: boolean;
   canExport: boolean;
-  exportStatus: string | null;
   onRefresh: () => void;
   onExportCsv: () => void;
 }
@@ -31,7 +29,7 @@ interface UsageDashboardProps {
   providers: ProviderStatus[];
   currentProjectPath?: string | null;
   threadTitles?: Record<string, string>;
-  onTopBarStateChange?: (state: UsageDashboardTopBarState) => void;
+  onActionsChange?: (state: UsageDashboardActions) => void;
 }
 
 const HARNESS_ORDER: AgentProviderId[] = ["claude", "codex", "antigravity", "custom-acp"];
@@ -64,7 +62,7 @@ export function UsageDashboard({
   providers,
   currentProjectPath,
   threadTitles,
-  onTopBarStateChange,
+  onActionsChange,
 }: UsageDashboardProps) {
   const [datePreset, setDatePreset] = useState<UsageDatePreset>("7d");
   const selectedProject = currentProjectPath ?? "";
@@ -72,6 +70,7 @@ export function UsageDashboard({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [loadedScope, setLoadedScope] = useState<{
     result: UsageLogQueryResult;
@@ -127,7 +126,8 @@ export function UsageDashboard({
   }, [loadUsage]);
 
   const handleExportCsv = useCallback(async () => {
-    if (!loadedScope || !scopeMatchesCurrent) return;
+    if (!loadedScope || !scopeMatchesCurrent || exporting) return;
+    setExporting(true);
     setExportStatus(null);
     try {
       const content = buildUsageCsv(loadedScope.result, {
@@ -141,28 +141,20 @@ export function UsageDashboard({
       if (exported) setExportStatus("Exported");
     } catch (err) {
       setExportStatus(err instanceof Error ? err.message : "Export failed");
+    } finally {
+      setExporting(false);
     }
-  }, [loadedScope, scopeMatchesCurrent]);
+  }, [exporting, loadedScope, scopeMatchesCurrent]);
+  const canExport = scopeMatchesCurrent && !loading && !error && !exporting;
 
   useEffect(() => {
-    onTopBarStateChange?.({
-      refreshedAt,
+    onActionsChange?.({
       loading,
-      canExport: scopeMatchesCurrent && !loading && !error,
-      exportStatus,
+      canExport,
       onRefresh: () => void loadUsage(),
       onExportCsv: () => void handleExportCsv(),
     });
-  }, [
-    onTopBarStateChange,
-    refreshedAt,
-    loading,
-    scopeMatchesCurrent,
-    error,
-    exportStatus,
-    loadUsage,
-    handleExportCsv,
-  ]);
+  }, [onActionsChange, loading, canExport, loadUsage, handleExportCsv]);
 
   const groupedBreakdown = useMemo(() => {
     if (!result) return [];
@@ -234,7 +226,11 @@ export function UsageDashboard({
     <div className="flex flex-col gap-3.5 px-7 py-5 bg-bg text-foreground min-h-full">
       {/* Subheader */}
       <div className="flex flex-wrap items-end gap-4">
-        <h1 className="font-display text-[34px] leading-none text-foreground">
+        <h1
+          tabIndex={-1}
+          id="usage-heading"
+          className="font-display text-[34px] leading-none text-foreground"
+        >
           Usage &amp; limits
         </h1>
 
@@ -261,6 +257,26 @@ export function UsageDashboard({
               );
             })}
           </fieldset>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm whitespace-nowrap"
+            onClick={() => void loadUsage()}
+            disabled={loading}
+          >
+            {loading ? "Refreshing…" : "Refresh"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm whitespace-nowrap"
+            onClick={() => void handleExportCsv()}
+            disabled={!canExport}
+          >
+            {exporting ? "Exporting…" : "Export CSV"}
+          </button>
+          <span role="status" className="text-xs text-muted">
+            {exportStatus ?? (refreshedAt ? `Refreshed ${refreshedAt}` : "")}
+          </span>
 
           {projectLabel && (
             <span className="max-w-[180px] truncate text-[12px] text-muted" title={selectedProject}>

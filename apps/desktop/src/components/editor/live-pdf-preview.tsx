@@ -1,9 +1,7 @@
 "use client";
 
 import {
-  ArrowClockwise,
   Broom,
-  CaretDown,
   CaretLeft,
   CaretRight,
   Check,
@@ -14,7 +12,6 @@ import {
   GearSix,
   Sparkle,
   SpinnerGap,
-  Stop,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
@@ -181,6 +178,9 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
   useEffect(() => {
     if (!compileMenuOpen) return;
+    compileMenuRef.current
+      ?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+      ?.focus();
     const handlePointerDown = (event: MouseEvent) => {
       if (compileMenuRef.current && !compileMenuRef.current.contains(event.target as Node)) {
         setCompileMenuOpen(false);
@@ -188,6 +188,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && compileMenuRef.current?.contains(document.activeElement)) {
+        event.preventDefault();
         setCompileMenuOpen(false);
         compileMenuButton.current?.focus();
       }
@@ -382,201 +383,208 @@ export const LivePdfPreview = memo(function LivePdfPreview({
       {/* Unified 44px PDF Header Strip */}
       <div className="@container h-11 px-2.5 border-b border-border bg-bg flex items-center gap-1.5 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          {compileStatus === "compiling" ? (
+          <div
+            ref={compileMenuRef}
+            className="relative inline-flex shrink-0 items-center whitespace-nowrap"
+          >
             <button
               type="button"
-              onClick={onStopCompile}
-              className="h-7 px-2.5 rounded-lg bg-error-bg text-error hover:brightness-95 text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-all"
-              title="Stop compilation (⌘.)"
+              ref={compileMenuButton}
+              disabled={!projectPath}
+              onClick={() => setCompileMenuOpen((prev) => !prev)}
+              aria-expanded={compileMenuOpen}
+              aria-controls={compileMenuOpen ? compileMenuId : undefined}
+              aria-label="Compile options"
+              title="Compile options"
+              className="inline-flex size-7 items-center justify-center rounded-lg border border-border-dark bg-panel hover:bg-subtle disabled:opacity-40"
             >
-              <Stop className="size-3.5" weight="fill" aria-hidden="true" />
-              <span>Stop</span>
+              <GearSix className="size-3.5" aria-hidden="true" />
             </button>
-          ) : (
-            <div
-              ref={compileMenuRef}
-              className="relative inline-flex items-center shrink-0 rounded-lg whitespace-nowrap"
-            >
-              <button
-                type="button"
-                disabled={!projectPath}
-                onClick={onCompile}
-                className="h-7 pl-2.5 pr-2 rounded-l-lg border-[1.5px] border-r-0 border-primary bg-primary text-primary-text hover:bg-primary-hover disabled:opacity-40 text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors"
-                title="Recompile PDF (Cmd/Ctrl+Shift+B)"
-                aria-label="Recompile PDF"
-              >
-                <ArrowClockwise className="size-3.5" aria-hidden="true" />
-                <span className="hidden @[290px]:inline">Recompile</span>
-                <span className="hidden @[215px]:inline @[290px]:hidden">Compile</span>
-              </button>
-              <span
-                className="w-px h-4 bg-[var(--primary-text)]/20 self-center shrink-0"
-                aria-hidden="true"
-              />
-              <button
-                type="button"
-                ref={compileMenuButton}
-                disabled={!projectPath}
-                onClick={() => setCompileMenuOpen((prev) => !prev)}
-                aria-expanded={compileMenuOpen}
-                aria-controls={compileMenuOpen ? compileMenuId : undefined}
-                aria-label="Compile options"
-                className="h-7 w-[28px] px-0 rounded-r-lg border-[1.5px] border-l-0 border-primary bg-primary text-primary-text hover:bg-primary-hover disabled:opacity-40 inline-flex items-center justify-center transition-colors"
-              >
-                <CaretDown className="size-3" aria-hidden="true" />
-              </button>
 
-              {compileMenuOpen && (
-                <div
-                  id={compileMenuId}
-                  role="menu"
-                  aria-label="Compile options"
-                  className="ox-popover absolute left-0 top-full mt-1.5 w-[264px] p-1.5 z-50 text-[12.5px]"
-                >
-                  <div className="ox-sec px-2.5 pt-1.5 pb-1">Engine</div>
-                  {(
-                    [
-                      { id: "auto", label: "Auto", hint: "best installed" },
-                      { id: "pdflatex", label: "pdfLaTeX" },
-                      { id: "xelatex", label: "XeLaTeX" },
-                      { id: "lualatex", label: "LuaLaTeX" },
-                      { id: "latexmk", label: "latexmk", hint: "auto" },
-                      { id: "tectonic", label: "Tectonic" },
-                    ] as const
-                  ).map((eng) => {
-                    const isAvailable =
-                      eng.id === "auto" ? true : compilersStatus?.[eng.id]?.available !== false;
-                    const isSelected = compiler === eng.id;
-                    return (
-                      <button
-                        key={eng.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={isSelected}
-                        disabled={!isAvailable}
-                        onClick={() => {
-                          if (!isAvailable) return;
-                          onChangeCompiler?.(eng.id);
-                          setCompileMenuOpen(false);
-                          compileMenuButton.current?.focus();
-                        }}
-                        className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between transition-colors ${
-                          !isAvailable
-                            ? "opacity-45 cursor-not-allowed text-muted"
-                            : isSelected
-                              ? "bg-sunken text-foreground-strong font-medium"
-                              : "text-foreground hover:bg-subtle"
-                        }`}
-                      >
-                        <span>{eng.label}</span>
-                        {!isAvailable ? (
-                          <span className="text-[10.5px] text-muted">not found</span>
-                        ) : isSelected ? (
-                          <Check
-                            className="size-3.5 shrink-0 text-foreground-strong"
-                            aria-hidden="true"
-                          />
-                        ) : "hint" in eng && eng.hint ? (
-                          <span className="text-[11px] text-muted">{eng.hint}</span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                  <div className="my-1 border-t border-border" />
-                  {onSelectMainFile && (
+            {compileMenuOpen && (
+              <div
+                id={compileMenuId}
+                role="menu"
+                aria-label="Compile options"
+                tabIndex={-1}
+                onKeyDown={(event) => {
+                  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+                  event.preventDefault();
+                  const buttons = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                      "button:not(:disabled)",
+                    ),
+                  );
+                  const index = buttons.indexOf(event.target as HTMLButtonElement);
+                  const step = event.key === "ArrowDown" ? 1 : -1;
+                  const next =
+                    event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? buttons.length - 1
+                        : (index + step + buttons.length) % buttons.length;
+                  buttons[next]?.focus();
+                }}
+                className="ox-popover absolute left-0 top-full mt-1.5 w-[264px] p-1.5 z-50 text-[12.5px]"
+              >
+                {compileStatus !== "compiling" && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="w-full rounded-md px-2 py-1.5 text-left hover:bg-subtle"
+                    onClick={() => {
+                      setCompileMenuOpen(false);
+                      compileMenuButton.current?.focus();
+                      onCompile();
+                    }}
+                  >
+                    Compile PDF
+                  </button>
+                )}
+
+                <div className="ox-sec px-2.5 pt-1.5 pb-1">Engine</div>
+                {(
+                  [
+                    { id: "auto", label: "Auto", hint: "best installed" },
+                    { id: "pdflatex", label: "pdfLaTeX" },
+                    { id: "xelatex", label: "XeLaTeX" },
+                    { id: "lualatex", label: "LuaLaTeX" },
+                    { id: "latexmk", label: "latexmk", hint: "auto" },
+                    { id: "tectonic", label: "Tectonic" },
+                  ] as const
+                ).map((eng) => {
+                  const isAvailable =
+                    eng.id === "auto" ? true : compilersStatus?.[eng.id]?.available !== false;
+                  const isSelected = compiler === eng.id;
+                  return (
                     <button
+                      key={eng.id}
                       type="button"
-                      role="menuitem"
+                      role="menuitemradio"
+                      aria-checked={isSelected}
+                      disabled={!isAvailable}
                       onClick={() => {
+                        if (!isAvailable) return;
+                        onChangeCompiler?.(eng.id);
                         setCompileMenuOpen(false);
-                        onSelectMainFile();
+                        compileMenuButton.current?.focus();
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between text-foreground hover:bg-subtle transition-colors"
+                      className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between transition-colors ${
+                        !isAvailable
+                          ? "opacity-45 cursor-not-allowed text-muted"
+                          : isSelected
+                            ? "bg-sunken text-foreground-strong font-medium"
+                            : "text-foreground hover:bg-subtle"
+                      }`}
                     >
-                      <span>Main document</span>
-                      <span className="font-mono text-[11.5px] text-foreground-strong truncate max-w-[120px]">
-                        {mainFileName} ▸
-                      </span>
+                      <span>{eng.label}</span>
+                      {!isAvailable ? (
+                        <span className="text-[10.5px] text-muted">not found</span>
+                      ) : isSelected ? (
+                        <Check
+                          className="size-3.5 shrink-0 text-foreground-strong"
+                          aria-hidden="true"
+                        />
+                      ) : "hint" in eng && eng.hint ? (
+                        <span className="text-[11px] text-muted">{eng.hint}</span>
+                      ) : null}
                     </button>
-                  )}
+                  );
+                })}
+                <div className="my-1 border-t border-border" />
+                {onSelectMainFile && (
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      onToggleAutoCompile();
+                      setCompileMenuOpen(false);
+                      onSelectMainFile();
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between text-foreground hover:bg-subtle transition-colors"
+                  >
+                    <span>Main document</span>
+                    <span className="font-mono text-[11.5px] text-foreground-strong truncate max-w-[120px]">
+                      {mainFileName} ▸
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onToggleAutoCompile();
+                    setCompileMenuOpen(false);
+                    compileMenuButton.current?.focus();
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between text-foreground hover:bg-subtle transition-colors"
+                >
+                  <span>Auto-compile</span>
+                  <span className="text-[11.5px] text-foreground-strong">
+                    {autoCompile ? `On · ${autoCompileDebounceMs} ms` : "Off"}
+                  </span>
+                </button>
+                {onToggleShellEscape && compiler !== "tectonic" && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={shellEscape}
+                    onClick={() => {
+                      onToggleShellEscape();
                       setCompileMenuOpen(false);
                       compileMenuButton.current?.focus();
                     }}
                     className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between text-foreground hover:bg-subtle transition-colors"
                   >
-                    <span>Auto-compile</span>
+                    <span>Shell escape</span>
                     <span className="text-[11.5px] text-foreground-strong">
-                      {autoCompile ? `On · ${autoCompileDebounceMs} ms` : "Off"}
+                      {shellEscape ? "On" : "Off"}
                     </span>
                   </button>
-                  {onToggleShellEscape && compiler !== "tectonic" && (
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={shellEscape}
-                      onClick={() => {
-                        onToggleShellEscape();
-                        setCompileMenuOpen(false);
-                        compileMenuButton.current?.focus();
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between text-foreground hover:bg-subtle transition-colors"
-                    >
-                      <span>Shell escape</span>
-                      <span className="text-[11.5px] text-foreground-strong">
-                        {shellEscape ? "On" : "Off"}
-                      </span>
-                    </button>
-                  )}
-                  <div className="my-1 border-t border-border" />
+                )}
+                <div className="my-1 border-t border-border" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setCompileMenuOpen(false);
+                    compileMenuButton.current?.focus();
+                    onCleanAuxFiles();
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center gap-2 text-foreground hover:bg-subtle transition-colors"
+                >
+                  <Broom className="size-3.5 text-muted" aria-hidden="true" />
+                  <span>Clean auxiliary files</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={compileStatus !== "compiling"}
+                  onClick={() => {
+                    setCompileMenuOpen(false);
+                    compileMenuButton.current?.focus();
+                    onStopCompile();
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between text-foreground hover:bg-subtle disabled:opacity-45 transition-colors"
+                >
+                  <span>Stop compilation</span>
+                </button>
+                {onOpenBuildSettings && (
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setCompileMenuOpen(false);
-                      compileMenuButton.current?.focus();
-                      onCleanAuxFiles();
+                      onOpenBuildSettings();
                     }}
                     className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center gap-2 text-foreground hover:bg-subtle transition-colors"
                   >
-                    <Broom className="size-3.5 text-muted" aria-hidden="true" />
-                    <span>Clean auxiliary files</span>
+                    <GearSix className="size-3.5 text-muted" aria-hidden="true" />
+                    <span>Build settings…</span>
                   </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled
-                    onClick={() => {
-                      setCompileMenuOpen(false);
-                      onStopCompile();
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between text-foreground hover:bg-subtle disabled:opacity-45 transition-colors"
-                  >
-                    <span>Stop compilation</span>
-                    <span className="font-mono text-[11px] text-muted">⌘.</span>
-                  </button>
-                  {onOpenBuildSettings && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setCompileMenuOpen(false);
-                        onOpenBuildSettings();
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-md text-left flex items-center gap-2 text-foreground hover:bg-subtle transition-colors"
-                    >
-                      <GearSix className="size-3.5 text-muted" aria-hidden="true" />
-                      <span>Build settings…</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+                )}
+              </div>
+            )}
+          </div>
 
           {compileStatus === "compiling" ? (
             <span

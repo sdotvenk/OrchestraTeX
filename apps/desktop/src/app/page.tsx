@@ -2,10 +2,10 @@
 
 import type { FileNode, GitLogEntry, GitStatus } from "@orchestratex/shared";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { motion, useReducedMotion } from "framer-motion";
 import dynamic from "next/dynamic";
 import Image from "next/image";
+import { useTheme } from "next-themes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentDraftInjection } from "@/components/agent/agent-composer";
 import { ChatThreadList } from "@/components/agent/chat-thread-list";
@@ -16,7 +16,7 @@ import {
   ProjectInspector,
   type ScheduleThreadInput,
 } from "@/components/agent/project-inspector";
-import { UsageDashboard, type UsageDashboardTopBarState } from "@/components/agent/usage-dashboard";
+import { UsageDashboard, type UsageDashboardActions } from "@/components/agent/usage-dashboard";
 import { flattenFileNodes } from "@/components/agent/utils";
 import { WorkspaceChanges } from "@/components/agent/workspace-changes";
 import {
@@ -48,9 +48,8 @@ import {
   LaTeXSettingsDialog,
   MainFileSelectionDialog,
 } from "@/components/latex";
-import { CommandPalette } from "@/components/ui/command-palette";
+import { CommandPalette, type CommandPaletteItem } from "@/components/ui/command-palette";
 import { InputDialog } from "@/components/ui/input-dialog";
-import { OrchestraTeXWordmark } from "@/components/ui/orchestratex-wordmark";
 import {
   TabBar,
   type TabDragEndPayload,
@@ -58,8 +57,9 @@ import {
   type TabItem,
   type TabReorderPosition,
 } from "@/components/ui/tab-bar";
-import { ThemePicker } from "@/components/ui/theme-picker";
+import { THEMES, ThemePicker } from "@/components/ui/theme-picker";
 import { useToast } from "@/components/ui/toast";
+import { ToolbarMenu, type ToolbarMenuItem } from "@/components/ui/toolbar-menu";
 import { useAgent, useAgentSettings } from "@/lib/agent";
 import { type AttributedEdit, projectRelativePath } from "@/lib/agent/edit-attribution";
 import { formatProviderDisplayName } from "@/lib/agent/model-display";
@@ -85,6 +85,7 @@ import { type CommentMarker, markerFromSync } from "@/lib/comments/markers";
 import { useCommentTurnResolution } from "@/lib/comments/use-comment-turn-resolution";
 import { useEditorSettings } from "@/lib/editor";
 import { mayHaveNewContents } from "@/lib/editor/file-change";
+import { getTopBarState, titleBarLayout } from "@/lib/editor/top-bar";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import {
   type BibEntry,
@@ -129,14 +130,13 @@ const LivePdfPreview = dynamic(
 );
 
 import {
-  FilePdfIcon,
+  ArrowLeftIcon,
+  DotsThreeIcon,
   FolderSimpleIcon,
   GearIcon,
-  GitBranchIcon,
+  HouseIcon,
   MagnifyingGlassIcon,
   SidebarSimpleIcon,
-  TerminalIcon,
-  XIcon,
 } from "@phosphor-icons/react";
 
 type EditorViewMode = "file" | "git-diff";
@@ -539,7 +539,7 @@ export default function EditorPage() {
   const [resizing, setResizing] = useState<"sidebar" | "right" | "preview" | null>(null);
   const [workspaceView, setWorkspaceView] = useState<"write" | "agents" | "history">("write");
   const [showUsageDashboard, setShowUsageDashboard] = useState(false);
-  const [usageTopBarState, setUsageTopBarState] = useState<UsageDashboardTopBarState | null>(null);
+  const [usageActions, setUsageActions] = useState<UsageDashboardActions | null>(null);
   const [showHomeWorkspace, setShowHomeWorkspace] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("ide");
   const [welcomeModeChoice, setWelcomeModeChoice] = useState(false);
@@ -572,16 +572,53 @@ export default function EditorPage() {
     },
     [daemon.projectPath],
   );
+  const topBar = getTopBarState({
+    hasProject: Boolean(daemon.projectPath),
+    home: showHomeWorkspace,
+    usage: showUsageDashboard,
+    mode: workspaceMode,
+    view: workspaceView,
+  });
+  const [isMac, setIsMac] = useState(false);
+  const [macTrafficLightInset, setMacTrafficLightInset] = useState(false);
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m") {
-        event.preventDefault();
-        changeWorkspaceMode(workspaceMode === "ide" ? "chat" : "ide");
+    const mac = /Mac/i.test(navigator.platform || navigator.userAgent);
+    setIsMac(mac);
+    setMacTrafficLightInset(mac && isTauri());
+  }, []);
+  const { setTheme } = useTheme();
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showProjectMenu, setShowProjectMenu] = useState(false);
+  const [showActivityMenu, setShowActivityMenu] = useState(false);
+  const [showLayoutMenu, setShowLayoutMenu] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const usageOrigin = useRef<HTMLElement | null>(null);
+  const paletteOrigin = useRef<HTMLElement | null>(null);
+  const focusMore = useCallback(() => moreRef.current?.querySelector("button")?.focus(), []);
+  const closeUsage = useCallback(() => {
+    setShowUsageDashboard(false);
+    setUsageActions(null);
+    requestAnimationFrame(() => {
+      if (usageOrigin.current?.isConnected) usageOrigin.current.focus();
+      else {
+        const heading = document.querySelector<HTMLElement>(
+          '#home-heading, #chat-project-threads, [role="tab"][aria-selected="true"]',
+        );
+        if (heading) heading.focus();
+        else focusMore();
       }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [changeWorkspaceMode, workspaceMode]);
+    });
+  }, [focusMore]);
+  const openPalette = useCallback(() => {
+    paletteOrigin.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setShowCommandPalette(true);
+  }, []);
+  const closePalette = useCallback(() => {
+    setShowCommandPalette(false);
+    paletteOrigin.current?.focus();
+  }, []);
   const [showThreadHistory, setShowThreadHistory] = useState(false);
   const [checkoutMenuOpen, setCheckoutMenuOpen] = useState(false);
   const [showCloneDialog, setShowCloneDialog] = useState(false);
@@ -613,6 +650,7 @@ export default function EditorPage() {
 
   const [showLivePreview, setShowLivePreview] = useState(false);
   const [showChatPdf, setShowChatPdf] = useState(true);
+  const [showChatThreads, setShowChatThreads] = useState(true);
   const [proposal, setProposal] = useState<{
     data: Uint8Array;
     id: string;
@@ -746,7 +784,10 @@ export default function EditorPage() {
     [ensureProviders],
   );
   const handleOpenUsageDashboard = useCallback(() => {
+    usageOrigin.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setShowUsageDashboard(true);
+    requestAnimationFrame(() => document.getElementById("usage-heading")?.focus());
     void ensureProviders();
   }, [ensureProviders]);
 
@@ -1275,12 +1316,14 @@ export default function EditorPage() {
   }, []);
 
   const handleToggleRightPanel = useCallback(() => {
-    if (showRightPanel) {
+    if (workspaceMode === "chat") {
+      setShowChatThreads((visible) => !visible);
+    } else if (showRightPanel) {
       setShowRightPanel(false);
     } else {
       openDockedAgentPanel();
     }
-  }, [openDockedAgentPanel, showRightPanel]);
+  }, [openDockedAgentPanel, showRightPanel, workspaceMode]);
 
   useEffect(() => {
     if (!daemon.projectPath) return;
@@ -1325,7 +1368,6 @@ export default function EditorPage() {
     saveSidebar(next, sidebarWidth);
   }, [saveSidebar, showSidebar, sidebarWidth]);
 
-  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const lastHandledSearchFocus = useRef(0);
   const focusProjectSearch = useCallback(() => {
@@ -2074,11 +2116,6 @@ export default function EditorPage() {
     () => (activeHistoryGitStatus?.changes ?? []).filter((c) => !c.staged),
     [activeHistoryGitStatus?.changes],
   );
-  const uniqueHistoryChangeCount = useMemo(
-    () => new Set((activeHistoryGitStatus?.changes ?? []).map((c) => c.path)).size,
-    [activeHistoryGitStatus?.changes],
-  );
-
   useEffect(() => {
     void activeHistoryDir;
     gitDiffRequestIdRef.current += 1;
@@ -3879,10 +3916,34 @@ export default function EditorPage() {
     [createDialog, daemon, toast],
   );
 
+  const handleStopCompile = useCallback(() => {
+    void latexCompiler.stopCompilation();
+  }, [latexCompiler]);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat) return;
       const isMod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
+      const target = e.target instanceof Element ? e.target : null;
+
+      if (isMod && !e.shiftKey && key === "k" && showCommandPalette) {
+        e.preventDefault();
+        closePalette();
+        return;
+      }
+      if (target?.closest('[role="dialog"], [role="menu"], [role="listbox"]')) return;
+
+      if (isMod && !e.shiftKey && key === "k") {
+        e.preventDefault();
+        openPalette();
+        return;
+      }
+      if (isMod && e.shiftKey && key === "m" && topBar.project) {
+        e.preventDefault();
+        changeWorkspaceMode(workspaceMode === "ide" ? "chat" : "ide");
+        return;
+      }
 
       if (isMod && key === "o" && !e.shiftKey) {
         e.preventDefault();
@@ -3898,51 +3959,46 @@ export default function EditorPage() {
         return;
       }
 
-      // Compile LaTeX: Cmd/Ctrl+Shift+B
-      if (isMod && e.shiftKey && key === "b") {
+      if (
+        isMod &&
+        !e.shiftKey &&
+        key === "." &&
+        topBar.project &&
+        latexCompiler.compileStatus === "compiling"
+      ) {
         e.preventDefault();
-        if (daemon.projectPath) {
-          void handleCompileWithDetection();
-        }
+        handleStopCompile();
+        return;
+      }
+
+      // Compile LaTeX: Cmd/Ctrl+Shift+B
+      if (isMod && e.shiftKey && key === "b" && topBar.compile) {
+        e.preventDefault();
+        if (latexCompiler.compileStatus !== "compiling") void handleCompileWithDetection();
         return;
       }
 
       // Toggle Agent panel: Cmd/Ctrl+L
-      if (isMod && !e.shiftKey && key === "l") {
+      if (isMod && !e.shiftKey && key === "l" && topBar.project) {
         e.preventDefault();
         handleToggleRightPanel();
         return;
       }
 
-      // Command Palette: Cmd/Ctrl+K
-      if (isMod && !e.shiftKey && key === "k") {
-        if (workspaceView === "agents" && !showHomeWorkspace && !showUsageDashboard) return;
-        e.preventDefault();
-        setShowCommandPalette((prev) => !prev);
-        return;
-      }
-
       // Toggle Sidebar: Cmd/Ctrl+\\
-      if (isMod && !e.shiftKey && !e.altKey && e.key === "\\") {
-        const target = e.target;
-        if (
-          target instanceof Element &&
-          target.closest(".monaco-editor, input, textarea, select, [contenteditable=true]")
-        )
+      if (isMod && !e.shiftKey && !e.altKey && e.key === "\\" && topBar.compile) {
+        if (target?.closest(".monaco-editor, input, textarea, select, [contenteditable=true]"))
           return;
         e.preventDefault();
-        if (daemon.projectPath) {
-          toggleSidebar();
-        }
+        toggleSidebar();
         return;
       }
 
       // Toggle Live PDF Preview: Cmd/Ctrl+P
-      if (isMod && !e.shiftKey && key === "p") {
+      if (isMod && !e.shiftKey && key === "p" && (topBar.compile || topBar.surface === "chat")) {
         e.preventDefault();
-        if (daemon.projectPath) {
-          togglePdfPreview();
-        }
+        if (topBar.surface === "chat") setShowChatPdf((visible) => !visible);
+        else togglePdfPreview();
         return;
       }
     };
@@ -3950,17 +4006,23 @@ export default function EditorPage() {
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, [
-    daemon,
+    changeWorkspaceMode,
+    closePalette,
     handleOpenFolder,
     selectedFile,
     handleCloseTab,
     handleCompileWithDetection,
+    handleStopCompile,
     handleToggleRightPanel,
+    latexCompiler.compileStatus,
+    openPalette,
+    showCommandPalette,
     toggleSidebar,
     togglePdfPreview,
-    workspaceView,
-    showHomeWorkspace,
-    showUsageDashboard,
+    topBar.compile,
+    topBar.project,
+    topBar.surface,
+    workspaceMode,
   ]);
 
   // Escape leaves Usage & limits, returning to Home or the workspace it was opened from.
@@ -3970,11 +4032,11 @@ export default function EditorPage() {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest('[role="dialog"], [role="menu"], [role="listbox"]')) return;
-      setShowUsageDashboard(false);
+      closeUsage();
     };
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
-  }, [showUsageDashboard]);
+  }, [closeUsage, showUsageDashboard]);
 
   // Automatic update checks (off by default): at launch and once a day, toast each new version once.
   const autoCheckUpdates = editorSettings.settings.autoCheckUpdates;
@@ -4004,33 +4066,9 @@ export default function EditorPage() {
     };
   }, [autoCheckUpdates, toast]);
 
-  // On macOS the traffic lights sit in the top bar; reserve room for them unless full screen hides them.
-  const [macTrafficLightInset, setMacTrafficLightInset] = useState(false);
-  useEffect(() => {
-    if (!isTauri() || !/Mac/i.test(navigator.platform || navigator.userAgent)) return;
-    const appWindow = getCurrentWindow();
-    let disposed = false;
-    const sync = () => {
-      void appWindow
-        .isFullscreen()
-        .then((fullscreen) => {
-          if (!disposed) setMacTrafficLightInset(!fullscreen);
-        })
-        .catch(() => {
-          if (!disposed) setMacTrafficLightInset(true);
-        });
-    };
-    sync();
-    const unlisten = appWindow.onResized(sync);
-    return () => {
-      disposed = true;
-      void unlisten.then((fn) => fn());
-    };
-  }, []);
-
   const handleCompileShortcut = useCallback(() => {
-    void handleCompileWithDetection();
-  }, [handleCompileWithDetection]);
+    if (latexCompiler.compileStatus !== "compiling") void handleCompileWithDetection();
+  }, [handleCompileWithDetection, latexCompiler.compileStatus]);
 
   const handleEditorForwardSync = useCallback(
     (line: number, col: number) => {
@@ -4038,10 +4076,6 @@ export default function EditorPage() {
     },
     [handleForwardSync],
   );
-
-  const handleStopCompile = useCallback(() => {
-    void latexCompiler.stopCompilation();
-  }, [latexCompiler]);
 
   const handleToggleAutoCompile = useCallback(() => {
     latexSettings.updateSettings({
@@ -4747,8 +4781,7 @@ export default function EditorPage() {
   );
 
   const effectiveRightPanelWidth = effectiveResizeRightWidth;
-  const isHomeVisible = !showUsageDashboard && (!daemon.projectPath || showHomeWorkspace);
-  const isWorkspaceVisible = !showHomeWorkspace && !showUsageDashboard;
+  const isHomeVisible = topBar.surface === "home";
   const activateWorkspaceTab = (view: (typeof WORKSPACE_VIEWS)[number]) => {
     setShowHomeWorkspace(false);
     setShowUsageDashboard(false);
@@ -4756,94 +4789,354 @@ export default function EditorPage() {
     if (view === "agents") void ensureProviders();
   };
 
+  const headerLayout = titleBarLayout(macTrafficLightInset);
+  const mod = isMac ? "⌘" : "Ctrl+";
+  const modShift = isMac ? "⌘⇧" : "Ctrl+Shift+";
+  const compiling = latexCompiler.compileStatus === "compiling";
+  const titleIconClass =
+    "inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-foreground hover:bg-subtle focus-visible:outline-2 focus-visible:outline-accent";
+  const workspaceLabels = { write: "Write", agents: "Agents", history: "History" };
+  const openSettings = () => {
+    setSettingsInitialTab("editor");
+    setShowLatexSettings(true);
+  };
+  const goHome = () => {
+    setShowHomeWorkspace(true);
+    requestAnimationFrame(() => document.getElementById("home-heading")?.focus());
+  };
+  const exportPdf = () => {
+    const sourcePath = latexCompiler.pdfPath;
+    if (!sourcePath) {
+      toast("Compile the document before exporting PDF", "info");
+      return;
+    }
+    void invoke<boolean>("export_project_pdf", { sourcePath })
+      .then((exported) => {
+        if (exported) toast("Exported PDF", "success");
+      })
+      .catch(() => toast("Failed to export PDF", "error"));
+  };
+  const canPublish = topBar.project && !gitStatus?.remote && !isViewingWorktreeHistory;
+  const publish = () => void handlePublishToGitHub();
+  const openActivityThread = (thread: ThreadSummary) => {
+    const mode = thread.mode ?? "ide";
+    if (mode !== workspaceMode) changeWorkspaceMode(mode);
+    void handleOpenOrchestrationThread(thread).catch(() => toast("Could not open thread", "error"));
+  };
+  const rankedThreads = [...projectThreads].sort((a, b) => {
+    const priority = (thread: ThreadSummary) =>
+      thread.status === "waiting_input" ? 0 : thread.status === "running" ? 1 : 2;
+    return priority(a) - priority(b) || b.updatedAt - a.updatedAt;
+  });
+  const waitingThread = rankedThreads.find((thread) => thread.status === "waiting_input");
+  const activityLabel =
+    [
+      waitingThreads ? `${waitingThreads} waiting` : "",
+      runningThreads ? `${runningThreads} running` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ") || "Agents idle";
+  const activityItems: ToolbarMenuItem[] = [
+    ...(waitingThread
+      ? [
+          {
+            id: "waiting",
+            label: "Open waiting thread",
+            onSelect: () => openActivityThread(waitingThread),
+          },
+        ]
+      : []),
+    ...rankedThreads.map((thread) => ({
+      id: thread.id,
+      label: thread.title,
+      detail:
+        thread.status === "waiting_input"
+          ? "Waiting"
+          : thread.status === "running"
+            ? "Running"
+            : undefined,
+      icon: <ProviderIcon providerId={thread.providerId} className="size-4 shrink-0" brand />,
+      onSelect: () => openActivityThread(thread),
+    })),
+    {
+      id: "show-agents",
+      label: workspaceMode === "ide" ? "Show Agents" : "Show threads",
+      onSelect: () => {
+        if (workspaceMode === "ide") activateWorkspaceTab("agents");
+        else {
+          setShowChatThreads(true);
+          requestAnimationFrame(() => document.getElementById("chat-project-threads")?.focus());
+        }
+      },
+    },
+  ];
+  const toggleBuildActivity = () => setBuildActivityCollapsed((prev) => !prev);
+  const toggleChatThreads = () => setShowChatThreads((visible) => !visible);
+  const toggleChatPdf = () => setShowChatPdf((visible) => !visible);
+  const layoutItems: ToolbarMenuItem[] = [
+    {
+      id: "sidebar",
+      label: showSidebar ? "Minimize sidebar" : "Expand sidebar",
+      detail: `${mod}\\`,
+      onSelect: toggleSidebar,
+    },
+    {
+      id: "build-activity",
+      label: buildActivityCollapsed ? "Show build activity" : "Hide build activity",
+      onSelect: toggleBuildActivity,
+    },
+    {
+      id: "pdf",
+      label: showLivePreviewEffective ? "Hide PDF" : "Show PDF",
+      detail: `${mod}P`,
+      onSelect: togglePdfPreview,
+    },
+  ];
+  const moreItems: ToolbarMenuItem[] = [
+    { id: "palette", label: "Command palette", detail: `${mod}K`, onSelect: openPalette },
+    { id: "theme", label: "Choose theme", onSelect: () => setShowThemePicker(true) },
+    { id: "settings", label: "Settings", onSelect: openSettings },
+    ...(showUsageDashboard
+      ? []
+      : [{ id: "usage", label: "Usage & limits", onSelect: handleOpenUsageDashboard }]),
+    ...(topBar.project ? [{ id: "export", label: "Export PDF…", onSelect: exportPdf }] : []),
+    ...(canPublish ? [{ id: "publish", label: "Publish to GitHub…", onSelect: publish }] : []),
+  ];
+  const paletteActions: Omit<CommandPaletteItem, "group">[] = [
+    { id: "act:settings", title: "Open settings", onSelect: openSettings },
+    { id: "act:palette", title: "Choose theme", onSelect: () => setShowThemePicker(true) },
+    ...THEMES.map(({ value, label }) => ({
+      id: `theme:${value}`,
+      title: `Set theme to ${label}`,
+      onSelect: () => setTheme(value),
+    })),
+    { id: "open-folder", title: "Open folder", shortcut: `${mod}O`, onSelect: handleOpenFolder },
+    ...recentProjects.projects.map((project) => ({
+      id: `project:${project.path}`,
+      title: project.name || pathSync.basename(project.path),
+      subtitle: project.path,
+      onSelect: () => void handleOpenRecentProject(project.path),
+    })),
+    ...(showUsageDashboard
+      ? [
+          { id: "close-usage", title: "Close usage", shortcut: "Esc", onSelect: closeUsage },
+          ...(usageActions && !usageActions.loading
+            ? [{ id: "refresh-usage", title: "Refresh usage", onSelect: usageActions.onRefresh }]
+            : []),
+          ...(usageActions?.canExport
+            ? [
+                {
+                  id: "export-usage",
+                  title: "Export usage CSV",
+                  onSelect: usageActions.onExportCsv,
+                },
+              ]
+            : []),
+        ]
+      : [{ id: "usage", title: "Open usage and limits", onSelect: handleOpenUsageDashboard }]),
+    ...(topBar.project
+      ? [
+          { id: "home", title: "Go home", onSelect: goHome },
+          {
+            id: "switch-project",
+            title: "Switch project",
+            onSelect: () => setShowProjectMenu(true),
+          },
+          { id: "ide", title: "Switch to IDE", onSelect: () => changeWorkspaceMode("ide") },
+          { id: "chat", title: "Switch to Chat", onSelect: () => changeWorkspaceMode("chat") },
+          {
+            id: "activity",
+            title: "Show agent activity",
+            onSelect: () => setShowActivityMenu(true),
+          },
+          ...rankedThreads.map((thread) => ({
+            id: `thread:${thread.id}`,
+            title: thread.title,
+            subtitle: formatProviderDisplayName(thread.providerId),
+            onSelect: () => openActivityThread(thread),
+          })),
+          ...(waitingThread
+            ? [
+                {
+                  id: "waiting",
+                  title: "Open waiting thread",
+                  onSelect: () => openActivityThread(waitingThread),
+                },
+              ]
+            : []),
+          { id: "export", title: "Export PDF", onSelect: exportPdf },
+          ...(canPublish ? [{ id: "publish", title: "Publish to GitHub", onSelect: publish }] : []),
+          {
+            id: "git-status",
+            title: "Show project Git status",
+            onSelect: () => {
+              changeWorkspaceMode("ide");
+              setShowThreadHistory(false);
+              activateWorkspaceTab("history");
+            },
+          },
+          {
+            id: "act:agent",
+            title: "Toggle agent panel",
+            shortcut: `${mod}L`,
+            onSelect: handleToggleRightPanel,
+          },
+        ]
+      : []),
+    ...(topBar.surface === "chat"
+      ? [{ id: "toggle-chat-threads", title: "Toggle chat threads", onSelect: toggleChatThreads }]
+      : []),
+    ...(topBar.tabs
+      ? WORKSPACE_VIEWS.map((view) => ({
+          id: view,
+          title: `Show ${workspaceLabels[view]}`,
+          onSelect: () => activateWorkspaceTab(view),
+        }))
+      : []),
+    ...(topBar.compile
+      ? [
+          {
+            id: "act:compile",
+            title: compiling ? "Stop compilation" : "Compile LaTeX PDF",
+            shortcut: compiling ? `${mod}.` : `${modShift}B`,
+            onSelect: compiling ? handleStopCompile : handleCompileShortcut,
+          },
+          {
+            id: "act:sidebar",
+            title: "Toggle sidebar",
+            shortcut: `${mod}\\`,
+            onSelect: toggleSidebar,
+          },
+          { id: "build-activity", title: "Toggle build activity", onSelect: toggleBuildActivity },
+          { id: "act:terminal", title: "Toggle terminal", onSelect: toggleTerminal },
+        ]
+      : []),
+    ...(topBar.compile || topBar.surface === "chat"
+      ? [
+          {
+            id: "act:pdf",
+            title: "Toggle PDF preview",
+            shortcut: `${mod}P`,
+            onSelect: topBar.compile ? togglePdfPreview : toggleChatPdf,
+          },
+        ]
+      : []),
+  ];
+
   return (
     <div className="h-dvh flex flex-col bg-bg text-foreground">
       <header
         data-tauri-drag-region
-        className={`h-10 shrink-0 ${macTrafficLightInset ? "pl-[78px]" : "pl-3.5"} pr-3.5 flex items-center justify-between gap-3 border-b border-border bg-bg select-none`}
+        className="relative z-30 grid h-11 shrink-0 items-center bg-bg select-none"
+        style={{ gridTemplateColumns: headerLayout.gridTemplateColumns }}
       >
-        {/* Left: Brand + Project Switcher + Branch */}
-        <div data-tauri-drag-region className="flex items-center gap-2.5 min-w-0 flex-1">
-          {!isHomeVisible && (
-            <button
-              type="button"
-              onClick={() => {
-                setShowUsageDashboard(false);
-                setShowHomeWorkspace(true);
-              }}
-              className="inline-flex shrink-0 items-center rounded-lg px-1.5 py-1 transition-colors hover:bg-subtle focus:bg-subtle focus-visible:outline-2 focus-visible:outline-accent"
-              aria-label="Home"
-            >
-              <OrchestraTeXWordmark />
+        <div
+          data-tauri-drag-region
+          className="flex min-w-0 items-center gap-2"
+          style={{ paddingLeft: headerLayout.leftInset }}
+        >
+          {topBar.surface === "usage" && (
+            <button type="button" className={titleIconClass} onClick={closeUsage} aria-label="Back">
+              <ArrowLeftIcon className="size-4" aria-hidden="true" />
             </button>
           )}
-
-          {showUsageDashboard ? (
+          {topBar.project && daemon.projectPath && (
             <>
-              {!isHomeVisible && (
-                <span className="h-[18px] w-px bg-border-dark shrink-0" aria-hidden="true" />
-              )}
-              <span className="font-medium text-[13px] text-foreground truncate">
-                Usage &amp; limits
-              </span>
-            </>
-          ) : (
-            daemon.projectPath &&
-            !isHomeVisible && (
-              <>
-                <span className="h-[18px] w-px bg-border-dark shrink-0" aria-hidden="true" />
-                <ProjectSwitcher
-                  projectPath={daemon.projectPath}
-                  recentProjects={recentProjects.projects}
-                  onSelectProject={(path) => {
-                    void handleOpenRecentProject(path);
-                  }}
-                  onOpenFolder={handleOpenFolder}
-                />
-                {gitStatus?.branch && (
-                  <span
-                    className="hidden sm:inline-flex items-center gap-1 font-mono text-[11.5px] text-muted border border-border rounded-full px-2 py-0.5 min-w-0 max-w-[250px]"
-                    title={`Branch: ${gitStatus.branch}`}
+              <button
+                type="button"
+                className={titleIconClass}
+                onClick={goHome}
+                aria-label="Home"
+                title="Home"
+              >
+                <HouseIcon className="size-4" aria-hidden="true" />
+              </button>
+              <ProjectSwitcher
+                projectPath={daemon.projectPath}
+                recentProjects={recentProjects.projects}
+                onSelectProject={(path) => void handleOpenRecentProject(path)}
+                onOpenFolder={handleOpenFolder}
+                open={showProjectMenu}
+                onOpenChange={setShowProjectMenu}
+              />
+              <fieldset
+                aria-label="Workspace mode"
+                className="inline-flex h-8 shrink-0 items-center rounded-lg bg-sunken p-0.5"
+              >
+                {(["ide", "chat"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={workspaceMode === mode}
+                    title={`Switch mode (${modShift}M)`}
+                    onClick={() => changeWorkspaceMode(mode)}
+                    className={`h-7 rounded-md px-2.5 text-xs font-medium ${workspaceMode === mode ? "bg-panel text-foreground-strong shadow-xs" : "text-muted hover:text-foreground"}`}
                   >
-                    <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{gitStatus.branch}</span>
-                    {(gitStatus.ahead > 0 || gitStatus.behind > 0) && (
-                      <span className="shrink-0 tabular-nums">
-                        {gitStatus.ahead > 0 ? ` ↑${gitStatus.ahead}` : ""}
-                        {gitStatus.behind > 0 ? ` ↓${gitStatus.behind}` : ""}
-                      </span>
-                    )}
-                  </span>
-                )}
-                {isSaving && (
-                  <span className="text-[11px] text-muted-foreground ml-1 shrink-0">Saving...</span>
-                )}
-              </>
-            )
+                    {mode === "ide" ? "IDE" : "Chat"}
+                  </button>
+                ))}
+              </fieldset>
+            </>
           )}
         </div>
+        <div data-tauri-drag-region className="h-full" aria-hidden="true" />
+        <div
+          data-tauri-drag-region
+          className="flex min-w-0 items-center justify-end gap-2"
+          style={{ paddingRight: headerLayout.rightInset }}
+        >
+          {topBar.project && (
+            <ToolbarMenu
+              label={`Agent activity · ${activityLabel}`}
+              className="min-w-0"
+              open={showActivityMenu}
+              onOpenChange={setShowActivityMenu}
+              trigger={
+                <>
+                  <span
+                    className={`size-2 shrink-0 rounded-full ${waitingThreads ? "bg-warn" : runningThreads ? "bg-success" : "bg-muted-foreground"}`}
+                    aria-hidden="true"
+                  />
+                  <span role="status" className="min-w-0 truncate tabular-nums">
+                    {activityLabel}
+                  </span>
+                </>
+              }
+              items={activityItems}
+            />
+          )}
+          {topBar.compile && (
+            <button
+              type="button"
+              onClick={compiling ? handleStopCompile : handleCompileShortcut}
+              className="btn btn-solid shrink-0"
+              title={compiling ? "Stop compilation" : `Compile LaTeX PDF (${modShift}B)`}
+            >
+              {compiling ? "Stop compile" : "Compile"}
+            </button>
+          )}
+          <div className="relative" ref={moreRef}>
+            <ToolbarMenu
+              label="More"
+              trigger={
+                <DotsThreeIcon className="size-5 shrink-0" weight="bold" aria-hidden="true" />
+              }
+              triggerClassName="justify-center w-8 px-0"
+              open={showMoreMenu}
+              onOpenChange={setShowMoreMenu}
+              items={moreItems}
+            />
+            <ThemePicker
+              open={showThemePicker}
+              onOpenChange={setShowThemePicker}
+              returnFocus={focusMore}
+            />
+          </div>
+        </div>
+      </header>
 
-        {daemon.projectPath && !isHomeVisible && !showUsageDashboard && (
-          <fieldset
-            aria-label="Workspace mode"
-            className="inline-flex rounded-lg bg-sunken p-0.5 shrink-0"
-          >
-            {(["ide", "chat"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={workspaceMode === mode}
-                title="Switch mode (Cmd/Ctrl+Shift+M)"
-                onClick={() => changeWorkspaceMode(mode)}
-                className={`rounded-md px-3 py-1 text-xs ${workspaceMode === mode ? "bg-panel text-foreground-strong shadow-xs" : "text-muted hover:text-foreground"}`}
-              >
-                {mode === "ide" ? "IDE" : "Chat"}
-              </button>
-            ))}
-          </fieldset>
-        )}
-        {/* Center: Write / Agents / History Navigation */}
-        {(daemon.projectPath && !isHomeVisible && workspaceMode === "ide") || showUsageDashboard ? (
+      {topBar.tabs && (
+        <div className="relative z-20 flex shrink-0 items-center justify-between gap-2 px-3.5 py-1">
           <div
             aria-label="Workspace"
             role="tablist"
@@ -4863,346 +5156,59 @@ export default function EditorPage() {
               activateWorkspaceTab(nextView);
               document.getElementById(`workspace-tab-${nextView}`)?.focus();
             }}
-            className="inline-flex items-center bg-sunken rounded-[9px] p-[3px] gap-0.5 shrink-0"
+            className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-lg bg-sunken p-0.5"
           >
-            <button
-              type="button"
-              role="tab"
-              id="workspace-tab-write"
-              aria-controls="workspace-panel-write"
-              tabIndex={workspaceView === "write" && !showUsageDashboard ? 0 : -1}
-              aria-selected={isWorkspaceVisible && workspaceView === "write"}
-              onClick={() => activateWorkspaceTab("write")}
-              className={`px-3.5 py-1 rounded-[7px] text-[12.5px] transition-colors whitespace-nowrap ${
-                isWorkspaceVisible && workspaceView === "write"
-                  ? "bg-panel text-foreground-strong font-medium shadow-xs ring-1 ring-border/60"
-                  : "text-muted hover:text-foreground"
-              }`}
-            >
-              Write
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="workspace-tab-agents"
-              aria-controls={workspaceView === "agents" ? "workspace-panel-agents" : undefined}
-              tabIndex={workspaceView === "agents" || showUsageDashboard ? 0 : -1}
-              aria-selected={
-                (isWorkspaceVisible && workspaceView === "agents") || showUsageDashboard
-              }
-              onClick={() => activateWorkspaceTab("agents")}
-              className={`px-3.5 py-1 rounded-[7px] text-[12.5px] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                (isWorkspaceVisible && workspaceView === "agents") || showUsageDashboard
-                  ? "bg-panel text-foreground-strong font-medium shadow-xs ring-1 ring-border/60"
-                  : "text-muted hover:text-foreground"
-              }`}
-            >
-              <span>Agents</span>
-              {waitingThreads > 0 && (
-                <span className="text-[10.5px] font-semibold bg-[var(--warn-badge-bg)] text-[var(--warn-badge-text)] rounded-full px-1.5 leading-4 tabular-nums">
-                  {waitingThreads}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="workspace-tab-history"
-              aria-controls={workspaceView === "history" ? "workspace-panel-history" : undefined}
-              tabIndex={workspaceView === "history" && !showUsageDashboard ? 0 : -1}
-              aria-selected={isWorkspaceVisible && workspaceView === "history"}
-              onClick={() => activateWorkspaceTab("history")}
-              className={`px-3.5 py-1 rounded-[7px] text-[12.5px] transition-colors whitespace-nowrap ${
-                isWorkspaceVisible && workspaceView === "history"
-                  ? "bg-panel text-foreground-strong font-medium shadow-xs ring-1 ring-border/60"
-                  : "text-muted hover:text-foreground"
-              }`}
-            >
-              History
-            </button>
-          </div>
-        ) : (
-          <div data-tauri-drag-region className="flex-1" />
-        )}
-
-        {/* Right: Live Voice/Status + Panel Toggles */}
-        <div data-tauri-drag-region className="flex items-center justify-end gap-2 flex-1 shrink-0">
-          {isHomeVisible && !showUsageDashboard && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={handleOpenUsageDashboard}
-            >
-              Usage
-            </button>
-          )}
-
-          {daemon.projectPath &&
-            !isHomeVisible &&
-            !showUsageDashboard &&
-            workspaceView === "write" && (
-              <>
-                {projectThreads.length > 0 && (
-                  <div className="hidden lg:flex items-center -space-x-1.5">
-                    {Array.from(
-                      projectThreads
-                        .reduce(
-                          (map, thread) => {
-                            const existing = map.get(thread.providerId);
-                            const isActive = thread.status === "running";
-                            const isWaiting = thread.status === "waiting_input";
-                            if (!existing) {
-                              map.set(thread.providerId, {
-                                provider: thread.providerId,
-                                count: 1,
-                                active: isActive,
-                                waiting: isWaiting,
-                                threadId: thread.id,
-                              });
-                            } else {
-                              existing.count += 1;
-                              existing.active = existing.active || isActive;
-                              existing.waiting = existing.waiting || isWaiting;
-                              if (isWaiting) existing.threadId = thread.id;
-                            }
-                            return map;
-                          },
-                          new Map<
-                            (typeof agent.threads)[number]["providerId"],
-                            {
-                              provider: (typeof agent.threads)[number]["providerId"];
-                              count: number;
-                              active: boolean;
-                              waiting: boolean;
-                              threadId: string;
-                            }
-                          >(),
-                        )
-                        .values(),
-                    )
-                      .sort((a, b) => {
-                        const order: Record<string, number> = {
-                          claude: 0,
-                          codex: 1,
-                          antigravity: 2,
-                          "custom-acp": 3,
-                        };
-                        return (order[a.provider] ?? 9) - (order[b.provider] ?? 9);
-                      })
-                      .map((entry) => {
-                        const voice = VOICE_COLORS[entry.provider] ?? VOICE_COLORS["custom-acp"];
-                        const statusLabel = entry.waiting
-                          ? "waiting"
-                          : entry.active
-                            ? "running"
-                            : "idle";
-                        const name =
-                          agent.providers.find((provider) => provider.id === entry.provider)
-                            ?.name ??
-                          {
-                            claude: "Claude Code",
-                            codex: "Codex",
-                            antigravity: "Antigravity",
-                            "custom-acp": "Custom ACP",
-                          }[entry.provider];
-                        return (
-                          <button
-                            key={entry.provider}
-                            type="button"
-                            onClick={() => {
-                              void agent.loadThread(entry.threadId);
-                              activateWorkspaceTab("agents");
-                            }}
-                            title={`${name} (${entry.count} ${entry.count === 1 ? "thread" : "threads"}) · ${statusLabel}`}
-                            aria-label={`${name} ${statusLabel}`}
-                            style={{
-                              backgroundColor: voice.tint,
-                              color: voice.ink,
-                              borderColor: entry.active || entry.waiting ? voice.ink : "var(--bg)",
-                              borderStyle: entry.waiting ? "dashed" : "solid",
-                            }}
-                            className="size-[22px] rounded-full border-[1.5px] inline-flex items-center justify-center transition-transform hover:scale-105 hover:z-10"
-                          >
-                            <ProviderIcon
-                              providerId={entry.provider}
-                              className="size-3 shrink-0"
-                              brand
-                            />
-                          </button>
-                        );
-                      })}
-                  </div>
+            {WORKSPACE_VIEWS.map((view) => (
+              <button
+                key={view}
+                type="button"
+                role="tab"
+                id={`workspace-tab-${view}`}
+                aria-controls={workspaceView === view ? `workspace-panel-${view}` : undefined}
+                tabIndex={workspaceView === view ? 0 : -1}
+                aria-selected={workspaceView === view}
+                onClick={() => activateWorkspaceTab(view)}
+                className={`inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[13px] ${workspaceView === view ? "bg-panel text-foreground-strong shadow-xs" : "text-muted hover:text-foreground"}`}
+              >
+                {workspaceLabels[view]}
+                {view === "agents" && waitingThreads > 0 && (
+                  <span className="sr-only">, {waitingThreads} waiting</span>
                 )}
-
-                <span className="hidden xl:inline text-[12px] text-muted tabular-nums">
-                  {runningThreads === 0 && waitingThreads === 0
-                    ? "No agents running"
-                    : [
-                        runningThreads > 0 ? `${runningThreads} editing` : null,
-                        waitingThreads > 0 ? `${waitingThreads} waiting` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                </span>
-
-                <span className="h-[18px] w-px bg-border-dark shrink-0" aria-hidden="true" />
-
-                <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    ref={sidebarToggleRef}
-                    onClick={toggleSidebar}
-                    className={`size-7 rounded-[7px] inline-flex items-center justify-center transition-colors hover:bg-subtle hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent ${
-                      showSidebar ? "text-accent bg-accent-soft" : "text-muted"
-                    }`}
-                    title={
-                      showSidebar
-                        ? "Minimize sidebar (Cmd/Ctrl+\\)"
-                        : "Expand sidebar (Cmd/Ctrl+\\)"
-                    }
-                    aria-label={showSidebar ? "Minimize sidebar" : "Expand sidebar"}
-                    aria-expanded={showSidebar}
-                    aria-controls="project-sidebar"
+                {view === "agents" && waitingThreads > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="rounded-full bg-[var(--warn-badge-bg)] px-1.5 text-[11px] tabular-nums text-[var(--warn-badge-text)]"
                   >
-                    <SidebarSimpleIcon className="size-4" aria-hidden="true" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setBuildActivityCollapsed((prev) => !prev)}
-                    className={`size-7 rounded-[7px] inline-flex items-center justify-center transition-colors ${
-                      !buildActivityCollapsed
-                        ? "text-foreground bg-subtle/80"
-                        : "text-muted hover:text-foreground hover:bg-subtle"
-                    }`}
-                    title="Toggle Bottom Drawer"
-                    aria-label="Toggle Bottom Drawer"
-                    aria-pressed={!buildActivityCollapsed}
-                  >
-                    <TerminalIcon className="size-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={togglePdfPreview}
-                    className={`size-7 rounded-[7px] inline-flex items-center justify-center transition-colors ${
-                      showLivePreviewEffective
-                        ? "text-foreground bg-subtle/80"
-                        : "text-muted hover:text-foreground hover:bg-subtle"
-                    }`}
-                    title="Toggle Preview Pane (Cmd+P)"
-                    aria-label="Toggle Preview Pane"
-                    aria-pressed={showLivePreviewEffective}
-                  >
-                    <FilePdfIcon className="size-4" />
-                  </button>
-                </div>
-              </>
-            )}
-
-          {daemon.projectPath &&
-            !isHomeVisible &&
-            !showUsageDashboard &&
-            workspaceView === "agents" && (
-              <span className="hidden md:inline text-[12px] text-muted tabular-nums">
-                {runningThreads === 0 && waitingThreads === 0
-                  ? "No agents running"
-                  : `${runningThreads} running · ${waitingThreads} waiting`}
-              </span>
-            )}
-
-          {daemon.projectPath &&
-            !isHomeVisible &&
-            !showUsageDashboard &&
-            workspaceView === "history" && (
-              <span className="hidden md:inline text-[12px] text-muted tabular-nums">
-                {uniqueHistoryChangeCount > 0
-                  ? `${uniqueHistoryChangeCount} ${uniqueHistoryChangeCount === 1 ? "file" : "files"} changed`
-                  : "Working tree clean"}
-              </span>
-            )}
-
-          <ThemePicker open={showThemePicker} onOpenChange={setShowThemePicker} />
-
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsInitialTab("editor");
-              setShowLatexSettings(true);
-            }}
-            className="size-7 rounded-[7px] inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle transition-colors"
-            title="Settings"
-            aria-label="Settings"
-          >
-            <GearIcon className="size-4" />
-          </button>
-
-          {showUsageDashboard && usageTopBarState ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={usageTopBarState.onRefresh}
-                disabled={usageTopBarState.loading}
-                className="text-[12px] text-muted hover:text-foreground tabular-nums transition-colors disabled:opacity-50"
-                title="Click to refresh usage"
-              >
-                {usageTopBarState.loading
-                  ? "Refreshing…"
-                  : usageTopBarState.refreshedAt
-                    ? `Refreshed ${usageTopBarState.refreshedAt}`
-                    : "Refresh"}
+                    {waitingThreads}
+                  </span>
+                )}
               </button>
-              <button
-                type="button"
-                onClick={usageTopBarState.onExportCsv}
-                disabled={!usageTopBarState.canExport}
-                className="btn btn-secondary btn-sm disabled:opacity-50"
-              >
-                {usageTopBarState.exportStatus ?? "Export CSV"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowUsageDashboard(false)}
-                className="inline-flex size-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-subtle hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
-                aria-label="Close usage and limits"
-                title="Close (Esc)"
-              >
-                <XIcon className="size-4" aria-hidden="true" />
-              </button>
+            ))}
+          </div>
+          {topBar.compile && (
+            <div ref={layoutRef}>
+              <ToolbarMenu
+                label="Layout"
+                trigger={
+                  <>
+                    <SidebarSimpleIcon className="size-4" aria-hidden="true" /> Layout
+                  </>
+                }
+                open={showLayoutMenu}
+                onOpenChange={setShowLayoutMenu}
+                items={layoutItems}
+              />
             </div>
-          ) : (
-            daemon.projectPath &&
-            !isHomeVisible &&
-            !showUsageDashboard && (
-              <button
-                type="button"
-                onClick={() => {
-                  const sourcePath = latexCompiler.pdfPath;
-                  if (!sourcePath) {
-                    toast("Compile the document before exporting PDF", "info");
-                    return;
-                  }
-                  void invoke<boolean>("export_project_pdf", { sourcePath })
-                    .then((exported) => {
-                      if (exported) toast("Exported PDF", "success");
-                    })
-                    .catch(() => toast("Failed to export PDF", "error"));
-                }}
-                className="btn btn-secondary btn-sm"
-              >
-                Export
-              </button>
-            )
           )}
         </div>
-      </header>
+      )}
 
       {/* Main Workspace Area: Rail on Warm Paper + White Inset Frames */}
       <main
         className={
           isHomeVisible
-            ? "flex-1 min-h-0 flex relative overflow-hidden"
-            : "flex-1 min-h-0 flex relative overflow-hidden px-2 pt-2 pb-2 gap-2"
+            ? "isolate flex-1 min-h-0 flex relative overflow-hidden"
+            : "isolate flex-1 min-h-0 flex relative overflow-hidden px-2 pt-2 pb-2 gap-2"
         }
       >
         {showUsageDashboard ? (
@@ -5213,13 +5219,14 @@ export default function EditorPage() {
               threadTitles={Object.fromEntries(
                 mergedOrchestrationThreads.map((thread) => [thread.id, thread.title]),
               )}
-              onTopBarStateChange={setUsageTopBarState}
+              onActionsChange={setUsageActions}
             />
           </div>
         ) : isHomeVisible ? (
           <div className="min-w-0 flex-1">
             <HomeWorkspace
               welcomeModeChoice={welcomeModeChoice}
+              searchShortcut={`${mod}P`}
               onChooseMode={changeWorkspaceMode}
               onSkipModeChoice={() => {
                 setWelcomeModeChoice(false);
@@ -5584,7 +5591,7 @@ export default function EditorPage() {
                         label="Show project files"
                         onClick={() => {
                           toggleSidebar();
-                          sidebarToggleRef.current?.focus();
+                          layoutRef.current?.querySelector("button")?.focus();
                         }}
                       />
                       <SidebarRailButton
@@ -5604,16 +5611,7 @@ export default function EditorPage() {
                 </div>
               )}
 
-              {isAgentsView && workspaceMode === "chat" && !showChatPdf && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm self-start"
-                  onClick={() => setShowChatPdf(true)}
-                >
-                  Show PDF
-                </button>
-              )}
-              {isAgentsView && workspaceMode === "chat" && (
+              {isAgentsView && workspaceMode === "chat" && showChatThreads && (
                 <ChatThreadList
                   threads={modeThreads}
                   activeId={agent.activeThread?.summary.id}
@@ -5685,7 +5683,7 @@ export default function EditorPage() {
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            onClick={() => setShowCommandPalette(true)}
+                            onClick={openPalette}
                           >
                             <MagnifyingGlassIcon className="size-4" />
                             Find a file
@@ -5776,7 +5774,30 @@ export default function EditorPage() {
                           : "ox-frame flex flex-col flex-shrink-0 max-[1100px]:shadow-md"
                       }
                     >
-                      {isAgentsView && workspaceMode === "chat" && commentControls}
+                      {isAgentsView && workspaceMode === "chat" && (
+                        <>
+                          <div className="flex shrink-0 items-center justify-between gap-2 px-2 py-1">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm whitespace-nowrap"
+                              onClick={toggleChatThreads}
+                              aria-pressed={showChatThreads}
+                              aria-label="Chat threads"
+                            >
+                              <SidebarSimpleIcon className="size-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm whitespace-nowrap"
+                              onClick={toggleChatPdf}
+                              aria-pressed={showChatPdf}
+                            >
+                              {showChatPdf ? "Hide PDF" : "Show PDF"}
+                            </button>
+                          </div>
+                          {commentControls}
+                        </>
+                      )}
                       <AgentErrorBoundary onReset={handleResetAgentBoundary}>
                         <AgentPanel
                           onPreviewPdf={(dir, threadId, checkpointId) =>
@@ -6559,7 +6580,9 @@ export default function EditorPage() {
 
       {daemon.projectPath && !showUsageDashboard && !showHomeWorkspace && (
         <StatusBar
-          workspaceView={workspaceView}
+          workspaceView={workspaceMode === "chat" ? "agents" : workspaceView}
+          isSaving={isSaving}
+          hasSaveError={Object.keys(failedSourceWrites).length > 0}
           gitStatus={gitStatus}
           compileStatus={latexCompiler.compileStatus}
           lastCompileDurationMs={latexCompiler.lastCompileDurationMs}
@@ -6588,27 +6611,19 @@ export default function EditorPage() {
 
       <CommandPalette
         open={showCommandPalette}
-        onClose={() => setShowCommandPalette(false)}
-        files={allRelativeFiles}
-        labels={texLabels}
-        bibEntries={bibEntries}
-        diagnostics={latexCompiler.diagnostics}
+        onClose={closePalette}
+        files={topBar.project ? allRelativeFiles : []}
+        labels={topBar.project ? texLabels : []}
+        bibEntries={topBar.project ? bibEntries : []}
+        diagnostics={topBar.project ? latexCompiler.diagnostics : []}
         onOpenFile={(filePath, line) => {
+          changeWorkspaceMode("ide");
           activateWorkspaceTab("write");
           void handleFileSelect(filePath).then(() => {
             if (line && line > 0) setPendingGoToLine(line);
           });
         }}
-        onCompile={handleCompileShortcut}
-        onToggleSidebar={toggleSidebar}
-        onTogglePdf={togglePdfPreview}
-        onToggleAgent={handleToggleRightPanel}
-        onToggleTerminal={toggleTerminal}
-        onOpenSettings={() => {
-          setSettingsInitialTab("editor");
-          setShowLatexSettings(true);
-        }}
-        onOpenThemePicker={() => setShowThemePicker(true)}
+        actions={paletteActions}
       />
 
       {showCloneDialog && (

@@ -20,6 +20,7 @@ export interface ProjectThreadCounts {
 
 export interface HomeWorkspaceProps {
   welcomeModeChoice?: boolean;
+  searchShortcut?: string;
   onChooseMode?: (mode: WorkspaceMode) => void;
   onSkipModeChoice?: () => void;
   recentProjects: RecentProject[];
@@ -71,6 +72,7 @@ function detectIsMac(): boolean {
 
 export function HomeWorkspace({
   welcomeModeChoice,
+  searchShortcut,
   onChooseMode,
   onSkipModeChoice,
   recentProjects,
@@ -94,6 +96,12 @@ export function HomeWorkspace({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        (event.target instanceof Element &&
+          event.target.closest('[role="dialog"], [role="menu"], [role="listbox"]'))
+      )
+        return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "p") {
         event.preventDefault();
         searchInputRef.current?.focus();
@@ -128,7 +136,7 @@ export function HomeWorkspace({
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_520px] gap-7 px-6 lg:px-14 pt-4 pb-10 max-w-[1440px] mx-auto min-h-full">
         {/* Left column */}
         <div className="flex flex-col gap-[22px] min-h-0">
-          <h1>
+          <h1 id="home-heading" tabIndex={-1}>
             <OrchestraTeXWordmark prominent />
           </h1>
 
@@ -205,7 +213,7 @@ export function HomeWorkspace({
                   type="search"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search ⌘P"
+                  placeholder={searchShortcut ? `Search ${searchShortcut}` : "Search"}
                   className="w-28 focus:w-44 text-right focus:text-left rounded-md border border-transparent bg-transparent px-1.5 focus:px-2.5 py-1 text-[12px] placeholder:text-muted focus:outline-none focus:border-[var(--line-strong)] focus:bg-panel transition-all"
                 />
                 {query.trim().length > 0 && recentProjects.length > 0 && (

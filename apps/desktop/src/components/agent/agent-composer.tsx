@@ -542,6 +542,10 @@ export function AgentComposer({
   const runtimeLabel =
     RUNTIME_OPTIONS.find((r) => r.id === runtimeMode)?.label ?? "Auto-accept edits";
 
+  const sendButtonStyle = compact
+    ? "border border-border-dark bg-panel text-foreground hover:bg-subtle"
+    : "btn-solid";
+
   return (
     <section
       aria-label="Message composer"
@@ -1159,7 +1163,7 @@ export function AgentComposer({
                   type="button"
                   disabled={!canSend}
                   onClick={() => void handleSubmit(providerObj?.supportsSteer ? "steer" : "queue")}
-                  className="size-7 rounded-[8px] btn-primary inline-flex items-center justify-center disabled:opacity-40 disabled:shadow-none"
+                  className={`size-7 rounded-[8px] ${sendButtonStyle} inline-flex items-center justify-center disabled:opacity-40`}
                   title={providerObj?.supportsSteer ? "Steer active turn" : "Queue for next turn"}
                   aria-label={providerObj?.supportsSteer ? "Steer active turn" : "Queue message"}
                 >
@@ -1171,7 +1175,7 @@ export function AgentComposer({
                 type="button"
                 disabled={!canSend}
                 onClick={() => void handleSubmit("auto")}
-                className="h-7 whitespace-nowrap px-3 rounded-[8px] text-[12.5px] font-semibold btn-primary inline-flex items-center justify-center disabled:opacity-40 disabled:shadow-none shrink-0"
+                className={`h-7 whitespace-nowrap px-3 rounded-[8px] text-[12.5px] font-semibold ${sendButtonStyle} inline-flex items-center justify-center disabled:opacity-40 shrink-0`}
                 title="Send message (Enter)"
               >
                 Send
@@ -1181,7 +1185,7 @@ export function AgentComposer({
                 type="button"
                 disabled={!canSend}
                 onClick={() => void handleSubmit("auto")}
-                className="size-7 rounded-[8px] btn-primary inline-flex items-center justify-center disabled:opacity-40 disabled:shadow-none shrink-0"
+                className={`size-7 rounded-[8px] ${sendButtonStyle} inline-flex items-center justify-center disabled:opacity-40 shrink-0`}
                 title="Send message (Enter)"
                 aria-label="Send message"
               >

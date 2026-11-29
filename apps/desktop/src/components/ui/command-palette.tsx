@@ -37,13 +37,7 @@ interface CommandPaletteProps {
   bibEntries: BibEntry[];
   diagnostics: LatexDiagnostic[];
   onOpenFile: (path: string, line?: number) => void;
-  onCompile: () => void;
-  onToggleSidebar: () => void;
-  onTogglePdf: () => void;
-  onToggleAgent: () => void;
-  onToggleTerminal: () => void;
-  onOpenSettings: () => void;
-  onOpenThemePicker: () => void;
+  actions: Omit<CommandPaletteItem, "group">[];
 }
 
 export function CommandPalette({
@@ -54,13 +48,7 @@ export function CommandPalette({
   bibEntries,
   diagnostics,
   onOpenFile,
-  onCompile,
-  onToggleSidebar,
-  onTogglePdf,
-  onToggleAgent,
-  onToggleTerminal,
-  onOpenSettings,
-  onOpenThemePicker,
+  actions,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -121,70 +109,8 @@ export function CommandPalette({
       });
     }
 
-    items.push(
-      {
-        id: "act:compile",
-        group: "Actions",
-        title: "Compile LaTeX PDF",
-        shortcut: "⌘⇧B",
-        onSelect: onCompile,
-      },
-      {
-        id: "act:pdf",
-        group: "Actions",
-        title: "Toggle Live PDF Preview",
-        shortcut: "⌘P",
-        onSelect: onTogglePdf,
-      },
-      {
-        id: "act:agent",
-        group: "Actions",
-        title: "Toggle Agent Panel",
-        shortcut: "⌘L",
-        onSelect: onToggleAgent,
-      },
-      {
-        id: "act:sidebar",
-        group: "Actions",
-        title: "Toggle Sidebar",
-        shortcut: "⌘\\",
-        onSelect: onToggleSidebar,
-      },
-      {
-        id: "act:terminal",
-        group: "Actions",
-        title: "Toggle Terminal",
-        onSelect: onToggleTerminal,
-      },
-      {
-        id: "act:palette",
-        group: "Actions",
-        title: "Choose theme",
-        onSelect: onOpenThemePicker,
-      },
-      {
-        id: "act:settings",
-        group: "Actions",
-        title: "Open Settings",
-        onSelect: onOpenSettings,
-      },
-    );
-
-    return items;
-  }, [
-    bibEntries,
-    diagnostics,
-    files,
-    labels,
-    onCompile,
-    onOpenThemePicker,
-    onOpenFile,
-    onOpenSettings,
-    onToggleAgent,
-    onTogglePdf,
-    onToggleSidebar,
-    onToggleTerminal,
-  ]);
+    return [...items, ...actions.map((item) => ({ ...item, group: "Actions" as const }))];
+  }, [actions, bibEntries, diagnostics, files, labels, onOpenFile]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
