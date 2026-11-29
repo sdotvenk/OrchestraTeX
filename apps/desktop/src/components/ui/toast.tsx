@@ -36,9 +36,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
       setToasts((prev) => [...prev.slice(-2), newToast]);
 
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3600);
+      if (!options?.action && type !== "error") {
+        setTimeout(() => setToasts((prev) => prev.filter((toast) => toast.id !== id)), 3600);
+      }
     },
     [],
   );
@@ -73,11 +73,14 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string)
       className="max-w-full pointer-events-auto"
     >
       <div
-        className="bg-toast-bg text-toast-fg max-w-[440px] min-h-[38px] pl-3.5 pr-2 py-1.5 rounded-xl flex items-center gap-2.5 border border-white/10"
+        className="bg-toast-bg text-toast-fg max-w-[440px] min-h-[38px] pl-3.5 pr-2 py-1.5 rounded-xl flex items-center gap-2.5 border border-[var(--toast-hover)]"
         style={{ boxShadow: "var(--shadow-2)" }}
       >
         <div className="flex-shrink-0">{Icon}</div>
-        <p className="min-w-0 flex-1 text-[12.5px] leading-snug [overflow-wrap:anywhere]">
+        <p
+          role={toast.type === "error" ? "alert" : "status"}
+          className="min-w-0 flex-1 text-[12.5px] leading-snug [overflow-wrap:anywhere]"
+        >
           {toast.message}
         </p>
         {toast.action && (
@@ -87,7 +90,7 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string)
               toast.action?.onClick();
               onDismiss(toast.id);
             }}
-            className="h-6 shrink-0 inline-flex items-center whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-toast-fg hover:bg-white/10 transition-colors"
+            className="h-6 shrink-0 inline-flex items-center whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-toast-fg hover:bg-[var(--toast-hover)] transition-colors"
           >
             {toast.action.label}
           </button>
@@ -95,7 +98,7 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string)
         <button
           type="button"
           onClick={() => onDismiss(toast.id)}
-          className="flex-shrink-0 size-6 rounded-full inline-flex items-center justify-center text-toast-fg/70 hover:text-toast-fg hover:bg-white/10 transition-colors"
+          className="flex-shrink-0 size-6 rounded-full inline-flex items-center justify-center text-toast-fg/70 hover:text-toast-fg hover:bg-[var(--toast-hover)] transition-colors"
           aria-label="Dismiss"
         >
           <XIcon className="w-3.5 h-3.5" />
@@ -108,11 +111,32 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string)
 function getIcon(type: ToastType) {
   switch (type) {
     case "success":
-      return <CheckCircleIcon size={16} weight="fill" className="text-emerald-400" />;
+      return (
+        <CheckCircleIcon
+          size={16}
+          weight="fill"
+          aria-hidden="true"
+          className="text-[var(--toast-success)] "
+        />
+      );
     case "error":
-      return <WarningCircleIcon size={16} weight="fill" className="text-rose-400" />;
+      return (
+        <WarningCircleIcon
+          size={16}
+          weight="fill"
+          aria-hidden="true"
+          className="text-[var(--toast-error)] "
+        />
+      );
     case "info":
-      return <InfoIcon size={16} weight="fill" className="text-sky-300" />;
+      return (
+        <InfoIcon
+          size={16}
+          weight="fill"
+          aria-hidden="true"
+          className="text-[var(--toast-info)] "
+        />
+      );
   }
 }
 

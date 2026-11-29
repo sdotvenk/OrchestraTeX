@@ -58,7 +58,7 @@ export function WorkspaceChanges({ directory, status, onChanged }: WorkspaceChan
         </p>
       )}
       {status.changes.length === 0 ? (
-        <p className="text-muted">No working changes</p>
+        <p className="text-muted">No uncommitted changes</p>
       ) : (
         <ul className="divide-y divide-border">
           {status.changes.map((change) => (

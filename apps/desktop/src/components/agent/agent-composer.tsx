@@ -542,9 +542,7 @@ export function AgentComposer({
   const runtimeLabel =
     RUNTIME_OPTIONS.find((r) => r.id === runtimeMode)?.label ?? "Auto-accept edits";
 
-  const sendButtonStyle = compact
-    ? "border border-border-dark bg-panel text-foreground hover:bg-subtle"
-    : "btn-solid";
+  const sendButtonStyle = chatMode ? "btn-primary" : "btn-secondary";
 
   return (
     <section
@@ -856,7 +854,7 @@ export function AgentComposer({
                   onClick={() => void onSteerQueuedMessage(activeThread.summary.id, q)}
                   className="hover:text-foreground transition-colors"
                 >
-                  Steer now
+                  Send now
                 </button>
                 <button
                   type="button"
@@ -1017,7 +1015,7 @@ export function AgentComposer({
           </div>
         )}
         {/* Textarea */}
-        <div className="pb-1.5">
+        <div className="mb-1.5 rounded-md px-1 focus-within:ring-1 focus-within:ring-accent">
           <textarea
             ref={textareaRef}
             spellCheck={spellCheck}
@@ -1040,7 +1038,7 @@ export function AgentComposer({
                   ? "Describe the figure…"
                   : isRunning
                     ? providerObj?.supportsSteer
-                      ? "Steer this turn…"
+                      ? "Add instructions…"
                       : "Queue a message…"
                     : "Ask about your paper…"
             }
@@ -1053,46 +1051,6 @@ export function AgentComposer({
         <div className="@container flex items-center gap-1.5 pt-1 min-w-0">
           {/* Left: Compact Model · Effort chip + Attach */}
           <div className="flex items-center gap-1 min-w-0 flex-1">
-            <button
-              ref={settingsButtonRef}
-              type="button"
-              aria-haspopup="dialog"
-              aria-controls={settingsOpen ? menuId : undefined}
-              aria-expanded={settingsOpen}
-              onClick={() => {
-                if (!settingsOpen) onAgentInteraction();
-                setSettingsOpen(!settingsOpen);
-              }}
-              className={`h-7 px-1.5 @[270px]:px-2.5 rounded-[7px] bg-subtle inline-flex items-center gap-1.5 text-[12px] transition-colors min-w-0 ${
-                settingsOpen ? "ring-[1.5px] ring-foreground" : "hover:bg-sunken"
-              }`}
-              title={`${providerObj?.name ?? currentProviderId} · ${modelLabel}${currentEffort ? ` · ${currentEffort}` : ""} · ${interactionMode === "plan" ? "Plan" : "Build"} · ${runtimeLabel}`}
-              aria-label={`Thread settings: ${modelLabel}${currentEffort ? `, ${currentEffort}` : ""}, ${interactionMode === "plan" ? "Plan" : "Build"}, ${runtimeLabel}`}
-            >
-              <span
-                style={{ color: (VOICE_COLORS[currentProviderId] ?? VOICE_COLORS.claude).ink }}
-                className="inline-flex shrink-0 self-center"
-              >
-                <ProviderIcon providerId={currentProviderId} className="size-3.5" brand />
-              </span>
-              <span className="hidden @[270px]:inline-flex min-w-0 items-center gap-1.5">
-                <span className="min-w-0 truncate max-w-[180px] font-medium text-foreground">
-                  {modelLabel}
-                </span>
-                {currentEffort && (
-                  <>
-                    <span className="text-muted shrink-0" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="shrink-0 whitespace-nowrap text-[11.5px] text-muted capitalize">
-                      {currentEffort === "medium" ? "Med" : currentEffort}
-                    </span>
-                  </>
-                )}
-              </span>
-              <CaretDown className="size-2.5 opacity-75 shrink-0" aria-hidden="true" />
-            </button>
-
             {chatMode && (
               <button
                 type="button"
@@ -1146,16 +1104,55 @@ export function AgentComposer({
           </div>
 
           {/* Right: Usage + Send/Stop */}
-          <div className="ml-auto flex items-center gap-2 shrink-0">
+          <div className="ml-auto flex min-w-0 items-center gap-2">
             {usageTrigger}
+            <button
+              ref={settingsButtonRef}
+              type="button"
+              aria-haspopup="dialog"
+              aria-controls={settingsOpen ? menuId : undefined}
+              aria-expanded={settingsOpen}
+              onClick={() => {
+                if (!settingsOpen) onAgentInteraction();
+                setSettingsOpen(!settingsOpen);
+              }}
+              className={`h-7 px-1.5 @[270px]:px-2.5 rounded-[7px] bg-subtle inline-flex items-center gap-1.5 text-[12px] transition-colors min-w-0 ${
+                settingsOpen ? "ring-[1.5px] ring-foreground" : "hover:bg-sunken"
+              }`}
+              title={`${providerObj?.name ?? currentProviderId} · ${modelLabel}${currentEffort ? ` · ${currentEffort}` : ""} · ${interactionMode === "plan" ? "Plan" : "Build"} · ${runtimeLabel}`}
+              aria-label={`Thread settings: ${modelLabel}${currentEffort ? `, ${currentEffort}` : ""}, ${interactionMode === "plan" ? "Plan" : "Build"}, ${runtimeLabel}`}
+            >
+              <span
+                style={{ color: (VOICE_COLORS[currentProviderId] ?? VOICE_COLORS.claude).ink }}
+                className="inline-flex shrink-0 self-center"
+              >
+                <ProviderIcon providerId={currentProviderId} className="size-3.5" brand />
+              </span>
+              <span className="hidden @[330px]:inline-flex min-w-0 items-center gap-1.5">
+                <span className="min-w-0 truncate max-w-[120px] font-medium text-foreground">
+                  {modelLabel}
+                </span>
+                {currentEffort && (
+                  <>
+                    <span className="text-muted shrink-0" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap text-[11.5px] text-muted capitalize">
+                      {currentEffort === "medium" ? "Med" : currentEffort}
+                    </span>
+                  </>
+                )}
+              </span>
+              <CaretDown className="size-2.5 opacity-75 shrink-0" aria-hidden="true" />
+            </button>
             {isRunning && activeThread ? (
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => void onInterruptTurn(activeThread.summary.id)}
                   className="size-7 rounded-[8px] border border-border-dark bg-panel text-foreground hover:bg-subtle inline-flex items-center justify-center transition-colors"
-                  title="Stop generation"
-                  aria-label="Stop generation"
+                  title="Stop response"
+                  aria-label="Stop response"
                 >
                   <Stop className="size-3" weight="fill" aria-hidden="true" />
                 </button>
@@ -1164,8 +1161,8 @@ export function AgentComposer({
                   disabled={!canSend}
                   onClick={() => void handleSubmit(providerObj?.supportsSteer ? "steer" : "queue")}
                   className={`size-7 rounded-[8px] ${sendButtonStyle} inline-flex items-center justify-center disabled:opacity-40`}
-                  title={providerObj?.supportsSteer ? "Steer active turn" : "Queue for next turn"}
-                  aria-label={providerObj?.supportsSteer ? "Steer active turn" : "Queue message"}
+                  title={providerObj?.supportsSteer ? "Send instructions" : "Queue message"}
+                  aria-label={providerObj?.supportsSteer ? "Send instructions" : "Queue message"}
                 >
                   <ArrowUp className="size-3.5" weight="bold" aria-hidden="true" />
                 </button>

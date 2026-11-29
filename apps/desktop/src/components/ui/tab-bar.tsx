@@ -477,6 +477,7 @@ export function TabBar<T extends TabItem>({
                   handleTabPointerDown(e, tab.id);
                 }}
                 onContextMenu={(e) => handleContextMenu(e, tab.id)}
+                aria-current={isActive ? "true" : undefined}
                 onClick={() => handleTabClick(tab.id)}
                 className={`inline-flex h-full items-center pl-2.5 pr-1.5 text-[12px] font-mono truncate max-w-[156px] ${
                   isActive ? "font-medium" : "font-normal"
@@ -506,9 +507,11 @@ export function TabBar<T extends TabItem>({
                   }}
                   data-tab-close="true"
                   className={`size-5 mr-1 rounded-md flex items-center justify-center hover:bg-subtle transition-opacity ${
-                    isActive ? "opacity-75 hover:opacity-100" : "opacity-0 group-hover:opacity-100"
+                    isActive
+                      ? "opacity-75 hover:opacity-100"
+                      : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                   }`}
-                  aria-label="Close tab"
+                  aria-label={`Close ${tab.label}`}
                 >
                   <XIcon className="w-3 h-3" />
                 </button>

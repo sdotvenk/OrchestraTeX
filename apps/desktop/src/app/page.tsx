@@ -649,8 +649,19 @@ export default function EditorPage() {
   >("build");
 
   const [showLivePreview, setShowLivePreview] = useState(false);
-  const [showChatPdf, setShowChatPdf] = useState(true);
-  const [showChatThreads, setShowChatThreads] = useState(true);
+  const compactAgents = windowWidth < 1180;
+  const [chatPdfPreference, setShowChatPdf] = useState<boolean | null>(null);
+  const [chatThreadsPreference, setShowChatThreads] = useState<boolean | null>(null);
+  const [compactChatPane, setCompactChatPane] = useState<"threads" | "pdf" | null>(null);
+  const [compactIdePane, setCompactIdePane] = useState<"threads" | "details" | null>(null);
+  const showChatPdf = compactAgents ? compactChatPane === "pdf" : (chatPdfPreference ?? true);
+  const showChatThreads = compactAgents
+    ? compactChatPane === "threads"
+    : (chatThreadsPreference ?? true);
+  const toggleChatPdf = useCallback(() => {
+    if (compactAgents) setCompactChatPane((pane) => (pane === "pdf" ? null : "pdf"));
+    else setShowChatPdf((visible) => !(visible ?? true));
+  }, [compactAgents]);
   const [proposal, setProposal] = useState<{
     data: Uint8Array;
     id: string;
@@ -1034,6 +1045,7 @@ export default function EditorPage() {
       proposalThread.current = threadId;
       setProposalBuilding(true);
       setShowChatPdf(true);
+      setCompactChatPane("pdf");
       setShowLivePreview(true);
       try {
         const data = await invoke<number[]>("proposal_preview_build", {
@@ -1221,10 +1233,10 @@ export default function EditorPage() {
   );
   const minPreviewWidth = Math.min(MIN_PDF_WIDTH, maxPreviewWidth);
   const showLivePreviewEffective = showLivePreview && (!showRightPanel || canFitThreePanes);
-  const maxDockedWidth = Math.max(380, windowWidth - sidebarFootprint - 420);
+  const maxDockedWidth = Math.max(0, writeRowWidth - MIN_WRITE_PANE_WIDTH - 16);
   const effectiveResizeRightWidth = showLivePreviewEffective
     ? threePaneAgentWidth
-    : Math.min(Math.max(rightPanelWidth, 560), maxDockedWidth);
+    : Math.min(Math.max(rightPanelWidth, 380), maxDockedWidth);
   const openPdfPreview = useCallback(() => {
     if (showRightPanel && !canFitThreePanes) {
       setShowRightPanel(false);
@@ -1563,7 +1575,7 @@ export default function EditorPage() {
       rightPanelWidthRef.current = Math.min(
         showLivePreviewEffective ? 360 : maxDockedWidth,
         Math.max(
-          showLivePreviewEffective ? 330 : Math.min(560, maxDockedWidth),
+          showLivePreviewEffective ? 330 : Math.min(380, maxDockedWidth),
           drag.startWidth - delta,
         ),
       );
@@ -3768,10 +3780,23 @@ export default function EditorPage() {
     [openDockedAgentPanel],
   );
 
+  const latestBuildLogExcerpt = useMemo(
+    () =>
+      latexCompiler.compileLog.length > 0
+        ? latexCompiler.compileLog
+            .slice(-5)
+            .map((entry) => entry.line)
+            .join("\n")
+        : null,
+    [latexCompiler.compileLog],
+  );
   const handleFixDiagnosticsWithAi = useCallback(
     (diags: LatexDiagnostic[]) => {
-      if (diags.length === 0) return;
-      openDockedAgentPanel();
+      if (diags.length === 0 && !latestBuildLogExcerpt) {
+        openBuildActivity("build-log");
+        return;
+      }
+      if (workspaceMode === "ide") openDockedAgentPanel();
       const list = diags
         .slice(0, 12)
         .map(
@@ -3782,10 +3807,18 @@ export default function EditorPage() {
       const mainHint = latexSettings.settings.mainFile
         ? `Main file: ${latexSettings.settings.mainFile}\n\n`
         : "";
-      const prompt = `Please fix these LaTeX compilation issues:\n\n${mainHint}${list}`;
-      void agent.sendMessage(prompt);
+      setAgentDraftInjection({
+        id: Date.now(),
+        text: `Please review these LaTeX compilation issues:\n\n${mainHint}${list || latestBuildLogExcerpt}`,
+      });
     },
-    [agent, latexSettings.settings.mainFile, openDockedAgentPanel],
+    [
+      latestBuildLogExcerpt,
+      latexSettings.settings.mainFile,
+      openBuildActivity,
+      openDockedAgentPanel,
+      workspaceMode,
+    ],
   );
 
   const handleGenerateCommitMessageAI = useCallback(async () => {
@@ -3997,7 +4030,7 @@ export default function EditorPage() {
       // Toggle Live PDF Preview: Cmd/Ctrl+P
       if (isMod && !e.shiftKey && key === "p" && (topBar.compile || topBar.surface === "chat")) {
         e.preventDefault();
-        if (topBar.surface === "chat") setShowChatPdf((visible) => !visible);
+        if (topBar.surface === "chat") toggleChatPdf();
         else togglePdfPreview();
         return;
       }
@@ -4023,6 +4056,7 @@ export default function EditorPage() {
     topBar.project,
     topBar.surface,
     workspaceMode,
+    toggleChatPdf,
   ]);
 
   // Escape leaves Usage & limits, returning to Home or the workspace it was opened from.
@@ -4169,16 +4203,6 @@ export default function EditorPage() {
     setWorkspaceView("agents");
     void ensureProviders();
   }, [ensureProviders]);
-  const latestBuildLogExcerpt = useMemo(
-    () =>
-      latexCompiler.compileLog.length > 0
-        ? latexCompiler.compileLog
-            .slice(-5)
-            .map((entry) => entry.line)
-            .join("\n")
-        : null,
-    [latexCompiler.compileLog],
-  );
   const handleResetAgentBoundary = useCallback(() => {
     void agent.refreshProviders();
   }, [agent]);
@@ -4781,6 +4805,8 @@ export default function EditorPage() {
   );
 
   const effectiveRightPanelWidth = effectiveResizeRightWidth;
+  const minRightWidth = showLivePreviewEffective ? 330 : Math.min(380, maxDockedWidth);
+  const maxRightWidth = showLivePreviewEffective ? 360 : maxDockedWidth;
   const isHomeVisible = topBar.surface === "home";
   const activateWorkspaceTab = (view: (typeof WORKSPACE_VIEWS)[number]) => {
     setShowHomeWorkspace(false);
@@ -4865,14 +4891,17 @@ export default function EditorPage() {
         if (workspaceMode === "ide") activateWorkspaceTab("agents");
         else {
           setShowChatThreads(true);
+          setCompactChatPane("threads");
           requestAnimationFrame(() => document.getElementById("chat-project-threads")?.focus());
         }
       },
     },
   ];
   const toggleBuildActivity = () => setBuildActivityCollapsed((prev) => !prev);
-  const toggleChatThreads = () => setShowChatThreads((visible) => !visible);
-  const toggleChatPdf = () => setShowChatPdf((visible) => !visible);
+  const toggleChatThreads = () => {
+    if (compactAgents) setCompactChatPane((pane) => (pane === "threads" ? null : "threads"));
+    else setShowChatThreads((visible) => !(visible ?? true));
+  };
   const layoutItems: ToolbarMenuItem[] = [
     {
       id: "sidebar",
@@ -5565,13 +5594,32 @@ export default function EditorPage() {
                       </aside>
 
                       <div className="relative group w-1.5 flex-shrink-0 -mx-0.5">
+                        {/* biome-ignore lint/a11y/useSemanticElements: Interactive splitters need the separator role. */}
                         <div
+                          role="separator"
+                          aria-label="Resize project sidebar"
+                          aria-orientation="vertical"
+                          aria-valuemin={MIN_PANEL_WIDTH}
+                          aria-valuemax={maxSidebarWidth}
+                          aria-valuenow={expandedSidebarWidth}
+                          tabIndex={0}
+                          onKeyDown={(event) => {
+                            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                            event.preventDefault();
+                            const change = (event.key === "ArrowRight" ? 10 : -10) * 1;
+                            setSidebarWidth(
+                              Math.min(
+                                maxSidebarWidth,
+                                Math.max(MIN_PANEL_WIDTH, expandedSidebarWidth + change),
+                              ),
+                            );
+                          }}
                           onPointerDown={(event) => startResize("sidebar", event)}
                           onPointerMove={handleResizeDrag}
                           onPointerUp={endResize}
                           onPointerCancel={endResize}
                           onLostPointerCapture={endResize}
-                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none"
+                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none focus-visible:outline-2 focus-visible:outline-accent"
                         />
                         <div
                           className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
@@ -5616,12 +5664,22 @@ export default function EditorPage() {
                   threads={modeThreads}
                   activeId={agent.activeThread?.summary.id}
                   onNew={() => void agent.createThread()}
-                  onSelect={(id) => void agent.loadThread(id)}
+                  onSelect={(id) => {
+                    if (compactAgents) setCompactChatPane(null);
+                    void agent.loadThread(id);
+                  }}
                   onUpdate={(id, patch) => void agent.updateThread(id, patch)}
                 />
               )}
               {isAgentsView && workspaceMode === "ide" && (
-                <div className="w-[284px] max-xl:w-[248px] shrink-0 overflow-hidden">
+                <div
+                  id="ide-agent-threads"
+                  className={
+                    compactAgents && compactIdePane !== "threads"
+                      ? "hidden"
+                      : "w-[284px] max-xl:w-[248px] shrink-0 overflow-hidden"
+                  }
+                >
                   <OrchestrationSidebar
                     threads={mergedOrchestrationThreads.filter(
                       (thread) => (thread.mode ?? "ide") === workspaceMode,
@@ -5725,7 +5783,7 @@ export default function EditorPage() {
                       isAgentsView
                         ? "flex-1 min-w-0 min-h-0 flex overflow-hidden"
                         : isDockedVisible
-                          ? "flex flex-shrink-0 overflow-hidden max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-20"
+                          ? "flex flex-shrink-0 overflow-hidden "
                           : "hidden"
                     }
                     style={
@@ -5733,7 +5791,7 @@ export default function EditorPage() {
                         ? {
                             width:
                               resizing === "right"
-                                ? `calc(var(--right-panel-width) + 6px)`
+                                ? "calc(var(--right-panel-width) + 6px)"
                                 : effectiveRightPanelWidth + 6,
                           }
                         : undefined
@@ -5741,13 +5799,32 @@ export default function EditorPage() {
                   >
                     {isDockedVisible && (
                       <div className="relative group w-1.5 flex-shrink-0 mr-0.5">
+                        {/* biome-ignore lint/a11y/useSemanticElements: Interactive splitters need the separator role. */}
                         <div
+                          role="separator"
+                          aria-label="Resize agent panel"
+                          aria-orientation="vertical"
+                          aria-valuemin={minRightWidth}
+                          aria-valuemax={maxRightWidth}
+                          aria-valuenow={effectiveRightPanelWidth}
+                          tabIndex={0}
+                          onKeyDown={(event) => {
+                            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                            event.preventDefault();
+                            const change = (event.key === "ArrowRight" ? 10 : -10) * -1;
+                            setRightPanelWidth(
+                              Math.min(
+                                maxRightWidth,
+                                Math.max(minRightWidth, effectiveRightPanelWidth + change),
+                              ),
+                            );
+                          }}
                           onPointerDown={(event) => startResize("right", event)}
                           onPointerMove={handleResizeDrag}
                           onPointerUp={endResize}
                           onPointerCancel={endResize}
                           onLostPointerCapture={endResize}
-                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none"
+                          className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none focus-visible:outline-2 focus-visible:outline-accent"
                         />
                         <div
                           className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
@@ -5771,9 +5848,35 @@ export default function EditorPage() {
                       className={
                         isAgentsView
                           ? "ox-frame relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
-                          : "ox-frame flex flex-col flex-shrink-0 max-[1100px]:shadow-md"
+                          : "ox-frame flex flex-col flex-shrink-0"
                       }
                     >
+                      {isAgentsView && workspaceMode === "ide" && compactAgents && (
+                        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-2 py-1">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm whitespace-nowrap"
+                            aria-controls="ide-agent-threads"
+                            aria-expanded={compactIdePane === "threads"}
+                            onClick={() =>
+                              setCompactIdePane((pane) => (pane === "threads" ? null : "threads"))
+                            }
+                          >
+                            Threads
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm whitespace-nowrap"
+                            aria-controls="ide-project-details"
+                            aria-expanded={compactIdePane === "details"}
+                            onClick={() =>
+                              setCompactIdePane((pane) => (pane === "details" ? null : "details"))
+                            }
+                          >
+                            Project details
+                          </button>
+                        </div>
+                      )}
                       {isAgentsView && workspaceMode === "chat" && (
                         <>
                           <div className="flex shrink-0 items-center justify-between gap-2 px-2 py-1">
@@ -5782,7 +5885,7 @@ export default function EditorPage() {
                               className="btn btn-ghost btn-sm whitespace-nowrap"
                               onClick={toggleChatThreads}
                               aria-pressed={showChatThreads}
-                              aria-label="Chat threads"
+                              aria-label="Threads"
                             >
                               <SidebarSimpleIcon className="size-4" aria-hidden="true" />
                             </button>
@@ -5937,7 +6040,9 @@ export default function EditorPage() {
                                   : livePreviewWidth,
                             maxWidth: isWriteView
                               ? `min(55%, max(0px, calc(100% - ${MIN_WRITE_PANE_WIDTH}px)))`
-                              : undefined,
+                              : compactAgents
+                                ? "42%"
+                                : undefined,
                           }}
                           className={`relative flex-shrink-0 min-w-0 max-w-[55%] h-full border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)] ${
                             isWriteView ? "rounded-xl" : "rounded-[10px]"
@@ -6035,10 +6140,14 @@ export default function EditorPage() {
                               onSynctexClick={handleLivePreviewSynctexClick}
                               onJumpToDiagnostic={handleJumpToDiagnostic}
                               onFixDiagnosticsWithAi={handleFixDiagnosticsWithAi}
+                              hasBuildLog={Boolean(latestBuildLogExcerpt)}
                               onOpenBuildActivity={openBuildActivity}
                               onClose={
                                 isAgentsView && workspaceMode === "chat"
-                                  ? () => setShowChatPdf(false)
+                                  ? () => {
+                                      setShowChatPdf(false);
+                                      setCompactChatPane(null);
+                                    }
                                   : handleCloseLivePreview
                               }
                             />
@@ -6048,7 +6157,14 @@ export default function EditorPage() {
                     )}
 
                   {isAgentsView && workspaceMode === "ide" && (
-                    <div className="w-[308px] max-xl:w-[264px] shrink-0 overflow-hidden">
+                    <div
+                      id="ide-project-details"
+                      className={
+                        compactAgents && compactIdePane !== "details"
+                          ? "hidden"
+                          : "w-[308px] max-xl:w-[264px] shrink-0 overflow-hidden"
+                      }
+                    >
                       <ProjectInspector
                         key={activeWorkspaceThread?.id ?? daemon.projectPath}
                         projectPath={daemon.projectPath}
@@ -6288,36 +6404,6 @@ export default function EditorPage() {
                     log={latexCompiler.compileLog}
                     onJumpToDiagnostic={handleJumpToDiagnostic}
                     onFixDiagnostics={handleFixDiagnosticsWithAi}
-                    fixLabel={
-                      agent.activeProviderStatus
-                        ? `Fix with ${
-                            agent.activeProviderStatus.id === "claude"
-                              ? "Claude"
-                              : agent.activeProviderStatus.id === "codex"
-                                ? "Codex"
-                                : agent.activeProviderStatus.id === "antigravity"
-                                  ? "Antigravity"
-                                  : "Custom ACP"
-                          }`
-                        : undefined
-                    }
-                    fixProviders={agent.providers
-                      .filter((p) => p.installed)
-                      .map((p) => ({
-                        id: p.id,
-                        label:
-                          p.id === "claude"
-                            ? "Claude"
-                            : p.id === "codex"
-                              ? "Codex"
-                              : p.id === "antigravity"
-                                ? "Antigravity"
-                                : "Custom ACP",
-                      }))}
-                    onSelectFixProvider={(providerId, diags) => {
-                      agentSettings.updateSettings({ defaultProvider: providerId });
-                      handleFixDiagnosticsWithAi(diags);
-                    }}
                     diagnosticSuggestion={(diagnostic) => {
                       const file = projectRelativePath(daemon.projectPath ?? "", diagnostic.file);
                       const isCurrentFile = file === selectedFile;
@@ -6696,8 +6782,6 @@ export default function EditorPage() {
         onRefreshAgentProviders={agent.refreshProviders}
         agentProvidersLoading={agent.loadingProviders}
         initialTab={settingsInitialTab}
-        workspaceMode={workspaceMode}
-        onChangeWorkspaceMode={changeWorkspaceMode}
       />
 
       {mainFileDetectionResult && (

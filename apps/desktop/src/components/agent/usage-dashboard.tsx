@@ -301,10 +301,10 @@ export function UsageDashboard({
 
       {/* Bottom 2-column Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_400px] gap-3 flex-1 min-h-0">
-        {/* Tokens by harness and model */}
+        {/* Tokens by agent and model */}
         <div className="ox-frame p-3.5 overflow-x-auto">
           <div className="flex items-center justify-between gap-2 pb-3">
-            <span className="text-[13px] font-semibold">Tokens by harness and model</span>
+            <span className="text-[13px] font-semibold">Tokens by agent and model</span>
             <span className="text-[11.5px] text-muted">
               Input includes cache reads once · — = not reported
             </span>
@@ -323,7 +323,7 @@ export function UsageDashboard({
             </colgroup>
             <thead>
               <tr className="border-b border-border text-[11px] font-semibold text-muted">
-                <th className="text-left pb-2 pr-2 font-semibold">Harness / model</th>
+                <th className="text-left pb-2 pr-2 font-semibold">Agent / model</th>
                 <th className="pb-2 px-2 font-semibold">Input</th>
                 <th className="pb-2 px-2 font-semibold">Cache read</th>
                 <th className="pb-2 px-2 font-semibold">Cache write</th>

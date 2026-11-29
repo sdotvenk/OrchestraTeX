@@ -216,6 +216,8 @@ export function CommentsPanel({
       </article>
     );
   };
+  const queued = comments.filter((comment) => comment.status === "queued");
+
   return (
     <aside
       className="absolute z-30 right-0 top-8 bottom-0 w-72 max-w-full border-l border-border bg-panel p-3 overflow-auto shadow-lg"
@@ -254,14 +256,19 @@ export function CommentsPanel({
         </select>
       </div>
       {onAddress && (
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          disabled={dispatchDisabled || !comments.some((comment) => comment.status === "queued")}
-          onClick={() => onAddress(comments.filter((comment) => comment.status === "queued"))}
-        >
-          Run batch
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm whitespace-nowrap"
+            disabled={dispatchDisabled || queued.length === 0}
+            onClick={() => onAddress(queued)}
+          >
+            Run batch ({queued.length})
+          </button>
+          {dispatchDisabled && queued.length > 0 && (
+            <span className="text-xs text-muted">Select an idle thread to run this batch.</span>
+          )}
+        </div>
       )}
       {rows.filter((row) => row.range).map(renderRow)}
       {rows.some((row) => !row.range) && (
@@ -270,7 +277,15 @@ export function CommentsPanel({
           {rows.filter((row) => !row.range).map(renderRow)}
         </>
       )}
-      {rows.length === 0 && <p className="text-xs text-muted">No comments</p>}
+      {rows.length === 0 && (
+        <p className="py-2 text-xs text-muted">
+          {comments.length === 0
+            ? "Select text or a spot in the PDF to add a comment."
+            : status === "all"
+              ? "No comments in this file."
+              : `No ${status} comments.`}
+        </p>
+      )}
     </aside>
   );
 }

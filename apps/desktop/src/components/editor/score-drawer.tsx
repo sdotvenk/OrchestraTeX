@@ -98,7 +98,7 @@ export const ScoreDrawer = memo(function ScoreDrawer({
 
   return (
     <section
-      aria-label="Score timeline"
+      aria-label="Agent activity timeline"
       className={`relative text-xs ${chat ? "@container py-2" : "overflow-auto py-1.5 pl-1 pr-3"}`}
     >
       <div className={`flex items-center h-5 ${chat ? "" : "min-w-[400px]"}`}>

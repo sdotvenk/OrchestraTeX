@@ -93,3 +93,48 @@ Terra items are contained edits. Sol items cross workspaces, shared interaction 
 | 8 | Calm the composer footer and use stable control placement across IDE and Chat. | Sol |
 | 9 | Simplify thread rows and use consistent thread labels and empty states. | Terra |
 | 10 | Remove primary offset shadows, normalize focus rings and fix the highest-traffic nonsemantic control colors. | Terra |
+
+## Fix status
+
+Findings are numbered in the order of the review tables above. The audit baseline was `469d794`. “Deferred” also covers partially addressed findings, with the remaining work identified below.
+
+| # | Finding | Outcome |
+| --- | --- | --- |
+| 1 | Compact title bar | Already fixed. `469d794` keeps the project and mode visible and collects secondary controls in Layout and More. |
+| 2 | Workspace shortcuts | Fixed now. `469d794` scoped the shell shortcuts to the visible workspace and menus. Home now shows “Search projects” and a separate platform shortcut hint. |
+| 3 | Home alignment | Fixed now. Home has a centered `max-w-5xl` grid and an outer gutter. Setup stacks at 960 px. The shared title bar was already 44 px. |
+| 4 | Project switcher and empty Home list | Fixed now. `469d794` supplied the switcher menu and focus restoration. The redundant Open folder action was removed from the empty list. |
+| 5 | Compact Chat | Fixed now. The stable PDF toggle from `469d794` opens the PDF on demand. At compact widths either the PDF or threads can accompany the conversation. |
+| 6 | Compact IDE Agents | Fixed now. Threads and Project details open independently from the conversation header. The inspector stays mounted so resizing preserves its tab. |
+| 7 | Approval shortcuts | Fixed now. Only a focused, visible decision button can respond, and consumed and repeated keys are ignored. Added browser regression coverage. |
+| 8 | Thread rows | Fixed now. Chat has a keyboard-accessible row menu, limited indentation, current-thread state and an empty hint. Search and creation labels use “thread”. |
+| 9 | Composer footer | Deferred. Moved the model chip beside Send and updated focus and copy. Separating model selection from effort, mode and permissions still needs a popover refactor. |
+| 10 | Error recovery and turn diff | Deferred. Added expandable agent errors, time-based turn choices, wrapped actions and revised undo feedback. Associating errors with the failed turn and distinguishing projects without Git requires additional state. |
+| 11 | Inspector branch actions | Fixed now. The operations are grouped under Branch actions and use plain-language labels. |
+| 12 | Agent setup | Fixed now. Provider rows use secondary actions with a selected state and concise setup and sign-in labels. |
+| 13 | Questions, plans and tasks | Fixed now. Removed uppercase Mono headings, and question and plan inputs use Sans with shorter placeholders. |
+| 14 | Timeline, Markdown and provider marks | Deferred. Renamed “Open preview”. Markdown headings, tool-chip wrapping and remaining provider colors need a separate pass across rendered message types. |
+| 15 | Project memory and agent crash recovery | Deferred. `a3f8bb8` removed the old memory banner. The Context save error and agent crash fallback still need retry and details treatment. |
+| 16 | Compact Write and splitters | Fixed now. Write uses the available width to keep source beside the active companion, and both rail and agent splitters support keyboard resizing with announced widths. |
+| 17 | File tabs and status strip | Deferred. File tabs announce the current file and name close controls, and `469d794` prioritized status metrics. Dockview toolbar height and theme parity need a separate review. |
+| 18 | Outline and search copy | Fixed now. Indentation carries outline depth and search errors tell readers how to recover. |
+| 19 | File operation feedback | Deferred. Replaced native alerts for move, delete and save errors with in-app feedback. Some import, reveal and terminal paths still need visible recovery. |
+| 20 | Change review controls | Fixed now. Review controls use semantic colors and consistent Keep and Undo labels. |
+| 21 | Editor and terminal palettes | Deferred. Terminal chrome uses sentence case. Monaco, CodeMirror and ANSI palettes still need a contrast audit across the actual renderers. |
+| 22 | Quick Insert and editor fallback | Deferred. The popup needs focus and sizing work across Monaco and the visual editor. |
+| 23 | Build diagnostics draft | Fixed now. PDF and Problems prefill the current composer with diagnostics or the build log. Send remains an explicit action. The build log is available when there is nothing to prefill. |
+| 24 | PDF and proposal controls | Deferred. `9b3a1ff` and `469d794` supplied compact PDF menus and aligned controls. The proposal close label is fixed, and a unified fit/zoom and proposal disclosure pattern still needs work. |
+| 25 | PDF status and recovery | Fixed now. Stale, compiling, first-build and failure copy now describes the state and next action. |
+| 26 | Comment queues | Fixed now. Batch shows the queued count and explains a blocked batch. Empty states distinguish filtered and empty projects, and pins announce the page. |
+| 27 | Problems and Score copy | Fixed now. Problems uses sentence-case severity and agent review labels, and the timeline has a descriptive accessible name. |
+| 28 | Compact History | Fixed now. Commit changes opens a separate compact view while the list and detail remain mounted with their selection and scroll position. |
+| 29 | Checkpoint copy | Fixed now. Save and restore use short confirmations and move IDs out of the main feedback. |
+| 30 | GitHub publishing | Fixed now. Uses a focus-managed modal, one submit path, live status and a bounded error area. |
+| 31 | Settings organization | Fixed now. The workspace switch lives in the title bar. Experimental preview is under Advanced build settings, Auto-compile has a visible label, and setup results are named Installed agents. |
+| 32 | Engine selection and main file | Fixed now. Selection uses accent and border tokens, and the focus-managed file picker submits through its form. |
+| 33 | Usage labels and details | Deferred. Updated agent labels and empty-state copy where shown. The compact details layout and disabled-action explanation need follow-up. |
+| 34 | Confirmation focus | Fixed now. Destructive dialogs start on Cancel, Enter follows focus, Tab stays inside, and focus returns on dismissal. Input and recent-project dialogs use the same primitive. Added browser regression coverage. |
+| 35 | Context menu and command palette | Fixed now. The menu adds first-item focus, keyboard navigation, focus return and the context-menu key for file rows. The palette uses the shared modal and announces the active option. |
+| 36 | Primary buttons and focus | Fixed now. Removed the offset shadow, unified variant focus rings and made IDE Send secondary. |
+| 37 | Toast announcements | Fixed now. Toasts announce through status or alert, use semantic colors and keep actionable messages available for dismissal. |
+| 38 | Shared focus and loading motion | Fixed now. Shared inputs use an accent ring, decorative spinners are hidden from assistive technology and loading motion respects reduced motion. |

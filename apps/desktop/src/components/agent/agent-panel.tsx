@@ -638,9 +638,12 @@ export const AgentPanel = memo(function AgentPanel({
           <div className="mx-3 mt-2 px-3 py-2 rounded-xl border border-error/30 bg-error-bg flex items-center justify-between gap-2 text-[12px] text-error">
             <div className="flex items-center gap-2 min-w-0">
               <WarningCircle className="size-4 shrink-0" aria-hidden="true" />
-              <span className="truncate" title={agent.error}>
-                {agent.error}
-              </span>
+              <details className="min-w-0">
+                <summary className="cursor-pointer font-medium">
+                  The agent couldn’t complete this request.
+                </summary>
+                <p className="mt-1 max-h-32 overflow-auto wrap-anywhere">{agent.error}</p>
+              </details>
             </div>
             <button
               type="button"

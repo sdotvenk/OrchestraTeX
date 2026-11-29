@@ -28,7 +28,7 @@ export function ProposalPreviewControls({
         Proposed
       </button>
       <button type="button" className="btn btn-ghost btn-sm ml-auto" onClick={onClose}>
-        Close proposal
+        Close preview
       </button>
     </div>
   );

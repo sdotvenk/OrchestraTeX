@@ -22,7 +22,7 @@ export const SelectTrigger = React.forwardRef<
       px-3 py-2 text-sm min-w-[140px] cursor-pointer
       border border-border bg-background
       hover:border-border-dark transition-colors
-      focus:outline-none focus:border-foreground
+      focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-panel
       data-[placeholder]:text-muted-foreground
       disabled:cursor-not-allowed disabled:opacity-50
       ${className ?? ""}

@@ -30,7 +30,6 @@ import type {
   ProviderCustomSettings,
   ProviderStatus,
   RuntimeMode,
-  WorkspaceMode,
 } from "@/lib/agent/types";
 import { buildProviderCustomConfigs, splitArgsString } from "@/lib/agent/use-agent-settings";
 import {
@@ -52,8 +51,6 @@ import {
 import { checkForUpdate, RELEASES_URL, type UpdateCheckResult } from "@/lib/update";
 
 interface LaTeXSettingsDialogProps {
-  workspaceMode?: WorkspaceMode;
-  onChangeWorkspaceMode?: (mode: WorkspaceMode) => void;
   open: boolean;
   onClose: () => void;
   settings: LaTeXSettings;
@@ -384,8 +381,6 @@ function AdvancedBuildSettings({
 }
 
 export function LaTeXSettingsDialog({
-  workspaceMode = "ide",
-  onChangeWorkspaceMode,
   open,
   onClose,
   settings,
@@ -523,20 +518,6 @@ export function LaTeXSettingsDialog({
               value="editor"
               className="flex-1 overflow-y-auto border-y border-border bg-panel px-5 py-3"
             >
-              <SectionHeader>Workspace mode</SectionHeader>
-              <fieldset aria-label="Workspace mode" className="flex gap-2 pb-3">
-                {(["ide", "chat"] as const).map((mode) => (
-                  <button
-                    type="button"
-                    key={mode}
-                    aria-pressed={workspaceMode === mode}
-                    className={`btn btn-secondary btn-sm ${workspaceMode === mode ? "bg-accent-soft" : ""}`}
-                    onClick={() => onChangeWorkspaceMode?.(mode)}
-                  >
-                    {mode === "ide" ? "IDE" : "Chat"}
-                  </button>
-                ))}
-              </fieldset>
               <SectionHeader>Keybindings</SectionHeader>
 
               <div className="flex items-center justify-between gap-4 py-2">
@@ -1245,48 +1226,56 @@ export function LaTeXSettingsDialog({
 
               <div className="flex items-center justify-between gap-4 py-2">
                 <div>
-                  <span className={ROW_LABEL}>Auto-compile on save</span>
+                  <label htmlFor="settings-auto-compile" className={ROW_LABEL}>
+                    Auto-compile on save
+                  </label>
                   <p className={ROW_HINT}>Recompile after your edits and agent changes</p>
                 </div>
                 <Switch
+                  id="settings-auto-compile"
                   checked={settings.autoCompile}
                   onCheckedChange={(v) => onUpdateSettings({ autoCompile: v })}
                 />
               </div>
 
               {isMacOS && (
-                <div className="flex items-center justify-between gap-4 py-2">
-                  <div>
-                    <span className={ROW_LABEL}>Experimental: TeXpresso live preview</span>
-                    <p className={ROW_HINT}>
-                      TeXpresso is a separate install and uses Tectonic.{" "}
-                      {texpressoStatus
-                        ? texpressoStatus.available
-                          ? `Found${texpressoStatus.version ? ` · ${texpressoStatus.version}` : " · version unavailable"}`
-                          : `Missing or incompatible${texpressoStatus.reason ? ` · ${texpressoStatus.reason}` : ""}`
-                        : settings.experimentalTexpresso
-                          ? "Checking…"
-                          : ""}
-                    </p>
+                <details className="py-2">
+                  <summary className="cursor-pointer text-sm font-medium">
+                    Advanced build settings
+                  </summary>
+                  <div className="flex items-center justify-between gap-4 py-2">
+                    <div>
+                      <span className={ROW_LABEL}>Experimental live preview</span>
+                      <p className={ROW_HINT}>
+                        Requires TeXpresso. Standard preview remains available.{" "}
+                        {texpressoStatus
+                          ? texpressoStatus.available
+                            ? `Found${texpressoStatus.version ? ` · ${texpressoStatus.version}` : " · version unavailable"}`
+                            : `Missing or incompatible${texpressoStatus.reason ? ` · ${texpressoStatus.reason}` : ""}`
+                          : settings.experimentalTexpresso
+                            ? "Checking…"
+                            : ""}
+                      </p>
+                    </div>
+                    <Switch
+                      aria-label="Experimental live preview"
+                      checked={settings.experimentalTexpresso}
+                      onCheckedChange={(enabled) => {
+                        void invoke<boolean>("latex_set_texpresso_opt_in", { enabled })
+                          .then((experimentalTexpresso) =>
+                            onUpdateSettings({ experimentalTexpresso }),
+                          )
+                          .catch((error: unknown) =>
+                            setTexpressoStatus({
+                              available: false,
+                              version: null,
+                              reason: String(error),
+                            }),
+                          );
+                      }}
+                    />
                   </div>
-                  <Switch
-                    aria-label="Experimental: TeXpresso live preview"
-                    checked={settings.experimentalTexpresso}
-                    onCheckedChange={(enabled) => {
-                      void invoke<boolean>("latex_set_texpresso_opt_in", { enabled })
-                        .then((experimentalTexpresso) =>
-                          onUpdateSettings({ experimentalTexpresso }),
-                        )
-                        .catch((error: unknown) =>
-                          setTexpressoStatus({
-                            available: false,
-                            version: null,
-                            reason: String(error),
-                          }),
-                        );
-                    }}
-                  />
-                </div>
+                </details>
               )}
 
               {settings.autoCompile && (
@@ -1418,9 +1407,9 @@ export function LaTeXSettingsDialog({
               value="agents"
               className="mx-3 min-h-0 overflow-y-auto rounded-xl border border-border bg-panel px-4 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
-              <section className="py-3" aria-label="Detected agent CLIs">
+              <section className="py-3" aria-label="Installed agents">
                 <div className="mb-1 flex items-center justify-between gap-3">
-                  <h3 className={AGENT_HEADING}>Detected agent CLIs</h3>
+                  <h3 className={AGENT_HEADING}>Installed agents</h3>
                   {onRefreshAgentProviders && (
                     <button
                       type="button"

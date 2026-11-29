@@ -76,10 +76,10 @@ export function FileSidebarPanel({
         pattern: createSearchPattern(searchQuery, { regex, matchCase, wholeWord }),
         error: "",
       };
-    } catch (error) {
+    } catch {
       return {
         pattern: null,
-        error: error instanceof Error ? error.message : "Invalid regular expression",
+        error: "Check the regular expression and try again",
       };
     }
   }, [searchQuery, regex, matchCase, wholeWord]);

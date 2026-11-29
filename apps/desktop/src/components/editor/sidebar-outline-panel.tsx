@@ -211,9 +211,7 @@ export const SidebarOutlinePanel = memo(function SidebarOutlinePanel({
     <div className="flex-1 flex flex-col min-h-0">
       <div className="px-3 py-2 border-b border-border space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-mono uppercase tracking-wider text-muted">
-            Outline ({items.length})
-          </span>
+          <span className="text-[11px] text-muted">Outline ({items.length})</span>
           <span className="text-[10px] font-mono text-muted truncate max-w-[120px]">
             {activeFile.split(/[\\/]/).pop()}
           </span>
@@ -230,7 +228,7 @@ export const SidebarOutlinePanel = memo(function SidebarOutlinePanel({
             onChange={(e) => setFilter(e.target.value)}
             placeholder="Filter sections..."
             aria-label="Filter document outline"
-            className="w-full pl-6 pr-2 py-1 text-xs font-mono border border-border bg-surface-secondary text-foreground placeholder:text-muted focus:outline-none focus:border-foreground"
+            className="w-full pl-6 pr-2 py-1 text-xs border border-border bg-surface-secondary text-foreground placeholder:text-muted focus:outline-none focus:border-foreground"
           />
         </div>
       </div>
@@ -238,9 +236,7 @@ export const SidebarOutlinePanel = memo(function SidebarOutlinePanel({
       <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
         {filtered.length === 0 ? (
           <div className="p-4 text-center text-xs text-muted">
-            {items.length === 0
-              ? "No \\section or \\input directives found in this file."
-              : "No matching headings."}
+            {items.length === 0 ? "No sections in this file" : "No matching headings."}
           </div>
         ) : (
           filtered.map((item) => {
@@ -340,15 +336,7 @@ export const SidebarOutlinePanel = memo(function SidebarOutlinePanel({
                 <div className="flex items-center gap-1.5 min-w-0">
                   {item.kind === "input" ? (
                     <FileText className="size-3 text-muted shrink-0" aria-hidden="true" />
-                  ) : (
-                    <span className="text-[10px] font-mono uppercase text-muted shrink-0 w-4">
-                      {item.command === "chapter"
-                        ? "Ch"
-                        : item.command === "part"
-                          ? "Pt"
-                          : `H${item.level}`}
-                    </span>
-                  )}
+                  ) : null}
                   <span
                     className={`truncate ${
                       item.kind === "input"

@@ -154,7 +154,7 @@ export function ChatTurnDiff({
       });
       setReverted(turn.message.id);
       setError(null);
-      setNotice("Recorded turn edits reverted. A safety checkpoint was saved.");
+      setNotice("Changes undone. Your previous version was saved.");
       onFilesChanged();
     } catch (err) {
       setError(String(err));
@@ -169,13 +169,11 @@ export function ChatTurnDiff({
       )}
       {turns.length === 0 ? (
         <p className="p-4 text-muted">
-          {hasLoaded
-            ? "No completed turn checkpoints yet. Checkpoints require a Git project."
-            : "Loading checkpoints…"}
+          {hasLoaded ? "Changes appear after an agent edits this project." : "Loading checkpoints…"}
         </p>
       ) : (
         <>
-          <div className="flex items-center gap-2 px-4 py-2 border-b border-border">
+          <div className="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-border">
             <label htmlFor="chat-turn-select" className="text-muted">
               Turn
             </label>
@@ -186,9 +184,13 @@ export function ChatTurnDiff({
               onChange={(event) => setSelected(event.target.value)}
             >
               {!turn && <option value="">Turn diff unavailable</option>}
-              {turns.map((item, index) => (
+              {turns.map((item) => (
                 <option key={item.message.id} value={item.message.id}>
-                  Turn {index + 1}
+                  {new Date(item.message.createdAt).toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  })}
                 </option>
               ))}
             </select>

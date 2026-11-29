@@ -9,9 +9,9 @@ export function EditorSkeleton({ className = "" }: { className?: string }) {
       <div className="flex-1 bg-background p-4 space-y-2">
         {rows.map(({ id, width }) => (
           <div key={id} className="flex gap-4">
-            <div className="w-8 h-4 bg-surface-secondary animate-pulse" />
+            <div className="w-8 h-4 bg-surface-secondary motion-safe:animate-pulse" />
             <div
-              className="flex-1 h-4 bg-surface-secondary animate-pulse"
+              className="flex-1 h-4 bg-surface-secondary motion-safe:animate-pulse"
               style={{ width: `${width}%` }}
             />
           </div>

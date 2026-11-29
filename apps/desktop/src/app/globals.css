@@ -121,12 +121,15 @@
   --voice-you-ink: var(--text);
   --voice-you-tint: var(--sunken);
   --toast-bg: #17212b;
+  --toast-hover: rgb(255 255 255 / 14%);
+  --toast-info: #bedcf4;
+  --toast-success: #9be3bd;
+  --toast-error: #ffc0c4;
   --toast-fg: #f6f5f0;
   --shadow-1: 0 1px 2px rgb(19 23 29 / 0.05);
   --shadow-2: 0 8px 24px rgb(19 23 29 / 0.1);
   --shadow-3: 0 24px 64px rgb(19 23 29 / 0.18);
   --shadow: #13171d;
-  --primary-offset: var(--lux-tangerine);
   --frame-shadow: 0 1px 2px rgba(27, 31, 51, 0.06);
   --popover-border: #1b1f33;
   --popover-shadow: 3px 3px 0 rgba(27, 31, 51, 0.9);
@@ -198,12 +201,15 @@
   --voice-antigravity-text: var(--voice-antigravity-ink);
   --voice-custom-text: var(--voice-custom-ink);
   --toast-bg: #222a34;
+  --toast-hover: rgb(255 255 255 / 14%);
+  --toast-info: #bedcf4;
+  --toast-success: #9be3bd;
+  --toast-error: #ffc0c4;
   --toast-fg: #f2f5f9;
   --shadow-1: 0 1px 2px rgb(0 0 0 / 0.35);
   --shadow-2: 0 8px 24px rgb(0 0 0 / 0.45);
   --shadow-3: 0 24px 64px rgb(0 0 0 / 0.6);
   --shadow: #010409;
-  --primary-offset: #ff7a3d;
   --frame-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 2px 6px rgba(0, 0, 0, 0.3);
   --popover-border: #3a3f55;
   --popover-shadow: 3px 3px 0 rgba(0, 0, 0, 0.75);
@@ -456,7 +462,10 @@ kbd {
   transform: translateY(0.5px);
 }
 
-.btn:focus-visible {
+.btn:focus-visible,
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.btn-ghost:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
@@ -472,10 +481,6 @@ kbd {
   border-color: var(--primary-bg);
   color: var(--primary-text);
   font-weight: 600;
-}
-
-.btn-primary {
-  box-shadow: 2px 2px 0 var(--primary-offset, transparent);
 }
 
 .btn-primary:disabled {

@@ -38,7 +38,7 @@ export function TasksDisplay({ tasks }: TasksDisplayProps) {
           ) : (
             <CaretRight className="size-3 text-muted shrink-0" aria-hidden="true" />
           )}
-          <span className="text-[11px] font-mono uppercase tracking-wider text-muted shrink-0">
+          <span className="text-[11px]  tracking-wider text-muted shrink-0">
             Tasks {completedCount}/{tasks.length}
           </span>
           {activeTask && (

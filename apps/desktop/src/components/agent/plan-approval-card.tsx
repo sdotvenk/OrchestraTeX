@@ -31,7 +31,7 @@ export function PlanApprovalCard({ interaction, onDecide }: PlanApprovalCardProp
     <div className="border-2 border-accent bg-surface-secondary p-3 my-2 space-y-2.5">
       <div className="flex items-center gap-2">
         <ClipboardText className="size-4 text-accent shrink-0" weight="fill" aria-hidden="true" />
-        <span className="text-[11px] font-mono uppercase tracking-wider text-accent font-semibold">
+        <span className="text-[11px]  tracking-wider text-accent font-semibold">
           Plan Ready for Review
         </span>
       </div>
@@ -52,9 +52,9 @@ export function PlanApprovalCard({ interaction, onDecide }: PlanApprovalCardProp
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
             rows={2}
-            placeholder="Describe what to change in the plan..."
+            placeholder="What should change?"
             aria-label="Plan revision feedback"
-            className="w-full p-2 border border-border bg-background text-xs font-mono text-foreground focus:outline-none focus:border-accent"
+            className="w-full p-2 border border-border bg-background text-xs text-foreground focus:outline-none focus:border-accent"
           />
         </div>
       )}

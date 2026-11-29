@@ -154,7 +154,7 @@ export function QuestionCard({ interaction, onSubmit, onDismiss }: QuestionCardP
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Question className="size-4 text-accent shrink-0" weight="fill" aria-hidden="true" />
-          <span className="text-[11px] font-mono uppercase tracking-wider text-accent font-semibold">
+          <span className="text-[11px]  tracking-wider text-accent font-semibold">
             {activeQuestion.header || "Question"}
           </span>
           {totalSteps > 1 && (
@@ -185,7 +185,7 @@ export function QuestionCard({ interaction, onSubmit, onDismiss }: QuestionCardP
                 key={q.id}
                 type="button"
                 onClick={() => setStep(idx)}
-                className={`px-2 py-0.5 text-[10px] font-mono uppercase tracking-wider border transition-colors ${
+                className={`px-2 py-0.5 text-[10px]  tracking-wider border transition-colors ${
                   active
                     ? "border-foreground bg-foreground text-background"
                     : answered
@@ -250,7 +250,7 @@ export function QuestionCard({ interaction, onSubmit, onDismiss }: QuestionCardP
                 <button
                   type="button"
                   onClick={activateOther}
-                  className="text-[11px] font-mono uppercase tracking-wider text-muted hover:text-foreground shrink-0"
+                  className="text-[11px]  tracking-wider text-muted hover:text-foreground shrink-0"
                 >
                   Other:
                 </button>
@@ -267,9 +267,9 @@ export function QuestionCard({ interaction, onSubmit, onDismiss }: QuestionCardP
                   }
                   setOtherTextByQ((prev) => ({ ...prev, [qId]: val }));
                 }}
-                placeholder="Type custom answer..."
+                placeholder="Your answer…"
                 aria-label="Custom answer"
-                className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted focus:outline-none font-mono"
+                className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted focus-visible:outline-2 focus-visible:outline-accent"
               />
             </div>
           </div>

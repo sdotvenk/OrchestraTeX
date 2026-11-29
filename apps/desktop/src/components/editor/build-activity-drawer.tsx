@@ -19,9 +19,6 @@ export interface BuildActivityDrawerProps {
   log: CompileOutputEvent[];
   onJumpToDiagnostic: (diagnostic: LatexDiagnostic) => void;
   onFixDiagnostics: (diagnostics: LatexDiagnostic[]) => void;
-  fixLabel?: string;
-  fixProviders?: Array<{ id: AgentProviderId; label: string }>;
-  onSelectFixProvider?: (providerId: AgentProviderId, diagnostics: LatexDiagnostic[]) => void;
   diagnosticSuggestion?: (diagnostic: LatexDiagnostic) => ReactNode;
   threadStatuses?: Array<{ id: string; providerId: AgentProviderId; label: string }>;
   buildSummary?: string;
@@ -35,10 +32,6 @@ const tabs: { id: BuildActivityTab; label: string }[] = [
   { id: "terminal", label: "Terminal" },
 ];
 
-function normalizeFixLabel(label: string): string {
-  return label.replace(/\bClaude Code\b/g, "Claude").replace(/\bOpenAI Codex\b/g, "Codex");
-}
-
 export function BuildActivityDrawer({
   activeTab,
   onChange,
@@ -50,9 +43,6 @@ export function BuildActivityDrawer({
   log,
   onJumpToDiagnostic,
   onFixDiagnostics,
-  fixLabel = "Fix with Claude",
-  fixProviders,
-  onSelectFixProvider,
   diagnosticSuggestion,
   threadStatuses,
   buildSummary,
@@ -61,8 +51,6 @@ export function BuildActivityDrawer({
   const id = useId();
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [selectedDiagIndex, setSelectedDiagIndex] = useState<number>(0);
-  const [openFixPickerIndex, setOpenFixPickerIndex] = useState<number | null>(null);
-  const shortFixLabel = normalizeFixLabel(fixLabel);
   const errors = diagnostics.filter((d) => d.severity === "error");
   const warnings = diagnostics.filter((d) => d.severity === "warning");
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -297,13 +285,13 @@ export function BuildActivityDrawer({
                         className="min-w-0 flex-1 flex items-center gap-2.5 text-left"
                       >
                         <span
-                          className={`w-[44px] shrink-0 rounded text-[10px] font-semibold text-center uppercase border ${
+                          className={`w-[44px] shrink-0 rounded text-[10px] font-semibold text-center border ${
                             d.severity === "error"
                               ? "bg-error-bg border-[var(--danger-line)] text-error"
                               : "bg-warn-bg border-[var(--warn-line)] text-warn"
                           }`}
                         >
-                          {d.severity === "error" ? "ERROR" : "WARN"}
+                          {d.severity === "error" ? "Error" : "Warning"}
                         </span>
                         <span className="font-mono text-foreground-strong truncate max-w-[45%] shrink">
                           {d.file}
@@ -325,71 +313,17 @@ export function BuildActivityDrawer({
                           Go to line
                         </button>
                         {d.severity === "error" && (
-                          <div className="relative inline-flex items-center">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedDiagIndex(index);
-                                onFixDiagnostics([d]);
-                              }}
-                              className={`btn btn-secondary btn-sm h-[23px] px-2 text-[12px] inline-flex items-center gap-1.5 ${
-                                fixProviders && fixProviders.length > 1
-                                  ? "rounded-r-none border-r-0"
-                                  : ""
-                              }`}
-                            >
-                              <span
-                                className="size-[7px] rounded-full bg-[var(--voice-claude-ink)]"
-                                aria-hidden="true"
-                              />
-                              <span>{shortFixLabel}</span>
-                            </button>
-                            {fixProviders && fixProviders.length > 1 && (
-                              <button
-                                type="button"
-                                aria-label="Choose agent harness"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setOpenFixPickerIndex((prev) => (prev === index ? null : index));
-                                }}
-                                className="h-[23px] w-[22px] rounded-r-[7px] border border-border-dark bg-panel text-muted hover:text-foreground hover:bg-subtle inline-flex items-center justify-center transition-colors shrink-0"
-                              >
-                                <CaretDown className="size-3" aria-hidden="true" />
-                              </button>
-                            )}
-                            {openFixPickerIndex === index && fixProviders && (
-                              <div className="ox-popover absolute right-0 top-full mt-1 w-40 p-1 z-50 text-[12px]">
-                                {fixProviders.map((provider) => (
-                                  <button
-                                    key={provider.id}
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setOpenFixPickerIndex(null);
-                                      if (onSelectFixProvider) {
-                                        onSelectFixProvider(provider.id, [d]);
-                                      } else {
-                                        onFixDiagnostics([d]);
-                                      }
-                                    }}
-                                    className="w-full px-2 py-1 rounded text-left flex items-center gap-1.5 hover:bg-subtle text-foreground"
-                                  >
-                                    <span
-                                      className="size-[6px] rounded-full shrink-0"
-                                      style={{
-                                        backgroundColor: (
-                                          VOICE_COLORS[provider.id] ?? VOICE_COLORS["custom-acp"]
-                                        ).ink,
-                                      }}
-                                      aria-hidden="true"
-                                    />
-                                    <span className="truncate">{provider.label}</span>
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSelectedDiagIndex(index);
+                              onFixDiagnostics([d]);
+                            }}
+                            className="btn btn-secondary btn-sm whitespace-nowrap"
+                          >
+                            Review with agent
+                          </button>
                         )}
                       </div>
                     </div>
@@ -402,7 +336,7 @@ export function BuildActivityDrawer({
                     className="inline-flex items-center gap-1.5 hover:text-foreground transition-colors"
                   >
                     <Plus className="size-3" aria-hidden="true" />
-                    <span>Send all problems to a new thread</span>
+                    <span>Review all problems with agent</span>
                   </button>
                   <button
                     type="button"
@@ -417,7 +351,7 @@ export function BuildActivityDrawer({
             ))}
           {activeTab === "build-log" &&
             (log.length === 0 ? (
-              <p className="py-6 text-center text-xs text-muted">No compile output captured yet.</p>
+              <p className="py-6 text-center text-xs text-muted">Compile to see build output.</p>
             ) : (
               <div className="space-y-0.5 font-mono text-[11px] leading-relaxed">
                 {log.map((entry, index) => (

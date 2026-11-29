@@ -10,6 +10,6 @@ describe("proposal preview controls", () => {
     );
     expect(html).toContain(`aria-pressed="${view === "current"}">Current`);
     expect(html).toContain(`aria-pressed="${view === "proposed"}">Proposed`);
-    expect(html).toContain("Close proposal");
+    expect(html).toContain("Close preview");
   });
 });

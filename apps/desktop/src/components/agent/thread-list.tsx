@@ -232,8 +232,8 @@ export function ThreadList({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search chats…"
-            aria-label="Search chats"
+            placeholder="Search threads…"
+            aria-label="Search threads"
             className="w-full h-8 pl-8 pr-3 rounded-lg bg-subtle text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent/30"
           />
         </div>

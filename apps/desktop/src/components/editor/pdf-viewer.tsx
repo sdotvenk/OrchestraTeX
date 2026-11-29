@@ -307,7 +307,7 @@ function PdfLayer({
                           <button
                             key={marker.id}
                             type="button"
-                            aria-label="Open comment"
+                            aria-label={`Open comment on page ${marker.page}`}
                             title="Open comment"
                             className="absolute z-20 size-4 rounded-full bg-primary text-primary-foreground border border-panel"
                             style={{
@@ -774,7 +774,7 @@ export const PdfViewer = memo(function PdfViewer({
       >
         {!visible && failedSlot === incoming?.key && (
           <div className="flex items-center justify-center h-32 text-xs text-error">
-            Failed to load PDF document.
+            Couldn’t open the PDF. Compile again.
           </div>
         )}
         {!visible && staging && (

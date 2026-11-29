@@ -219,7 +219,7 @@ export const ChangesReviewPanel = memo(function ChangesReviewPanel({
       <div className="flex flex-1 min-h-0">
         {/* File list sidebar */}
         <div className="w-48 border-r border-border flex flex-col bg-accent-hover">
-          <div className="px-3 py-2 text-[10px] uppercase tracking-wider text-muted font-medium border-b border-border">
+          <div className="px-3 py-2 text-[10px] text-muted font-medium border-b border-border">
             Changed Files
           </div>
           <div className="flex-1 overflow-y-auto">
@@ -266,17 +266,17 @@ export const ChangesReviewPanel = memo(function ChangesReviewPanel({
               type="button"
               onClick={handleAcceptAll}
               disabled={isProcessing || pendingCount === 0}
-              className="w-full px-2 py-1.5 text-xs font-medium bg-green-600 text-white hover:bg-green-700 rounded transition-colors disabled:opacity-50"
+              className="w-full px-2 py-1.5 text-xs font-medium bg-success-bg text-success hover:bg-subtle rounded transition-colors disabled:opacity-50"
             >
-              Accept All ({pendingCount})
+              Keep all ({pendingCount})
             </button>
             <button
               type="button"
               onClick={handleRejectAll}
               disabled={isProcessing || pendingCount === 0}
-              className="w-full px-2 py-1.5 text-xs font-medium border border-red-300 text-red-600 hover:bg-red-50 hover:border-red-400 rounded transition-colors disabled:opacity-50"
+              className="w-full px-2 py-1.5 text-xs font-medium border border-border text-error hover:bg-error-bg rounded transition-colors disabled:opacity-50"
             >
-              Reject All
+              Undo all
             </button>
           </div>
         </div>
@@ -328,25 +328,25 @@ export const ChangesReviewPanel = memo(function ChangesReviewPanel({
                     type="button"
                     onClick={handleRejectCurrent}
                     disabled={isProcessing}
-                    className="px-3 py-1 text-xs font-medium border border-red-300 text-red-600 hover:bg-red-50 hover:border-red-400 rounded transition-colors disabled:opacity-50"
+                    className="px-3 py-1 text-xs font-medium border border-border text-error hover:bg-error-bg rounded transition-colors disabled:opacity-50"
                   >
-                    Reject
+                    Undo change
                   </button>
                   <button
                     type="button"
                     onClick={handleAcceptCurrent}
                     disabled={isProcessing}
-                    className="px-3 py-1 text-xs font-medium bg-green-600 text-white hover:bg-green-700 rounded transition-colors disabled:opacity-50"
+                    className="px-3 py-1 text-xs font-medium bg-success-bg text-success hover:bg-subtle rounded transition-colors disabled:opacity-50"
                   >
-                    Accept
+                    Keep change
                   </button>
                 </>
               ) : (
                 <span
                   className={`px-2 py-1 text-xs font-medium rounded ${
                     currentEdit.status === "accepted"
-                      ? "bg-green-100 text-green-700"
-                      : "bg-red-100 text-red-700"
+                      ? "bg-success-bg text-success"
+                      : "bg-error-bg text-error"
                   }`}
                 >
                   {currentEdit.status === "accepted" ? "Accepted" : "Rejected"}

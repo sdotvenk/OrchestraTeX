@@ -131,9 +131,9 @@ export function LaTeXInstallPrompt({ onRefreshCompilers }: LaTeXInstallPromptPro
               return (
                 <label
                   key={dist.id}
-                  className={`flex items-start gap-3 rounded-[10px] border p-3 bg-background cursor-pointer transition-colors ${
+                  className={`flex items-start gap-3 rounded-[10px] border p-3 cursor-pointer focus-within:outline-2 focus-within:outline-accent transition-colors ${
                     isSelected
-                      ? "border-[1.5px] border-foreground shadow-[2px_2px_0_var(--popover-border)]"
+                      ? "border-accent bg-accent-soft"
                       : "border-border hover:border-border-dark"
                   }`}
                 >

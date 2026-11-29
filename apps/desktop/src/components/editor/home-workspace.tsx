@@ -132,8 +132,8 @@ export function HomeWorkspace({
   const isMac = detectIsMac();
 
   return (
-    <section aria-label="Home" className="h-full overflow-auto bg-bg">
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_520px] gap-7 px-6 lg:px-14 pt-4 pb-10 max-w-[1440px] mx-auto min-h-full">
+    <section aria-label="Home" className="h-full overflow-auto bg-bg px-6">
+      <div className="grid grid-cols-1 min-[1050px]:grid-cols-[minmax(0,1fr)_minmax(0,380px)] gap-7 pt-4 pb-10 max-w-5xl mx-auto min-h-full">
         {/* Left column */}
         <div className="flex flex-col gap-[22px] min-h-0">
           <h1 id="home-heading" tabIndex={-1}>
@@ -209,13 +209,16 @@ export function HomeWorkspace({
               <div className="ml-auto flex items-center gap-2">
                 <input
                   ref={searchInputRef}
-                  aria-label="Search recent projects"
+                  aria-label="Search projects"
                   type="search"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder={searchShortcut ? `Search ${searchShortcut}` : "Search"}
+                  placeholder="Search projects"
                   className="w-28 focus:w-44 text-right focus:text-left rounded-md border border-transparent bg-transparent px-1.5 focus:px-2.5 py-1 text-[12px] placeholder:text-muted focus:outline-none focus:border-[var(--line-strong)] focus:bg-panel transition-all"
                 />
+                {searchShortcut && (
+                  <kbd className="shrink-0 text-xs text-muted">{searchShortcut}</kbd>
+                )}
                 {query.trim().length > 0 && recentProjects.length > 0 && (
                   <button
                     type="button"
@@ -309,11 +312,6 @@ export function HomeWorkspace({
                 <p className="text-[13px] text-muted">
                   {normalizedQuery ? "No matching projects" : "No recent projects"}
                 </p>
-                {!normalizedQuery && (
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenFolder}>
-                    Open folder…
-                  </button>
-                )}
               </div>
             )}
           </section>

@@ -412,25 +412,32 @@ export function ProjectInspector({
                 )}
               </div>
             )}
-            {onCreateWorktree && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm mt-2"
-                disabled={checkoutPending}
-                onClick={() => void runCheckoutAction(onCreateWorktree)}
-              >
-                Create thread worktree
-              </button>
-            )}
-            {onMergeWorktree && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm mt-2"
-                disabled={checkoutPending}
-                onClick={() => void runCheckoutAction(onMergeWorktree)}
-              >
-                Merge into project…
-              </button>
+            {(onCreateWorktree || onMergeWorktree) && (
+              <details className="mt-2 text-xs">
+                <summary className="cursor-pointer font-medium">Branch actions</summary>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onCreateWorktree && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm mt-2"
+                      disabled={checkoutPending}
+                      onClick={() => void runCheckoutAction(onCreateWorktree)}
+                    >
+                      Create isolated workspace
+                    </button>
+                  )}
+                  {onMergeWorktree && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm mt-2"
+                      disabled={checkoutPending}
+                      onClick={() => void runCheckoutAction(onMergeWorktree)}
+                    >
+                      Merge thread changes
+                    </button>
+                  )}
+                </div>
+              </details>
             )}
             {checkoutError && (
               <p role="alert" className="mt-2 text-xs text-error">

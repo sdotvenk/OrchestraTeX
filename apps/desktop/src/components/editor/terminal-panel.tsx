@@ -311,7 +311,7 @@ export function TerminalPanel({
           <div className="h-8 flex-shrink-0 border-b border-border px-2 flex items-center justify-between gap-2 bg-background">
             <div className="min-w-0 flex items-center gap-2">
               <TerminalIcon className="size-3.5 flex-shrink-0" weight="bold" />
-              <span className="font-mono text-[11px] uppercase text-foreground">Terminal</span>
+              <span className="text-[11px] text-foreground">Terminal</span>
               <span className="text-border select-none">/</span>
               <span className="truncate text-xs text-muted" title={projectPath}>
                 {projectName}

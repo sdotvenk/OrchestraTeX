@@ -117,17 +117,17 @@ export const InlineDiffReview = memo(function InlineDiffReview({
             type="button"
             onClick={handleReject}
             disabled={isProcessing}
-            className="px-3 py-1 text-xs font-medium border border-red-300 text-red-600 hover:bg-red-50 hover:border-red-400 rounded transition-colors disabled:opacity-50"
+            className="px-3 py-1 text-xs font-medium border border-border text-error hover:bg-error-bg rounded transition-colors disabled:opacity-50"
           >
-            Reject
+            Undo change
           </button>
           <button
             type="button"
             onClick={handleAccept}
             disabled={isProcessing}
-            className="px-3 py-1 text-xs font-medium bg-green-600 text-white hover:bg-green-700 rounded transition-colors disabled:opacity-50"
+            className="px-3 py-1 text-xs font-medium bg-success-bg text-success hover:bg-subtle rounded transition-colors disabled:opacity-50"
           >
-            Accept
+            Keep change
           </button>
         </div>
       </div>

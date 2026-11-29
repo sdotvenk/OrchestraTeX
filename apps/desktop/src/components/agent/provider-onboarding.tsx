@@ -74,10 +74,7 @@ export function ProviderOnboarding({
             </button>
           </div>
         </div>
-        <p className="text-xs text-muted leading-relaxed">
-          Connect directly to your local agent CLIs (Claude Code, Codex, or Antigravity over ACP).
-          No API proxy required — existing logins and quota limits apply natively.
-        </p>
+        <p className="text-xs text-muted leading-relaxed">Choose an installed agent.</p>
       </div>
 
       <div className="space-y-2">
@@ -166,7 +163,7 @@ export function ProviderOnboarding({
                       className="btn btn-outline btn-sm inline-flex items-center gap-1"
                     >
                       <TerminalWindow className="size-3" aria-hidden="true" />
-                      <span>Sign in in Terminal</span>
+                      <span>Sign in</span>
                     </button>
                   )}
 
@@ -177,9 +174,10 @@ export function ProviderOnboarding({
                         onSelectProvider(p.id);
                         if (isReady && onDismiss) onDismiss();
                       }}
-                      className={isReady ? "btn btn-primary btn-sm" : "btn btn-outline btn-sm"}
+                      className="btn btn-secondary btn-sm"
+                      aria-pressed={isSelected}
                     >
-                      {isSelected ? "Selected" : "Use Provider"}
+                      {isSelected ? "Selected" : "Use agent"}
                     </button>
                   )}
                 </div>

@@ -85,6 +85,7 @@ interface LivePdfPreviewProps {
     addComment: boolean,
   ) => void;
   onJumpToDiagnostic: (diag: LatexDiagnostic) => void;
+  hasBuildLog?: boolean;
   onFixDiagnosticsWithAi: (diags: LatexDiagnostic[]) => void;
   onOpenBuildActivity?: (tab: "problems" | "build-log") => void;
   enableComments?: boolean;
@@ -136,6 +137,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   onSynctexClick,
   onJumpToDiagnostic,
   onFixDiagnosticsWithAi,
+  hasBuildLog,
   onOpenBuildActivity,
   enableComments = false,
   onClose: _onClose,
@@ -282,7 +284,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     ? imageMode
       ? "Current"
       : previewState?.stale
-        ? "Out of date"
+        ? "Showing previous preview"
         : isDraft
           ? "Draft"
           : "Standard"
@@ -802,16 +804,18 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                   }}
                   className="btn btn-secondary btn-sm"
                 >
-                  Open log
+                  Open build log
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onFixDiagnosticsWithAi(errorDiags)}
-                  className="btn btn-primary btn-sm"
-                >
-                  <Sparkle className="size-3" aria-hidden="true" />
-                  <span>Fix with Claude</span>
-                </button>
+                {(errorDiags.length > 0 || hasBuildLog) && (
+                  <button
+                    type="button"
+                    onClick={() => onFixDiagnosticsWithAi(errorDiags)}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    <Sparkle className="size-3" aria-hidden="true" />
+                    <span>Review with agent</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -867,7 +871,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                 className="absolute bottom-3 left-3 right-3 rounded-md border border-border bg-panel p-2 text-xs text-error"
                 title={loadError}
               >
-                Could not open the updated PDF.
+                Couldn’t open the PDF. Compile again.
               </div>
             )}
           </div>
@@ -877,26 +881,16 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3">
             <FilePdf className="size-10 text-muted-foreground opacity-60" aria-hidden="true" />
             {loadError ? (
-              <div className="text-xs font-mono text-error max-w-xs break-words">{loadError}</div>
+              <div role="alert" className="max-w-xs text-xs text-error">
+                Couldn’t open the PDF. Compile again.
+              </div>
             ) : compileStatus === "compiling" ? (
-              <div className="space-y-1">
-                <div className="text-[13px] font-medium text-foreground-strong">
-                  Compiling <span className="font-mono">{mainFile}</span>...
-                </div>
-                <p className="text-xs text-muted">
-                  Preview will appear as soon as the build finishes.
-                </p>
+              <div role="status" className="text-[13px] font-medium text-foreground-strong">
+                Compiling <span className="font-mono">{mainFile}</span>…
               </div>
             ) : (
-              <div className="space-y-2.5 max-w-xs">
-                <div className="text-[13.5px] font-semibold text-foreground-strong">
-                  Live PDF preview
-                </div>
-                <p className="text-xs text-muted">
-                  {mainFile
-                    ? `Compile ${mainFile} to start live preview and SyncTeX.`
-                    : "Select a main .tex file to compile and preview."}
-                </p>
+              <div className="max-w-xs text-[13.5px] font-semibold text-foreground-strong">
+                Compile to preview the PDF
               </div>
             )}
           </div>
@@ -940,7 +934,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                   className="btn btn-primary btn-sm h-6 px-2.5 text-[11px]"
                 >
                   <Sparkle className="size-3" aria-hidden="true" />
-                  <span>Fix with Agent</span>
+                  <span>Review with agent</span>
                 </button>
               )}
               <button

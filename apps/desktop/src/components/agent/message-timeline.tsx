@@ -57,7 +57,7 @@ function HtmlArtifactCard({
         disabled={opening}
         onClick={openPreview}
       >
-        {opening ? "Opening…" : "Open static preview"}
+        {opening ? "Opening…" : "Open preview"}
       </button>
       {error && (
         <p role="alert" className="mt-2 break-words text-error">

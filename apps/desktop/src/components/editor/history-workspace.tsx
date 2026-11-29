@@ -274,6 +274,7 @@ export function HistoryWorkspace({
   fileVoiceByPath,
   className = "",
 }: HistoryWorkspaceProps) {
+  const [showCommitPanel, setShowCommitPanel] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("timeline");
   const [authorFilter, setAuthorFilter] = useState<AuthorFilter>("all");
   const [diffMode, setDiffMode] = useState<DiffMode>("inline");
@@ -411,7 +412,7 @@ export function HistoryWorkspace({
       });
       await loadHistory();
       setSelectedCheckpointId(created.id);
-      setStatusNotice(`Saved checkpoint ${created.id}`);
+      setStatusNotice("Checkpoint saved.");
     } catch (err) {
       setErrorMsg(getErrorMessage(err));
     } finally {
@@ -426,7 +427,7 @@ export function HistoryWorkspace({
     setStatusNotice(null);
     try {
       beforeMutation?.();
-      const result = await invoke<RestoreCheckpointResult>("checkpoint_restore", {
+      await invoke<RestoreCheckpointResult>("checkpoint_restore", {
         dir: projectDir,
         id: selectedCheckpointId,
         expectedWorkingTree: diffResult.workingTree,
@@ -435,9 +436,7 @@ export function HistoryWorkspace({
       setRestoreConfirmOpen(false);
       await loadHistory();
       await loadDiff(selectedCheckpointId);
-      setStatusNotice(
-        `Restored ${result.restoredId}. Safety checkpoint: ${result.safetyCheckpoint.id}`,
-      );
+      setStatusNotice("Checkpoint restored. Your previous version was saved.");
     } catch (err) {
       setRestoreConfirmOpen(false);
       setErrorMsg(getErrorMessage(err));
@@ -581,11 +580,22 @@ export function HistoryWorkspace({
   const remoteDisplay = !shortRemote ? null : isRemoteUrl ? `origin · ${shortRemote}` : shortRemote;
 
   return (
-    <div className={`flex h-full min-h-0 gap-2 bg-bg p-2 text-foreground ${className}`}>
+    <div
+      className={`relative flex h-full min-h-0 gap-2 bg-bg p-2 text-foreground max-[1199px]:pt-11 ${className}`}
+    >
+      <button
+        type="button"
+        className="btn btn-secondary btn-sm absolute right-2 top-2 whitespace-nowrap min-[1200px]:hidden"
+        aria-expanded={showCommitPanel}
+        aria-controls="history-commit-panel"
+        onClick={() => setShowCommitPanel((open) => !open)}
+      >
+        {showCommitPanel ? "Show history" : "Commit changes"}
+      </button>
       {/* Left column: Timeline / Commits / Labels directly on bg-bg */}
       <aside
         aria-label="Project history"
-        className="w-[300px] shrink-0 flex flex-col gap-1.5 min-h-0"
+        className={`w-[300px] shrink-0 flex flex-col gap-1.5 min-h-0 ${showCommitPanel ? "max-[1199px]:hidden" : ""}`}
       >
         <div className="flex bg-sunken rounded-[9px] p-[3px] gap-0.5 text-[12.5px]">
           {(["timeline", "commits", "labels"] as const).map((tab) => (
@@ -632,10 +642,10 @@ export function HistoryWorkspace({
                 disabled={creatingCheckpoint}
                 onClick={() => void handleCreateManualCheckpoint()}
                 className="ml-auto btn btn-secondary btn-sm px-2 py-0.5 text-[11px] flex items-center gap-1 disabled:opacity-50"
-                title="Create manual checkpoint"
+                title="Save checkpoint"
               >
                 <PlusIcon className="w-3 h-3" aria-hidden="true" />
-                <span>Checkpoint</span>
+                <span>Save checkpoint</span>
               </button>
             </div>
 
@@ -779,199 +789,211 @@ export function HistoryWorkspace({
       </aside>
 
       {/* Center Diff Sheet */}
-      {sidebarTab === "commits" && commitDiffPanel ? (
-        commitDiffPanel
-      ) : (
-        <section
-          aria-label="Change detail"
-          className="flex-1 min-w-0 ox-frame flex flex-col overflow-hidden"
-        >
-          {/* Header */}
-          <div className="px-[18px] py-3 border-b border-border flex flex-wrap items-center gap-2.5 bg-panel">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {selectedEntry ? (
-                <>
-                  <span
-                    className={`w-[9px] h-[9px] rounded-full shrink-0 ${AUTHOR_DOT_CLASS[selectedEntry.parsed.author]}`}
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-[15px] font-semibold text-foreground truncate">
-                      {selectedEntry.parsed.authorLabel} · {selectedEntry.parsed.title}
-                    </div>
-                    <div className="text-[12px] text-muted font-mono truncate">
-                      {formatCheckpointTime(selectedEntry.checkpoint.createdAt)} ·{" "}
-                      {selectedEntry.checkpoint.commitOid.slice(0, 7)}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <span className="text-sm text-muted">Select a checkpoint</span>
-              )}
-            </div>
-
-            <div className="ml-auto flex items-center gap-1.5">
-              {selectedEntry?.parsed.threadId && onOpenThread && (
-                <button
-                  type="button"
-                  onClick={() => onOpenThread(selectedEntry.parsed.threadId ?? "")}
-                  className="btn btn-secondary btn-sm"
-                >
-                  Open thread
-                </button>
-              )}
-
-              {selectedCheckpointId && (
-                <button
-                  type="button"
-                  disabled={!diffResult || restoring}
-                  onClick={() => setRestoreConfirmOpen(true)}
-                  className="btn btn-secondary btn-sm disabled:opacity-50"
-                >
-                  Restore before this
-                </button>
-              )}
-
-              <div className="flex bg-sunken rounded-[7px] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setDiffMode("split")}
-                  className={`px-2.5 py-0.5 text-[12px] rounded-[5px] transition-colors ${
-                    diffMode === "split"
-                      ? "bg-panel text-foreground font-medium shadow-xs ring-1 ring-border"
-                      : "text-muted hover:text-foreground"
-                  }`}
-                >
-                  Split
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDiffMode("inline")}
-                  className={`px-2.5 py-0.5 text-[12px] rounded-[5px] transition-colors ${
-                    diffMode === "inline"
-                      ? "bg-panel text-foreground font-medium shadow-xs ring-1 ring-border"
-                      : "text-muted hover:text-foreground"
-                  }`}
-                >
-                  Inline
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Inline anomaly / status banners */}
-          {errorMsg && (
-            <div className="px-[18px] py-2 border-b border-error/30 bg-error-bg text-error text-xs flex items-center gap-2">
-              <WarningCircleIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="flex-1">{errorMsg}</span>
-              <button type="button" onClick={() => setErrorMsg(null)} className="text-xs underline">
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {statusNotice && !errorMsg && (
-            <div className="px-[18px] py-1.5 border-b border-border bg-subtle text-foreground-secondary text-xs flex items-center justify-between gap-2">
-              <span>{statusNotice}</span>
-              <button
-                type="button"
-                onClick={() => setStatusNotice(null)}
-                className="text-xs text-muted hover:text-foreground"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {/* File header strip + Full-bleed diff body */}
-          {loadingDiff ? (
-            <div className="flex-1 flex items-center justify-center text-muted">
-              <Spinner className="w-5 h-5" />
-            </div>
-          ) : !diffResult || diffResult.files.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center text-xs text-muted">
-              No differences between this checkpoint and the working tree.
-            </div>
-          ) : (
-            <>
-              <div className="h-[34px] px-[18px] bg-[var(--tab-strip-bg)] border-b border-border flex items-center gap-2 text-[12px] shrink-0 overflow-x-auto">
-                {diffResult.files.length === 1 ? (
+      <div
+        className={`flex flex-1 min-w-0 min-h-0 ${showCommitPanel ? "max-[1199px]:hidden" : ""}`}
+      >
+        {sidebarTab === "commits" && commitDiffPanel ? (
+          commitDiffPanel
+        ) : (
+          <section
+            aria-label="Change detail"
+            className="flex-1 min-w-0 ox-frame flex flex-col overflow-hidden"
+          >
+            {/* Header */}
+            <div className="px-[18px] py-3 border-b border-border flex flex-wrap items-center gap-2.5 bg-panel">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {selectedEntry ? (
                   <>
-                    <span className="font-mono font-medium text-foreground">
-                      {activeParsedFile?.path ?? diffResult.files[0]?.path}
-                    </span>
-                    <span className="font-mono text-muted">
-                      <span className="text-success">+{diffResult.files[0]?.additions ?? 0}</span>{" "}
-                      <span className="text-error">−{diffResult.files[0]?.deletions ?? 0}</span>
-                    </span>
+                    <span
+                      className={`w-[9px] h-[9px] rounded-full shrink-0 ${AUTHOR_DOT_CLASS[selectedEntry.parsed.author]}`}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-semibold text-foreground truncate">
+                        {selectedEntry.parsed.authorLabel} · {selectedEntry.parsed.title}
+                      </div>
+                      <div className="text-[12px] text-muted font-mono truncate">
+                        {formatCheckpointTime(selectedEntry.checkpoint.createdAt)} ·{" "}
+                        {selectedEntry.checkpoint.commitOid.slice(0, 7)}
+                      </div>
+                    </div>
                   </>
                 ) : (
-                  <div className="flex items-center gap-1.5">
-                    {diffResult.files.map((file) => {
-                      const active = activeParsedFile?.path === file.path;
-                      return (
-                        <button
-                          key={file.path}
-                          type="button"
-                          onClick={() => setSelectedFilePath(file.path)}
-                          className={`px-2 py-0.5 rounded-[5px] font-mono text-[11.5px] flex items-center gap-1.5 transition-colors ${
-                            active
-                              ? "bg-panel text-foreground font-medium ring-1 ring-border shadow-xs"
-                              : "text-muted hover:text-foreground hover:bg-subtle"
-                          }`}
-                        >
-                          <span>{file.path}</span>
-                          <span className="text-[10.5px]">
-                            <span className="text-success">+{file.additions}</span>{" "}
-                            <span className="text-error">−{file.deletions}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <span className="text-sm text-muted">Select a checkpoint</span>
                 )}
-                <span className="ml-auto shrink-0 text-muted">
-                  {(() => {
-                    const count = activeParsedFile ? activeParsedFile.hunks.length : 0;
-                    return `${count} ${count === 1 ? "hunk" : "hunks"}`;
-                  })()}
-                </span>
               </div>
 
-              <ScrollArea className="flex-1 min-w-0">
-                <div className="py-2">
-                  {activeParsedFile && activeParsedFile.hunks.length > 0 ? (
-                    activeParsedFile.hunks.map((hunk, idx) => (
-                      <HunkDiffView
-                        key={hunk.id}
-                        hunk={hunk}
-                        hunkIndex={idx}
-                        mode={diffMode}
-                        canRevert={diffResult.toId === null}
-                        reverting={revertingHunkId === hunk.id}
-                        providerLabel={selectedEntry?.parsed.authorLabel}
-                        onRevert={() => void handleRevertHunk(hunk)}
-                        onAskToRedo={
-                          selectedEntry?.parsed.threadId && onOpenThread
-                            ? () => onOpenThread(selectedEntry.parsed.threadId ?? "")
-                            : undefined
-                        }
-                      />
-                    ))
+              <div className="ml-auto flex items-center gap-1.5">
+                {selectedEntry?.parsed.threadId && onOpenThread && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenThread(selectedEntry.parsed.threadId ?? "")}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    Open thread
+                  </button>
+                )}
+
+                {selectedCheckpointId && (
+                  <button
+                    type="button"
+                    disabled={!diffResult || restoring}
+                    onClick={() => setRestoreConfirmOpen(true)}
+                    className="btn btn-secondary btn-sm disabled:opacity-50"
+                  >
+                    Restore before this
+                  </button>
+                )}
+
+                <div className="flex bg-sunken rounded-[7px] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setDiffMode("split")}
+                    className={`px-2.5 py-0.5 text-[12px] rounded-[5px] transition-colors ${
+                      diffMode === "split"
+                        ? "bg-panel text-foreground font-medium shadow-xs ring-1 ring-border"
+                        : "text-muted hover:text-foreground"
+                    }`}
+                  >
+                    Split
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDiffMode("inline")}
+                    className={`px-2.5 py-0.5 text-[12px] rounded-[5px] transition-colors ${
+                      diffMode === "inline"
+                        ? "bg-panel text-foreground font-medium shadow-xs ring-1 ring-border"
+                        : "text-muted hover:text-foreground"
+                    }`}
+                  >
+                    Inline
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Inline anomaly / status banners */}
+            {errorMsg && (
+              <div className="px-[18px] py-2 border-b border-error/30 bg-error-bg text-error text-xs flex items-center gap-2">
+                <WarningCircleIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="flex-1">{errorMsg}</span>
+                <button
+                  type="button"
+                  onClick={() => setErrorMsg(null)}
+                  className="text-xs underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {statusNotice && !errorMsg && (
+              <div className="px-[18px] py-1.5 border-b border-border bg-subtle text-foreground-secondary text-xs flex items-center justify-between gap-2">
+                <span>{statusNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setStatusNotice(null)}
+                  className="text-xs text-muted hover:text-foreground"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {/* File header strip + Full-bleed diff body */}
+            {loadingDiff ? (
+              <div className="flex-1 flex items-center justify-center text-muted">
+                <Spinner className="w-5 h-5" />
+              </div>
+            ) : !diffResult || diffResult.files.length === 0 ? (
+              <div className="flex-1 flex items-center justify-center text-xs text-muted">
+                No differences between this checkpoint and the working tree.
+              </div>
+            ) : (
+              <>
+                <div className="h-[34px] px-[18px] bg-[var(--tab-strip-bg)] border-b border-border flex items-center gap-2 text-[12px] shrink-0 overflow-x-auto">
+                  {diffResult.files.length === 1 ? (
+                    <>
+                      <span className="font-mono font-medium text-foreground">
+                        {activeParsedFile?.path ?? diffResult.files[0]?.path}
+                      </span>
+                      <span className="font-mono text-muted">
+                        <span className="text-success">+{diffResult.files[0]?.additions ?? 0}</span>{" "}
+                        <span className="text-error">−{diffResult.files[0]?.deletions ?? 0}</span>
+                      </span>
+                    </>
                   ) : (
-                    <div className="px-[18px] py-6 text-xs text-muted">
-                      No textual hunks available for this file.
+                    <div className="flex items-center gap-1.5">
+                      {diffResult.files.map((file) => {
+                        const active = activeParsedFile?.path === file.path;
+                        return (
+                          <button
+                            key={file.path}
+                            type="button"
+                            onClick={() => setSelectedFilePath(file.path)}
+                            className={`px-2 py-0.5 rounded-[5px] font-mono text-[11.5px] flex items-center gap-1.5 transition-colors ${
+                              active
+                                ? "bg-panel text-foreground font-medium ring-1 ring-border shadow-xs"
+                                : "text-muted hover:text-foreground hover:bg-subtle"
+                            }`}
+                          >
+                            <span>{file.path}</span>
+                            <span className="text-[10.5px]">
+                              <span className="text-success">+{file.additions}</span>{" "}
+                              <span className="text-error">−{file.deletions}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
+                  <span className="ml-auto shrink-0 text-muted">
+                    {(() => {
+                      const count = activeParsedFile ? activeParsedFile.hunks.length : 0;
+                      return `${count} ${count === 1 ? "hunk" : "hunks"}`;
+                    })()}
+                  </span>
                 </div>
-              </ScrollArea>
-            </>
-          )}
-        </section>
-      )}
+
+                <ScrollArea className="flex-1 min-w-0">
+                  <div className="py-2">
+                    {activeParsedFile && activeParsedFile.hunks.length > 0 ? (
+                      activeParsedFile.hunks.map((hunk, idx) => (
+                        <HunkDiffView
+                          key={hunk.id}
+                          hunk={hunk}
+                          hunkIndex={idx}
+                          mode={diffMode}
+                          canRevert={diffResult.toId === null}
+                          reverting={revertingHunkId === hunk.id}
+                          providerLabel={selectedEntry?.parsed.authorLabel}
+                          onRevert={() => void handleRevertHunk(hunk)}
+                          onAskToRedo={
+                            selectedEntry?.parsed.threadId && onOpenThread
+                              ? () => onOpenThread(selectedEntry.parsed.threadId ?? "")
+                              : undefined
+                          }
+                        />
+                      ))
+                    ) : (
+                      <div className="px-[18px] py-6 text-xs text-muted">
+                        No textual hunks available for this file.
+                      </div>
+                    )}
+                  </div>
+                </ScrollArea>
+              </>
+            )}
+          </section>
+        )}
+      </div>
 
       {/* Right Column: Changes, Commit message, Label this version, Remote strip */}
-      <aside aria-label="Commit" className="w-[320px] shrink-0 flex flex-col gap-2 min-h-0">
+      <aside
+        id="history-commit-panel"
+        aria-label="Commit changes"
+        className={`w-[320px] shrink-0 flex flex-col gap-2 min-h-0 overflow-auto max-[1199px]:w-full ${showCommitPanel ? "" : "max-[1199px]:hidden"}`}
+      >
         {/* Card 1: Changes */}
         <div className="ox-frame p-3 flex flex-col gap-1.5 max-h-[240px] overflow-y-auto">
           <div className="flex items-center">
@@ -1204,7 +1226,7 @@ export function HistoryWorkspace({
       {restoreConfirmOpen && (
         <ConfirmDialog
           title="Restore checkpoint"
-          message={`Restore working tree to ${selectedCheckpointId ?? "checkpoint"}? A safety checkpoint of your current state will be created first.`}
+          message="Restore this checkpoint? Your current files will be saved in a new checkpoint first."
           confirmLabel={restoring ? "Restoring..." : "Restore"}
           onConfirm={() => void handleConfirmRestore()}
           onCancel={() => setRestoreConfirmOpen(false)}
