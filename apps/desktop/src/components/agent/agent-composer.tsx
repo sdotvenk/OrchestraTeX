@@ -1170,7 +1170,7 @@ export function AgentComposer({
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => void onInterruptTurn(activeThread.summary.id)}
+                  onClick={() => void onInterruptTurn(activeThread.summary.id).catch(() => {})}
                   className="size-7 rounded-[8px] border border-border-dark bg-panel text-foreground hover:bg-subtle inline-flex items-center justify-center transition-colors"
                   title="Stop response"
                   aria-label="Stop response"

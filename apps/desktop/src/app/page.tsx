@@ -6320,6 +6320,16 @@ export default function EditorPage() {
                             toast(String(error), "error"),
                           )
                         }
+                        onChangeAgentDelegation={
+                          activeWorkspaceThread
+                            ? (allowAgentDelegation) =>
+                                void agent.updateThread(activeWorkspaceThread.id, {
+                                  allowAgentDelegation,
+                                })
+                            : undefined
+                        }
+                        onStopThread={agent.interruptTurn}
+                        onSteerThread={agent.steerTurn}
                         onDelegate={
                           activeWorkspaceThread && !activeWorkspaceThread.archived
                             ? () => openDelegate()
@@ -6341,6 +6351,7 @@ export default function EditorPage() {
                           gitStatus?.hasCommits &&
                           activeWorkspaceThread &&
                           !activeWorktreePath &&
+                          activeWorkspaceThread.lineageKind !== "delegate" &&
                           !activeWorkspaceThread.providerSessionId &&
                           activeWorkspaceThread.messageCount === 0
                             ? handleCreateThreadWorktree

@@ -36,7 +36,7 @@ export function buildThreadLineage(threads: ThreadSummary[], collapsed: Set<stri
   return result;
 }
 
-export function threadStatusLabel({ status, messageCount }: ThreadSummary) {
+export function threadStatusLabel({ status, messageCount, lastTurnCancelled }: ThreadSummary) {
   switch (status) {
     case "running":
     case "retry":
@@ -46,6 +46,7 @@ export function threadStatusLabel({ status, messageCount }: ThreadSummary) {
     case "error":
       return "Error";
     default:
+      if (lastTurnCancelled) return "Cancelled";
       return messageCount > 0 ? "Done" : "Ready";
   }
 }

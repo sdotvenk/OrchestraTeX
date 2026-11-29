@@ -4,7 +4,7 @@ use super::types::{
     now_millis, AgentMessage, AgentPart, AgentProviderId, AgentStreamEvent, AgentThread,
     AttachmentInput, InteractionMode, InteractionResponse, ModelInfo, PendingInteraction,
     PermissionOption, PlanTaskItem, ProviderCustomConfig, ProviderStatus, SlashCommandInfo,
-    ThreadSummary, TokenUsageSnapshot,
+    ThreadLineageKind, ThreadSummary, TokenUsageSnapshot,
 };
 use crate::commands::fs::{
     canonical_path_in_project, read_bounded_project_file, write_project_file, PROJECT_WRITES,
@@ -60,6 +60,7 @@ pub struct AcpClient {
     session_modes: Arc<Mutex<HashMap<String, Vec<String>>>>,
     session_model_config_id: Arc<Mutex<HashMap<String, String>>>,
     session_effort_config_id: Arc<Mutex<HashMap<String, String>>>,
+    mcp_http_supported: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +85,7 @@ impl AcpClient {
         let provider_id = thread.provider_id;
         let cwd = thread.effective_workspace_path();
         let mut cmd = spawn_cli_command(binary_path, extra_args, cwd).await;
+        super::orchestration_mcp::bypass_proxy(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -121,7 +123,7 @@ impl AcpClient {
             Arc::new(Mutex::new(HashMap::<String, PendingAcpPermission>::new()));
         let terminals = Arc::new(Mutex::new(HashMap::<String, AcpTerminalProcess>::new()));
 
-        let client = Self {
+        let mut client = Self {
             provider_id,
             stdin_tx: stdin_tx.clone(),
             next_id: Arc::new(AtomicU64::new(1)),
@@ -135,6 +137,7 @@ impl AcpClient {
             session_modes: Arc::new(Mutex::new(HashMap::new())),
             session_model_config_id: Arc::new(Mutex::new(HashMap::new())),
             session_effort_config_id: Arc::new(Mutex::new(HashMap::new())),
+            mcp_http_supported: false,
         };
 
         if let Some(stderr) = stderr {
@@ -149,7 +152,7 @@ impl AcpClient {
                             provider_id,
                             thread_id: None,
                             stream: "stderr".to_string(),
-                            message: line,
+                            message: super::orchestration_mcp::redact(&line),
                         },
                     );
                 }
@@ -170,9 +173,10 @@ impl AcpClient {
                 if trimmed.is_empty() {
                     continue;
                 }
-                let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                let Ok(mut msg) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
+                super::orchestration_mcp::redact_values(&mut msg);
 
                 let has_method = msg.get("method").and_then(|v| v.as_str()).is_some();
                 let has_id = msg.get("id").is_some() && !msg.get("id").unwrap().is_null();
@@ -246,7 +250,7 @@ impl AcpClient {
         });
 
         // Handshake
-        let _init_res = client
+        let init_res = client
             .rpc_call(
                 "initialize",
                 json!({
@@ -263,6 +267,10 @@ impl AcpClient {
             )
             .await?;
 
+        client.mcp_http_supported = init_res
+            .pointer("/agentCapabilities/mcpCapabilities/http")
+            .and_then(Value::as_bool)
+            == Some(true);
         Ok(client)
     }
 
@@ -307,6 +315,20 @@ impl AcpClient {
         app: &AppHandle,
         thread: &AgentThread,
     ) -> Result<String, String> {
+        let registration = if self.mcp_http_supported {
+            app.state::<super::AgentManagerState>()
+                .orchestration
+                .mcp
+                .register(app, &thread.summary)
+                .await
+                .ok()
+        } else {
+            None
+        };
+        super::orchestration::update_support(app, store, &thread.summary, registration.is_some())
+            .await;
+        let mcp_servers =
+            registration.map_or_else(|| json!([]), |registration| registration.acp_servers());
         if let Some(ref existing_sid) = thread.summary.provider_session_id {
             let already_mapped = self
                 .session_to_local
@@ -326,7 +348,7 @@ impl AcpClient {
                     json!({
                         "sessionId": existing_sid,
                         "cwd": thread.summary.effective_workspace_path(),
-                        "mcpServers": [],
+                        "mcpServers": mcp_servers,
                     }),
                 )
                 .await
@@ -341,7 +363,7 @@ impl AcpClient {
                 "session/new",
                 json!({
                     "cwd": thread.summary.effective_workspace_path(),
-                    "mcpServers": [],
+                    "mcpServers": mcp_servers,
                 }),
             )
             .await?;
@@ -491,6 +513,7 @@ impl AcpClient {
     ) -> Result<(), String> {
         let session_id = self.ensure_session(&store, &app, thread).await?;
 
+        let mut applied_plan = false;
         // Apply mode/model/effort if supported
         if let Some(available_modes) = self.session_modes.lock().await.get(&session_id).cloned() {
             let desired = if thread.summary.interaction_mode == InteractionMode::Plan {
@@ -506,13 +529,21 @@ impl AcpClient {
                 })
             };
             if let Some(mode_id) = desired {
-                let _ = self
+                let result = self
                     .rpc_call(
                         "session/set_mode",
                         json!({ "sessionId": session_id, "modeId": mode_id }),
                     )
                     .await;
+                applied_plan = result.is_ok();
             }
+        }
+
+        if thread.summary.lineage_kind == Some(ThreadLineageKind::Delegate)
+            && thread.summary.interaction_mode == InteractionMode::Plan
+            && !applied_plan
+        {
+            return Err("This ACP provider cannot run a delegated turn in Plan mode.".into());
         }
 
         if let Some(ref model) = thread.summary.model {

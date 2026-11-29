@@ -2,7 +2,7 @@ import type { ProviderStatus, ThreadSummary } from "./types";
 
 export interface DelegateResult {
   summary: ThreadSummary;
-  status: "ready" | "working" | "waiting" | "done" | "error";
+  status: "ready" | "working" | "waiting" | "done" | "error" | "cancelled";
   dispatchError: string | null;
 }
 

@@ -84,6 +84,7 @@ impl CodexClient {
     ) -> Result<Self, String> {
         let args = vec!["app-server".to_string(), "--stdio".to_string()];
         let mut cmd = spawn_cli_command(binary_path, &args, "").await;
+        super::orchestration_mcp::bypass_proxy(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -151,7 +152,7 @@ impl CodexClient {
                             provider_id: AgentProviderId::Codex,
                             thread_id: None,
                             stream: "stderr".to_string(),
-                            message: line,
+                            message: super::orchestration_mcp::redact(&line),
                         },
                     );
                 }
@@ -169,9 +170,10 @@ impl CodexClient {
                 if trimmed.is_empty() {
                     continue;
                 }
-                let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                let Ok(mut msg) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
+                super::orchestration_mcp::redact_values(&mut msg);
 
                 let has_method = msg.get("method").and_then(|v| v.as_str()).is_some();
                 let has_id = msg.get("id").is_some() && !msg.get("id").unwrap().is_null();
@@ -344,6 +346,19 @@ impl CodexClient {
         let sandbox_mode =
             map_codex_sandbox_mode(thread.summary.interaction_mode, thread.summary.runtime_mode);
 
+        let registration = app
+            .state::<super::AgentManagerState>()
+            .orchestration
+            .mcp
+            .register(app, &thread.summary)
+            .await
+            .ok();
+        super::orchestration::update_support(app, store, &thread.summary, registration.is_some())
+            .await;
+        let config = registration
+            .as_ref()
+            .map(|registration| registration.codex_config());
+
         if let Some(ref codex_tid) = thread.summary.provider_session_id {
             let already_mapped = self.codex_to_local.lock().await.contains_key(codex_tid);
             if already_mapped {
@@ -366,12 +381,14 @@ impl CodexClient {
                         "approvalPolicy": approval_policy,
                         "sandbox": sandbox_mode,
                         "excludeTurns": true,
+                        "config": config,
                     }),
                 )
                 .await;
             if resume_res.is_ok() {
                 return Ok(codex_tid.clone());
             }
+            self.codex_to_local.lock().await.remove(codex_tid);
         }
 
         let res = self
@@ -383,6 +400,7 @@ impl CodexClient {
                     "approvalPolicy": approval_policy,
                     "sandbox": sandbox_mode,
                     "ephemeral": false,
+                    "config": config,
                 }),
             )
             .await?;
@@ -571,12 +589,27 @@ impl CodexClient {
         Ok(())
     }
 
-    pub async fn fork_thread(&self, source_codex_tid: &str) -> Result<String, String> {
+    pub async fn fork_thread(
+        &self,
+        app: &AppHandle,
+        source_codex_tid: &str,
+        forked: &super::types::ThreadSummary,
+    ) -> Result<String, String> {
+        // Supply a fresh scope at fork time, before the server loads the copied session.
+        let config = app
+            .state::<super::AgentManagerState>()
+            .orchestration
+            .mcp
+            .register(app, forked)
+            .await?
+            .codex_config();
         let res = self
             .rpc_call(
                 "thread/fork",
                 json!({
                     "threadId": source_codex_tid,
+                    "cwd": forked.effective_workspace_path(),
+                    "config": config,
                 }),
             )
             .await?;

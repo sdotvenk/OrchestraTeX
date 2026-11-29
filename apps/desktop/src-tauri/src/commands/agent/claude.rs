@@ -748,8 +748,28 @@ pub async fn spawn_claude_session(
         args.push(thread.summary.id.clone());
     }
 
+    let registration = app
+        .state::<super::AgentManagerState>()
+        .orchestration
+        .mcp
+        .register(&app, &thread.summary)
+        .await
+        .ok();
+    super::orchestration::update_support(&app, &store, &thread.summary, registration.is_some())
+        .await;
+    if let Some(config) = &registration {
+        args.extend([
+            "--mcp-config".to_string(),
+            config.claude_config().to_string(),
+        ]);
+    }
     let mut cmd =
         spawn_cli_command(&bin_path, &args, thread.summary.effective_workspace_path()).await;
+    if let Some(config) = &registration {
+        let (name, token) = config.claude_env();
+        cmd.env(name, token);
+        super::orchestration_mcp::bypass_proxy(&mut cmd);
+    }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -827,7 +847,7 @@ pub async fn spawn_claude_session(
                         provider_id: AgentProviderId::Claude,
                         thread_id: Some(tid.clone()),
                         stream: "stderr".to_string(),
-                        message: line,
+                        message: super::orchestration_mcp::redact(&line),
                     },
                 );
             }
@@ -860,9 +880,10 @@ pub async fn spawn_claude_session(
             if trimmed.is_empty() {
                 continue;
             }
-            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            let Ok(mut val) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
+            super::orchestration_mcp::redact_values(&mut val);
 
             let event_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
             match event_type {

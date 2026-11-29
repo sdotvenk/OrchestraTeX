@@ -1,4 +1,4 @@
-import { LockSimpleIcon, UserIcon } from "@phosphor-icons/react";
+import { GitFork, LockSimpleIcon, UserIcon } from "@phosphor-icons/react";
 import { memo, useMemo, useState } from "react";
 import { ProviderIcon } from "@/components/agent/icons";
 import { formatProviderDisplayName } from "@/lib/agent/model-display";
@@ -28,6 +28,9 @@ function MarkGlyph({ kind, color }: { kind: ScoreMark["kind"]; color: string }) 
       </svg>
     );
   }
+  if (kind === "orchestration") {
+    return <GitFork aria-hidden="true" className="size-3" />;
+  }
   if (kind === "wait") {
     return <LockSimpleIcon aria-hidden="true" className="size-3" />;
   }
@@ -43,13 +46,15 @@ const MARK_LABEL: Record<ScoreMark["kind"], string> = {
   edit: "Edit",
   compile: "Build",
   wait: "Approval or question",
+  orchestration: "Agent orchestration",
 };
 
 function markDetails(lane: ScoreLane, mark: ScoreMark) {
   return [
     lane.title,
     lane.provider === "you" ? null : formatProviderDisplayName(lane.provider),
-    MARK_LABEL[mark.kind],
+    mark.toolTitle ?? MARK_LABEL[mark.kind],
+    mark.toolStatus === "error" ? "Failed" : mark.toolStatus,
     mark.waitState === "waiting" ? "Waiting" : mark.waitState,
     mark.filePath,
     mark.lines && `Lines ${mark.lines}`,

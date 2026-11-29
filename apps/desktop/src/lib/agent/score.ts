@@ -12,7 +12,7 @@ export const SCORE_WINDOW_MS = 15 * 60 * 1000;
 
 const MAX_SCORE_MARKS = 160;
 
-export type ScoreKind = "read" | "edit" | "compile" | "wait";
+export type ScoreKind = "read" | "edit" | "compile" | "wait" | "orchestration";
 export interface ScoreMark {
   id: string;
   projectPath: string;
@@ -25,6 +25,8 @@ export interface ScoreMark {
   parentCallId?: string;
   lines?: string;
   waitState?: "waiting" | "approved" | "resolved";
+  toolStatus?: string;
+  toolTitle?: string;
 }
 export interface ScoreLane {
   id: string;
@@ -39,6 +41,7 @@ export interface ScoreLane {
 export function classifyScoreTool(
   part: Extract<AgentPart, { type: "tool" }>,
 ): Exclude<ScoreKind, "wait"> | undefined {
+  if (part.tool.startsWith("delegation.")) return "orchestration";
   const name = part.tool.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (/^(read|readfile|view|cat)$/.test(name)) return "read";
   if (/^(edit|editfile|write|writefile|applypatch|multiedit|notebookedit|delete)$/.test(name))
@@ -86,12 +89,13 @@ export function createScoreCollector() {
         if (!kind) return;
         const key = JSON.stringify([projectPath, threadId, messageId, part.callId, kind]);
         const previous = toolMarks.get(key) ?? [];
-        if (part.status === "error") {
+        if (part.status === "error" && kind !== "orchestration") {
           for (const mark of previous) changed = marks.delete(mark.id) || changed;
           toolMarks.delete(key);
           return;
         }
-        if (part.status !== "running" && part.status !== "completed") return;
+        if (kind !== "orchestration" && part.status !== "running" && part.status !== "completed")
+          return;
 
         const inputPath =
           part.filePath ?? part.input.file_path ?? part.input.filePath ?? part.input.path;
@@ -138,6 +142,8 @@ export function createScoreCollector() {
           parentCallId: part.parentToolCallId ?? previous[0]?.parentCallId,
           filePath,
           lines,
+          toolStatus: kind === "orchestration" ? part.status : undefined,
+          toolTitle: kind === "orchestration" ? (part.title ?? undefined) : undefined,
         }));
         if (
           next.length === previous.length &&
@@ -145,7 +151,8 @@ export function createScoreCollector() {
             (mark, i) =>
               mark.id === previous[i]?.id &&
               mark.lines === previous[i]?.lines &&
-              mark.parentCallId === previous[i]?.parentCallId,
+              mark.parentCallId === previous[i]?.parentCallId &&
+              mark.toolStatus === previous[i]?.toolStatus,
           )
         )
           return;

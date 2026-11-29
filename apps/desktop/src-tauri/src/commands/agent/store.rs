@@ -140,6 +140,19 @@ impl ThreadStore {
             .and_then(|threads| threads.iter().find(|t| t.summary.id == thread_id).cloned()))
     }
 
+    pub(crate) async fn get_thread_summary(
+        &self,
+        project: &str,
+        thread: &str,
+    ) -> Result<Option<ThreadSummary>, String> {
+        let mut cache = self.cache.lock().await;
+        let key = self.ensure_loaded_in_cache(project, &mut cache).await?;
+        Ok(cache
+            .get(&key)
+            .and_then(|threads| threads.iter().find(|entry| entry.summary.id == thread))
+            .map(|entry| entry.summary.clone()))
+    }
+
     pub async fn get_thread_model(&self, project_path: &str, thread_id: &str) -> Option<String> {
         let mut cache = self.cache.lock().await;
         let key = self
@@ -308,6 +321,14 @@ impl ThreadStore {
                 .await?;
             let threads = cache.entry(key).or_default();
             threads.retain(|t| t.summary.id != thread_id);
+            for entry in threads.iter_mut() {
+                if entry.summary.lineage_kind == Some(ThreadLineageKind::Delegate)
+                    && entry.summary.parent_thread_id.as_deref() == Some(thread_id)
+                {
+                    entry.summary.parent_thread_id = None;
+                    entry.summary.lineage_kind = None;
+                }
+            }
             threads.clone()
         };
         self.write_all_locked(project_path, &snapshot).await
@@ -369,6 +390,10 @@ impl ThreadStore {
                 message_count: 0,
                 last_preview: None,
                 status: "idle".to_string(),
+                allow_agent_delegation: parent.is_none_or(|parent| parent.allow_agent_delegation),
+                last_turn_cancelled: false,
+                queued_agent_turns: 0,
+                agent_delegation_supported: None,
                 workspace_path: parent.and_then(|parent| parent.workspace_path.clone()),
                 workspace_branch: parent.and_then(|parent| parent.workspace_branch.clone()),
                 parent_thread_id: parent.map(|parent| parent.id.clone()),
@@ -532,6 +557,7 @@ impl ThreadStore {
 
 fn reset_abandoned_turns(threads: &mut [AgentThread]) {
     for thread in threads {
+        thread.summary.queued_agent_turns = 0;
         if thread.summary.runtime_mode == RuntimeMode::FullAccess && !thread.full_access_approved {
             thread.summary.runtime_mode = RuntimeMode::ApprovalRequired;
             thread.summary.provider_session_id = None;

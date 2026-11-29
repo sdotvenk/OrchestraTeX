@@ -1,6 +1,6 @@
 "use client";
 
-import { SpinnerGap } from "@phosphor-icons/react";
+import { GitFork, SpinnerGap } from "@phosphor-icons/react";
 import { memo, useState } from "react";
 import type { AgentPart } from "@/lib/agent/types";
 import { toRelativeProjectPath } from "./utils";
@@ -80,7 +80,9 @@ export const ToolDisplay = memo(function ToolDisplay({
   );
   const [showFullOutput, setShowFullOutput] = useState(false);
 
-  const summary = getToolSummaryLabel(part, projectPath);
+  const orchestration = part.tool.startsWith("delegation.");
+  const label = orchestration ? (part.title ?? part.tool) : part.tool;
+  const summary = orchestration ? "" : getToolSummaryLabel(part, projectPath);
   const isRunning = part.status === "running";
   const isError = part.status === "error" || Boolean(part.error);
 
@@ -125,6 +127,11 @@ export const ToolDisplay = memo(function ToolDisplay({
                   className="size-2.5 text-[var(--message-accent,var(--accent))] motion-safe:animate-spin shrink-0"
                   aria-hidden="true"
                 />
+              ) : orchestration ? (
+                <GitFork
+                  className={isError ? "size-3 text-error" : "size-3 text-accent"}
+                  aria-hidden="true"
+                />
               ) : isReadOrSearch ? (
                 <svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true">
                   <rect
@@ -150,7 +157,7 @@ export const ToolDisplay = memo(function ToolDisplay({
             </span>
 
             <span className="font-medium leading-[22px] text-foreground max-w-full truncate">
-              {part.tool}
+              {label}
             </span>
 
             {summary && !relFile && (

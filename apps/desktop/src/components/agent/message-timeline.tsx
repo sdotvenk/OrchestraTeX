@@ -762,6 +762,16 @@ export const MessageTimeline = memo(function MessageTimeline({
                 );
               }
 
+              if (msg.role === "tool") {
+                return (
+                  <div key={msg.id} className="rounded-lg border border-border px-2.5 py-1">
+                    {msg.parts.map((part) =>
+                      part.type === "tool" ? <ToolDisplay key={part.id} part={part} /> : null,
+                    )}
+                  </div>
+                );
+              }
+
               const isLastMsg = idx === messages.length - 1;
               const next = messages[idx + 1];
               const userMessageId = precedingUserIds[idx];

@@ -36,6 +36,7 @@ import { formatShortPath } from "./orchestration-types";
 import { ProjectContext } from "./project-context";
 import { ProviderOnboarding } from "./provider-onboarding";
 import { TasksDisplay } from "./tasks-display";
+import { ThreadDelegationSetting } from "./thread-delegation-setting";
 import { ThreadFamily } from "./thread-family";
 import { ThreadList } from "./thread-list";
 import { UsagePopover } from "./usage-popover";
@@ -718,10 +719,19 @@ export const AgentPanel = memo(function AgentPanel({
             )}
             {chatMode && activeThread && chatTab === "subagents" ? (
               <div className="flex-1 min-h-0 overflow-auto p-4">
+                <ThreadDelegationSetting
+                  key={activeThread.summary.id}
+                  thread={activeThread.summary}
+                  onChange={(allowAgentDelegation) => {
+                    void agent.updateThread(activeThread.summary.id, { allowAgentDelegation });
+                  }}
+                />
                 <ThreadFamily
                   active={activeThread.summary}
                   threads={lineageThreads}
                   onOpenThread={(thread) => void agent.loadThread(thread.id).catch(() => {})}
+                  onStopThread={agent.interruptTurn}
+                  onSteerThread={agent.steerTurn}
                 />
                 {!childCount && (
                   <div className="mt-4 flex flex-wrap items-center gap-2 px-2">

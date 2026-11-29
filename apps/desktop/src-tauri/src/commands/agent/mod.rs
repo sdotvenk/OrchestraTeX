@@ -3,6 +3,8 @@ pub mod binary;
 pub mod claude;
 pub mod codex;
 pub mod delegation;
+pub mod orchestration;
+mod orchestration_mcp;
 pub mod store;
 pub mod types;
 pub mod usage_log;
@@ -34,6 +36,8 @@ pub struct AgentManagerState {
     acp_clients: Arc<Mutex<HashMap<String, AcpClient>>>,
     rate_limit_cache: Arc<Mutex<HashMap<AgentProviderId, RateLimitsSnapshot>>>,
     worktree_locks: worktree::WorktreeLockMap,
+    turn_start_locks: worktree::WorktreeLockMap,
+    orchestration: orchestration::OrchestrationState,
     review_turns: Mutex<HashMap<String, ReviewTurn>>,
     provider_probe: Mutex<Option<(String, oneshot::Sender<()>)>>,
     custom_command_approval: Mutex<()>,
@@ -199,6 +203,8 @@ impl Default for AgentManagerState {
             acp_clients: Arc::new(Mutex::new(HashMap::new())),
             rate_limit_cache: Arc::new(Mutex::new(HashMap::new())),
             worktree_locks: Arc::new(Mutex::new(HashMap::new())),
+            turn_start_locks: Arc::new(Mutex::new(HashMap::new())),
+            orchestration: orchestration::OrchestrationState::default(),
             review_turns: Mutex::new(HashMap::new()),
             provider_probe: Mutex::new(None),
             custom_command_approval: Mutex::new(()),
@@ -270,6 +276,8 @@ impl AgentManagerState {
     }
 
     pub async fn shutdown_all(&self) {
+        self.orchestration.mcp.revoke_all().await;
+        self.orchestration.clear_queues().await;
         let claude_handles: Vec<ClaudeSessionHandle> = {
             let mut guard = self.claude_sessions.lock().await;
             guard.drain().map(|(_, h)| h).collect()
@@ -616,7 +624,15 @@ pub async fn agent_create_worktree(
     thread_id: String,
 ) -> Result<ThreadSummary, String> {
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
+    let _policy = state.orchestration.policy.lock().await;
     let store = state.get_store(&app).await?;
+    let threads = store.list_threads(&project_path).await?;
+    if threads.iter().any(|t| {
+        t.lineage_kind == Some(ThreadLineageKind::Delegate)
+            && (t.id == thread_id || t.parent_thread_id.as_deref() == Some(&thread_id))
+    }) {
+        return Err("Delegated threads share their parent's checkout.".into());
+    }
     worktree::create_worktree_core(
         Some(&app),
         &store,
@@ -728,8 +744,10 @@ pub async fn agent_update_thread(
     reasoning_effort: Option<String>,
     interaction_mode: Option<InteractionMode>,
     runtime_mode: Option<RuntimeMode>,
+    allow_agent_delegation: Option<bool>,
 ) -> Result<ThreadSummary, String> {
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
+    let _policy = state.orchestration.policy.lock().await;
     let _thread_guard =
         worktree::acquire_thread_lock(&state.worktree_locks, &project_path, &thread_id).await;
     let store = state.get_store(&app).await?;
@@ -737,6 +755,13 @@ pub async fn agent_update_thread(
         .get_thread(&project_path, &thread_id)
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
+
+    if runtime_mode.is_some() || interaction_mode.is_some() {
+        let mut next = existing.summary.clone();
+        next.runtime_mode = runtime_mode.unwrap_or(next.runtime_mode);
+        next.interaction_mode = interaction_mode.unwrap_or(next.interaction_mode);
+        orchestration::validate_update(&store, &next).await?;
+    }
 
     let provider_changed = provider_id
         .map(|p| p != existing.summary.provider_id)
@@ -756,10 +781,7 @@ pub async fn agent_update_thread(
                 != (existing.summary.runtime_mode == RuntimeMode::FullAccess)
         })
         .unwrap_or(false);
-    let is_turn_active = matches!(
-        existing.summary.status.as_str(),
-        "running" | "waiting_input"
-    );
+    let is_turn_active = orchestration::is_active(&existing.summary.status);
     let claude_startup_change = !provider_changed
         && existing.summary.provider_id == AgentProviderId::Claude
         && (effort_changed || full_access_changed);
@@ -851,7 +873,11 @@ pub async fn agent_update_thread(
                 if p != t.summary.provider_id {
                     t.summary.provider_id = p;
                     t.summary.provider_session_id = None;
+                    t.summary.agent_delegation_supported = None;
                 }
+            }
+            if let Some(enabled) = allow_agent_delegation {
+                t.summary.allow_agent_delegation = enabled;
             }
             if let Some(ref m) = model {
                 t.summary.model = if m.is_empty() { None } else { Some(m.clone()) };
@@ -871,6 +897,11 @@ pub async fn agent_update_thread(
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
 
     if provider_changed {
+        state
+            .orchestration
+            .mcp
+            .revoke(&project_path, &thread_id)
+            .await;
         if let Some(handle) = state.claude_sessions.lock().await.remove(&thread_id) {
             handle.kill().await;
         }
@@ -918,6 +949,15 @@ pub async fn agent_delete_thread(
     thread_id: String,
 ) -> Result<(), String> {
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
+    let _turn_guard =
+        worktree::acquire_thread_lock(&state.turn_start_locks, &project_path, &thread_id).await;
+    let _policy = state.orchestration.policy.lock().await;
+    state
+        .orchestration
+        .mcp
+        .revoke(&project_path, &thread_id)
+        .await;
+    orchestration::clear_queue(&state, &project_path, &thread_id).await;
     if let Some(turn) = state.active_review_turn(&project_path, &thread_id).await {
         turn.finish(&app, false, None).await;
     }
@@ -986,36 +1026,14 @@ pub async fn agent_fork_thread(
 
     let now = now_millis();
     let new_id = uuid::Uuid::new_v4().to_string();
-    let mut forked_provider_sid = None;
-
-    if source.summary.provider_id == AgentProviderId::Codex {
-        if let Some(ref src_sid) = source.summary.provider_session_id {
-            let bin = find_cli_binary(&["codex"], custom_binary_path.as_deref())
-                .await
-                .ok_or_else(|| "Codex CLI not found".to_string())?;
-            let client = ensure_codex_client(
-                app.clone(),
-                store.clone(),
-                state.rate_limit_cache.clone(),
-                state.codex_client.clone(),
-                &bin,
-            )
-            .await?;
-            forked_provider_sid = client.fork_thread(src_sid).await.ok();
-        }
-    } else if source.summary.provider_id == AgentProviderId::Claude {
-        // Claude forks on first message using --resume <src> --fork-session or immediately spawns
-        forked_provider_sid = None;
-    }
-
-    let forked = AgentThread {
+    let mut forked = AgentThread {
         full_access_approved: source.full_access_approved,
         summary: ThreadSummary {
             id: new_id.clone(),
             project_path: source.summary.project_path.clone(),
             title: format!("{} (Fork)", source.summary.title),
             provider_id: source.summary.provider_id,
-            provider_session_id: forked_provider_sid,
+            provider_session_id: None,
             model: source.summary.model.clone(),
             reasoning_effort: source.summary.reasoning_effort.clone(),
             interaction_mode: source.summary.interaction_mode,
@@ -1027,6 +1045,10 @@ pub async fn agent_fork_thread(
             message_count: source.messages.len(),
             last_preview: source.summary.last_preview.clone(),
             status: "idle".to_string(),
+            allow_agent_delegation: source.summary.allow_agent_delegation,
+            last_turn_cancelled: false,
+            queued_agent_turns: 0,
+            agent_delegation_supported: None,
             workspace_path: if fork_to_main_workspace.unwrap_or(false) {
                 None
             } else {
@@ -1046,6 +1068,26 @@ pub async fn agent_fork_thread(
         tasks: source.tasks.clone(),
         pending_interaction: None,
     };
+
+    if source.summary.provider_id == AgentProviderId::Codex {
+        if let Some(ref src_sid) = source.summary.provider_session_id {
+            let bin = find_cli_binary(&["codex"], custom_binary_path.as_deref())
+                .await
+                .ok_or_else(|| "Codex CLI not found".to_string())?;
+            let client = ensure_codex_client(
+                app.clone(),
+                store.clone(),
+                state.rate_limit_cache.clone(),
+                state.codex_client.clone(),
+                &bin,
+            )
+            .await?;
+            forked.summary.provider_session_id = client
+                .fork_thread(&app, src_sid, &forked.summary)
+                .await
+                .ok();
+        }
+    }
 
     store.save_thread(forked.clone()).await?;
 
@@ -1205,7 +1247,90 @@ pub async fn agent_send_message(
     display_text: Option<String>,
     display_label: Option<String>,
 ) -> Result<(), String> {
+    dispatch_message(
+        app,
+        state,
+        project_path,
+        thread_id,
+        content,
+        attachments,
+        review_message_id,
+        display_text,
+        display_label,
+        None,
+    )
+    .await
+}
+
+pub(super) const THREAD_BUSY: &str = "This thread already has a turn in progress";
+
+async fn dispatch_queued_child(
+    app: &AppHandle,
+    scope: &orchestration::SessionScope,
+    thread_id: &str,
+    queue_id: &str,
+    content: String,
+) -> Result<(), String> {
+    dispatch_message(
+        app.clone(),
+        app.state(),
+        scope.project.clone(),
+        thread_id.to_string(),
+        content,
+        None,
+        None,
+        None,
+        Some("Parent agent".into()),
+        Some((scope, queue_id)),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_message(
+    app: AppHandle,
+    state: State<'_, AgentManagerState>,
+    project_path: String,
+    thread_id: String,
+    content: String,
+    attachments: Option<Vec<AttachmentInput>>,
+    review_message_id: Option<String>,
+    display_text: Option<String>,
+    display_label: Option<String>,
+    queued: Option<(&orchestration::SessionScope, &str)>,
+) -> Result<(), String> {
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
+    let _turn_guard =
+        worktree::acquire_thread_lock(&state.turn_start_locks, &project_path, &thread_id).await;
+    dispatch_message_in_thread(
+        app,
+        state,
+        project_path,
+        thread_id,
+        content,
+        attachments,
+        review_message_id,
+        display_text,
+        display_label,
+        queued,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_message_in_thread(
+    app: AppHandle,
+    state: State<'_, AgentManagerState>,
+    project_path: String,
+    thread_id: String,
+    content: String,
+    attachments: Option<Vec<AttachmentInput>>,
+    review_message_id: Option<String>,
+    display_text: Option<String>,
+    display_label: Option<String>,
+    queued: Option<(&orchestration::SessionScope, &str)>,
+) -> Result<(), String> {
+    super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
     let atts =
         resolve_attachments(&app.state(), &project_path, attachments.unwrap_or_default()).await?;
@@ -1262,6 +1387,7 @@ pub async fn agent_send_message(
         message_id: user_msg.id.clone(),
     });
     let thread = {
+        let _policy = state.orchestration.policy.lock().await;
         let _restore_guard = super::checkpoints::RESTORE_GATE.lock().await;
         let _wt_guard =
             worktree::acquire_thread_lock(&state.worktree_locks, &project_path, &thread_id).await;
@@ -1269,9 +1395,13 @@ pub async fn agent_send_message(
             .get_thread(&project_path, &thread_id)
             .await?
             .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
-        if matches!(current.summary.status.as_str(), "running" | "waiting_input") {
-            return Err("This thread already has a turn in progress".to_string());
+        if orchestration::is_active(&current.summary.status) {
+            return Err(THREAD_BUSY.to_string());
         }
+        if let Some((scope, id)) = queued {
+            orchestration::validate_queued(&app, &store, scope, &thread_id, id).await?;
+        }
+        orchestration::validate_dispatch(&store, &current.summary).await?;
         if review_turn.is_some() && current.messages.iter().any(|msg| msg.id == user_msg.id) {
             return Err("This review turn was already dispatched".to_string());
         }
@@ -1293,6 +1423,7 @@ pub async fn agent_send_message(
             .mutate_thread(&project_path, &thread_id, |t| {
                 ThreadStore::append_message_to_thread(t, user_msg.clone());
                 t.summary.status = "running".to_string();
+                t.summary.last_turn_cancelled = false;
                 ThreadStore::set_pending_interaction(t, None);
             })
             .await?
@@ -1355,6 +1486,8 @@ pub async fn agent_send_message(
                     h
                 } else {
                     let custom_bin = approved_custom_binary(&app, &state, custom_bin).await?;
+                    super::fs::require_open_project(&app.state(), &project_path)?;
+                    store.workspace_root(&project_path, &thread.summary)?;
                     let spawned = spawn_claude_session(
                         app.clone(),
                         store.clone(),
@@ -1372,6 +1505,8 @@ pub async fn agent_send_message(
                         .insert(thread_id.clone(), spawned.clone());
                     spawned
                 };
+                super::fs::require_open_project(&app.state(), &project_path)?;
+                store.workspace_root(&project_path, &thread.summary)?;
                 handle
                     .send_turn(
                         &content,
@@ -1396,6 +1531,8 @@ pub async fn agent_send_message(
                     &bin,
                 )
                 .await?;
+                super::fs::require_open_project(&app.state(), &project_path)?;
+                store.workspace_root(&project_path, &thread.summary)?;
                 client
                     .start_turn(&app, &store, &thread, &content, &atts, review_turn.clone())
                     .await
@@ -1403,6 +1540,8 @@ pub async fn agent_send_message(
             AgentProviderId::Antigravity | AgentProviderId::CustomAcp => {
                 let client =
                     ensure_acp_client_for_thread(&app, &state, &store, &thread, &configs).await?;
+                super::fs::require_open_project(&app.state(), &project_path)?;
+                store.workspace_root(&project_path, &thread.summary)?;
                 client
                     .start_prompt(
                         app.clone(),
@@ -1419,6 +1558,7 @@ pub async fn agent_send_message(
     .await;
 
     if let Err(err) = dispatch_res {
+        let err = orchestration_mcp::redact(&err);
         if let Some(turn) = review_turn {
             turn.finish(&app, false, None).await;
         }
@@ -1483,6 +1623,8 @@ async fn ensure_acp_client_for_thread(
         _ => return Err("Unsupported ACP provider".to_string()),
     };
 
+    super::fs::require_open_project(&app.state(), &thread.summary.project_path)?;
+    store.workspace_root(&thread.summary.project_path, &thread.summary)?;
     let client = AcpClient::spawn(
         app.clone(),
         store.clone(),
@@ -1509,31 +1651,28 @@ pub async fn agent_steer_turn(
 ) -> Result<(), String> {
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
+    let _turn_guard =
+        worktree::acquire_thread_lock(&state.turn_start_locks, &project_path, &thread_id).await;
     let thread = store
         .get_thread(&project_path, &thread_id)
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
+    if !matches!(thread.summary.status.as_str(), "running" | "retry") {
+        return Err("There is no working turn to steer.".into());
+    }
     let atts =
         resolve_attachments(&app.state(), &project_path, attachments.unwrap_or_default()).await?;
-    let configs = load_provider_settings(&app).await?;
     let display_text = normalize_optional_text(display_text);
     let display_label = normalize_optional_text(display_label);
 
     if thread.summary.provider_id == AgentProviderId::Codex {
-        let custom_bin = find_custom_config(&configs, AgentProviderId::Codex)
-            .and_then(|c| c.binary_path.as_deref());
-        let custom_bin = approved_custom_binary(&app, &state, custom_bin).await?;
-        let bin = find_cli_binary(&["codex"], custom_bin.as_deref())
+        let client = state
+            .codex_client
+            .lock()
             .await
-            .ok_or_else(|| "Codex CLI not found".to_string())?;
-        let client = ensure_codex_client(
-            app.clone(),
-            store.clone(),
-            state.rate_limit_cache.clone(),
-            state.codex_client.clone(),
-            &bin,
-        )
-        .await?;
+            .clone()
+            .ok_or("No active Codex connection")?;
+        client.steer_turn(&app, &thread, &content, &atts).await?;
 
         let user_msg = AgentMessage {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1549,7 +1688,7 @@ pub async fn agent_steer_turn(
             changed_files: Vec::new(),
             error: None,
             display_text,
-            display_label,
+            display_label: display_label.or_else(|| Some("Steer".into())),
         };
         let _ = store
             .mutate_thread(&project_path, &thread_id, |t| {
@@ -1564,19 +1703,19 @@ pub async fn agent_steer_turn(
                 message: user_msg,
             },
         );
-        return client.steer_turn(&app, &thread, &content, &atts).await;
+        return Ok(());
     }
 
-    // For Claude & ACP, interrupt active turn and immediately send steered follow-up
-    let _ = agent_interrupt_turn(
-        app.clone(),
-        state.clone(),
-        project_path.clone(),
-        thread_id.clone(),
-    )
-    .await;
-    tokio::time::sleep(tokio::time::Duration::from_millis(120)).await;
-    agent_send_message(
+    // Providers without in-place steering settle the old turn before following up.
+    interrupt_thread(&app, &state, &store, &thread).await?;
+    let display_label = display_label.map(|label| {
+        if label == "Steer" {
+            "Steered turn".into()
+        } else {
+            label
+        }
+    });
+    dispatch_message_in_thread(
         app,
         state,
         project_path,
@@ -1586,6 +1725,7 @@ pub async fn agent_steer_turn(
         None,
         display_text,
         display_label,
+        None,
     )
     .await
 }
@@ -1598,53 +1738,104 @@ pub async fn agent_interrupt_turn(
     thread_id: String,
 ) -> Result<(), String> {
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
+    let _turn_guard =
+        worktree::acquire_thread_lock(&state.turn_start_locks, &project_path, &thread_id).await;
     let store = state.get_store(&app).await?;
     let thread = store
         .get_thread(&project_path, &thread_id)
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
+    orchestration::cancel_queue(&app, &state, &store, &project_path, &thread_id).await;
+    interrupt_thread(&app, &state, &store, &thread).await
+}
 
-    if let Some(turn) = state.active_review_turn(&project_path, &thread_id).await {
-        turn.finish(&app, false, None).await;
+async fn interrupt_thread(
+    app: &AppHandle,
+    state: &AgentManagerState,
+    store: &ThreadStore,
+    thread: &AgentThread,
+) -> Result<(), String> {
+    let project = &thread.summary.project_path;
+    let id = &thread.summary.id;
+    if !orchestration::is_active(&thread.summary.status) {
+        return Ok(());
+    }
+    if let Some(turn) = state.active_review_turn(project, id).await {
+        turn.finish(app, false, None).await;
     }
 
-    match thread.summary.provider_id {
+    let sent = match thread.summary.provider_id {
         AgentProviderId::Claude => {
-            if let Some(handle) = state.claude_sessions.lock().await.get(&thread_id).cloned() {
-                let _ = handle.interrupt().await;
+            let handle = state.claude_sessions.lock().await.get(id).cloned();
+            if let Some(handle) = handle {
+                handle.interrupt().await?;
+                true
+            } else {
+                false
             }
         }
         AgentProviderId::Codex => {
-            if let Some(client) = state.codex_client.lock().await.clone() {
-                let _ = client.interrupt_turn(&thread).await;
+            let client = state.codex_client.lock().await.clone();
+            if let Some(client) = client {
+                client.interrupt_turn(thread).await?;
+                true
+            } else {
+                false
             }
         }
         AgentProviderId::Antigravity | AgentProviderId::CustomAcp => {
-            let key = format!("{:?}:{}", thread.summary.provider_id, thread.summary.id);
-            if let Some(client) = state.acp_clients.lock().await.get(&key).cloned() {
-                if let Some(ref sid) = thread.summary.provider_session_id {
-                    let _ = client.cancel_session(sid).await;
-                }
+            let key = format!("{:?}:{}", thread.summary.provider_id, id);
+            let client = state.acp_clients.lock().await.get(&key).cloned();
+            if let (Some(client), Some(session)) = (client, &thread.summary.provider_session_id) {
+                client.cancel_session(session).await?;
+                true
+            } else {
+                false
             }
         }
+    };
+
+    if sent {
+        let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let current = store.get_thread_summary(project, id).await?;
+                if current.is_none_or(|t| !orchestration::is_active(&t.status)) {
+                    return Ok::<_, String>(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            }
+        })
+        .await
+        .map_err(|_| "Stop requested. The provider is still ending its turn.")?;
+        settled?;
     }
 
-    let _ = store
-        .mutate_thread(&project_path, &thread_id, |t| {
-            t.summary.status = "idle".to_string();
+    if let Some(updated) = store
+        .mutate_thread(project, id, |t| {
+            t.summary.status = "idle".into();
+            t.summary.last_turn_cancelled = true;
             ThreadStore::set_pending_interaction(t, None);
         })
-        .await;
-    let _ = app.emit_to(
-        "main",
-        "agent-event",
-        AgentStreamEvent::TurnStatus {
-            thread_id,
-            message_id: None,
-            status: "idle".to_string(),
-            error: None,
-        },
-    );
+        .await?
+    {
+        let _ = app.emit_to(
+            "main",
+            "agent-event",
+            AgentStreamEvent::ThreadUpdated {
+                thread: updated.summary,
+            },
+        );
+        let _ = app.emit_to(
+            "main",
+            "agent-event",
+            AgentStreamEvent::TurnStatus {
+                thread_id: id.clone(),
+                message_id: None,
+                status: "idle".into(),
+                error: None,
+            },
+        );
+    }
     Ok(())
 }
 

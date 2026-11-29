@@ -1,6 +1,7 @@
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use super::orchestration::{self, SessionScope};
 use super::types::{
     AgentProviderId, AgentStreamEvent, InteractionMode, RuntimeMode, ThreadSummary,
 };
@@ -26,6 +27,7 @@ pub enum ChildStatus {
     Waiting,
     Done,
     Error,
+    Cancelled,
 }
 
 impl From<&ThreadSummary> for ChildStatus {
@@ -34,6 +36,7 @@ impl From<&ThreadSummary> for ChildStatus {
             "running" | "retry" => Self::Working,
             "waiting_input" => Self::Waiting,
             "error" => Self::Error,
+            _ if summary.last_turn_cancelled => Self::Cancelled,
             _ if summary.message_count > 0 => Self::Done,
             _ => Self::Ready,
         }
@@ -56,15 +59,48 @@ fn runtime_mode_rank(mode: RuntimeMode) -> u8 {
     }
 }
 
+pub(super) fn validate_child_settings(
+    parent: &ThreadSummary,
+    child: &ThreadSummary,
+) -> Result<(), String> {
+    if parent.project_path != child.project_path || parent.workspace_path != child.workspace_path {
+        return Err("A delegated child must use its parent's checkout.".into());
+    }
+    if runtime_mode_rank(child.runtime_mode) > runtime_mode_rank(parent.runtime_mode)
+        || (parent.interaction_mode == InteractionMode::Plan
+            && child.interaction_mode != InteractionMode::Plan)
+    {
+        return Err("A delegated child cannot have more access than its parent.".into());
+    }
+    Ok(())
+}
+
 /// Create a child in its parent's checkout and dispatch the prepared brief.
 /// Once a child is created, return its identity even if the first turn fails.
 pub async fn delegate_task(app: &AppHandle, task: DelegateTask) -> Result<ChildResult, String> {
+    delegate(app, task, None).await
+}
+
+pub(super) async fn delegate_as_agent(
+    app: &AppHandle,
+    scope: &SessionScope,
+    task: DelegateTask,
+) -> Result<ChildResult, String> {
+    delegate(app, task, Some(scope)).await
+}
+
+async fn delegate(
+    app: &AppHandle,
+    task: DelegateTask,
+    scope: Option<&SessionScope>,
+) -> Result<ChildResult, String> {
     if task.brief.trim().is_empty() {
         return Err("Delegation brief cannot be empty".to_string());
     }
     let project_path = crate::commands::fs::require_open_project(&app.state(), &task.project_path)?;
     let state = app.state::<AgentManagerState>();
-    let _parent_guard =
+    let policy = state.orchestration.policy.lock().await;
+    let parent_guard =
         worktree::acquire_thread_lock(&state.worktree_locks, &project_path, &task.parent_thread_id)
             .await;
     let store = state.get_store(app).await?;
@@ -74,9 +110,24 @@ pub async fn delegate_task(app: &AppHandle, task: DelegateTask) -> Result<ChildR
         .ok_or_else(|| format!("Parent thread '{}' not found", task.parent_thread_id))?;
 
     store.workspace_root(&project_path, &parent.summary)?;
+    if parent.summary.archived {
+        return Err("Open an active thread to delegate.".into());
+    }
+    let threads = store.list_threads(&project_path).await?;
+    orchestration::validate_spawn(&threads, &parent.summary)?;
+    if let Some(scope) = scope {
+        orchestration::authorize_parent(&threads, scope, true)?;
+    }
 
     let runtime_mode = task.runtime_mode.unwrap_or(parent.summary.runtime_mode);
-    if runtime_mode_rank(runtime_mode) > runtime_mode_rank(parent.summary.runtime_mode) {
+    let interaction_mode = task
+        .interaction_mode
+        .unwrap_or(parent.summary.interaction_mode);
+    let mut child_settings = parent.summary.clone();
+    child_settings.runtime_mode = runtime_mode;
+    child_settings.interaction_mode = interaction_mode;
+    validate_child_settings(&parent.summary, &child_settings)?;
+    if runtime_mode == RuntimeMode::FullAccess && !parent.full_access_approved {
         return Err("A child thread cannot have more access than its parent.".to_string());
     }
 
@@ -86,13 +137,15 @@ pub async fn delegate_task(app: &AppHandle, task: DelegateTask) -> Result<ChildR
             task.provider_id,
             task.model,
             task.reasoning_effort,
-            task.interaction_mode.unwrap_or_default(),
+            interaction_mode,
             runtime_mode,
             task.title,
             Some(&parent.summary),
         )
         .await?
         .summary;
+    drop(parent_guard);
+    drop(policy);
 
     let _ = app.emit_to(
         "main",

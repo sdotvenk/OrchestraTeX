@@ -239,10 +239,30 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 | G2 | Diff and subagent tabs; per-turn checkpoints; "start a new thread from here" | sol |
 | G3 | Opt-in project memory with propose/accept flow | terra |
 | I | Live-PDF comments with Address now / Queue / Run batch | sol |
-| O | Agent-facing orchestration (T3 parity): the parent thread's agent can delegate children, send messages, steer running turns, check status, read results, wait and cancel, via a provider-agnostic tool layer with the same approvals and checkout rules as the UI | sol |
+| O | **Implemented.** A parent agent can delegate, queue messages, steer, check status, read results, wait, and cancel through the local orchestration MCP server. Subagents and the IDE project inspector let the user stop and steer children. | sol |
 | I4 | Automatic comment resolution: agents resolve addressed comments by id (with a note); turn completion tied to the dispatched comments; user can reopen | sol |
 | J | Proposal previews (scratch compile) and sandboxed HTML artifacts | sol |
 | F | Agent-made graphics (TikZ, pgfplots, or SVG/PDF from sandbox tools) into `figures/` with `\includegraphics`; can preview via J | terra |
+
+**O agent orchestration.** Claude Code and Codex register the local server per session.
+Antigravity and custom ACP register it when they advertise HTTP MCP support. The thread setting
+**Let agents delegate** defaults on and gates tool calls. The app's loopback endpoint is bound
+to `127.0.0.1`, rejects browser origins and unexpected hosts, and requires a random in-memory
+credential scoped to one project, parent thread, and provider. Only the open project's delegated
+descendants are addressable. User-created forks have independent tool authority. Credentials are
+redacted from provider output captured by OrchestraTeX.
+
+Delegates use the parent's checkout and equal or narrower permissions and interaction mode.
+Provider executable approvals and persisted provider settings use the same dispatcher as manual
+turns. The first brief gets only user-approved instructions and opted-in memory supplied through
+the existing project trust checks. Approval requests and questions are answered in the UI.
+
+Each project can run four delegated children at once. Each parent can retain eight direct
+delegates, with three levels of delegation. Each child can queue four follow-ups. The server
+limits each session to 60 tool calls per minute and waits to 25 seconds per request.
+Tool calls admitted by the limiter appear as cards in the parent's conversation and as activity
+in Score. Child states are shown in the thread lineage. Stop clears queued messages, and
+providers without in-place steering finish interrupting before a steered follow-up starts.
 
 **J1 static HTML previews.** Chat opens a dedicated incognito window on macOS, Windows and Linux.
 Rust accepts only project-relative HTML files from the active project, walks the selected directory

@@ -382,6 +382,14 @@ pub struct ThreadSummary {
     pub message_count: usize,
     pub last_preview: Option<String>,
     pub status: String, // "idle" | "running" | "waiting_input" | "error"
+    #[serde(default = "allow_agent_delegation_by_default")]
+    pub allow_agent_delegation: bool,
+    #[serde(default)]
+    pub last_turn_cancelled: bool,
+    #[serde(default)]
+    pub queued_agent_turns: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_delegation_supported: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -392,6 +400,10 @@ pub struct ThreadSummary {
     pub lineage_kind: Option<ThreadLineageKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ThreadSchedule>,
+}
+
+fn allow_agent_delegation_by_default() -> bool {
+    true
 }
 
 impl ThreadSummary {

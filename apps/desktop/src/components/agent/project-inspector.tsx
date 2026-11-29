@@ -11,6 +11,7 @@ import {
   getProviderMeta,
   type OrchestrationThreadSummary,
 } from "./orchestration-types";
+import { ThreadDelegationSetting } from "./thread-delegation-setting";
 import { ThreadFamily } from "./thread-family";
 
 export type InspectorTab = "project" | "diff" | "pdf" | "terminal";
@@ -44,6 +45,9 @@ export interface ProjectInspectorProps {
   onCommitAndPr?: () => Promise<void>;
   onOpenThread?: (thread: OrchestrationThreadSummary) => void;
   onDelegate?: () => void;
+  onChangeAgentDelegation?: (enabled: boolean) => void;
+  onStopThread?: (id: string) => Promise<void>;
+  onSteerThread?: (id: string, message: string) => Promise<void>;
   onSchedule?: (input: ScheduleThreadInput) => Promise<void> | void;
   onCreateWorktree?: () => Promise<void>;
   onCancelSchedule?: () => Promise<void>;
@@ -104,6 +108,9 @@ export function ProjectInspector({
   onCommitAndPr,
   onOpenThread,
   onDelegate,
+  onChangeAgentDelegation,
+  onStopThread,
+  onSteerThread,
   onSchedule,
   onCreateWorktree,
   onCancelSchedule,
@@ -549,7 +556,19 @@ export function ProjectInspector({
 
             {activeThread && onOpenThread && (
               <div className="mt-2">
-                <ThreadFamily active={activeThread} threads={threads} onOpenThread={onOpenThread} />
+                {onChangeAgentDelegation && (
+                  <ThreadDelegationSetting
+                    thread={activeThread}
+                    onChange={onChangeAgentDelegation}
+                  />
+                )}
+                <ThreadFamily
+                  active={activeThread}
+                  threads={threads}
+                  onOpenThread={onOpenThread}
+                  onStopThread={onStopThread}
+                  onSteerThread={onSteerThread}
+                />
               </div>
             )}
 

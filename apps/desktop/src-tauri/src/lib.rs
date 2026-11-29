@@ -167,6 +167,7 @@ pub fn run() {
             commands::agent::agent_one_shot_prompt,
             commands::agent::agent_query_usage_log,
             commands::agent::agent_delegate_thread,
+            commands::agent::orchestration::agent_delegation_context,
             commands::agent::agent_set_thread_schedule,
             commands::agent::agent_run_due_schedules,
             commands::agent::agent_shutdown_all,

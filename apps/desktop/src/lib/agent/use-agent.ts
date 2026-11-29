@@ -73,6 +73,7 @@ export interface UpdateThreadPatch {
   reasoningEffort?: string;
   interactionMode?: InteractionMode;
   runtimeMode?: RuntimeMode;
+  allowAgentDelegation?: boolean;
 }
 
 export function normalizeAgentThread(thread: AgentThread): AgentThread {
@@ -209,6 +210,26 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       void unlistenPromise.then((unlisten) => unlisten());
     };
   }, [drainPendingDeltas, scheduleDeltaFlush]);
+
+  useEffect(() => {
+    let active = true;
+    const unlisten = listen<{ projectPath: string; requestId: string }>(
+      "agent-delegation-context-request",
+      async ({ payload: { projectPath, requestId } }) => {
+        if (!active || projectPath !== projectPathRef.current) return;
+        const { text } = await approvedFirstTurnPrompt(projectPath, "");
+        const context = await projectInstructionsPrompt(projectPath, text);
+        if (!active || projectPath !== projectPathRef.current) return;
+        await invoke("agent_delegation_context", { projectPath, requestId, context }).catch(
+          () => {},
+        );
+      },
+    );
+    return () => {
+      active = false;
+      void unlisten.then((dispose) => dispose()).catch(() => {});
+    };
+  }, []);
 
   const providerProbe = useRef<{
     pending?: Promise<ProviderStatus[]>;
@@ -524,10 +545,17 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
   const interruptTurn = useCallback(async (threadId: string) => {
     const targetProject = projectPathRef.current;
     if (!targetProject) return;
-    await invoke("agent_interrupt_turn", {
-      projectPath: targetProject,
-      threadId,
-    });
+    try {
+      await invoke("agent_interrupt_turn", { projectPath: targetProject, threadId });
+    } catch (error) {
+      if (
+        projectPathRef.current === targetProject &&
+        stateRef.current.activeThread?.summary.id === threadId
+      ) {
+        setState((previous) => ({ ...previous, error: String(error) }));
+      }
+      throw error;
+    }
   }, []);
 
   const respondInteraction = useCallback(

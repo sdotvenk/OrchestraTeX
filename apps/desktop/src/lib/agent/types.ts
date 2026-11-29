@@ -259,6 +259,10 @@ export interface ThreadSummary {
   messageCount: number;
   lastPreview?: string | null;
   status: ThreadStatus | string;
+  allowAgentDelegation?: boolean;
+  agentDelegationSupported?: boolean;
+  lastTurnCancelled?: boolean;
+  queuedAgentTurns?: number;
   workspacePath?: string | null;
   workspaceBranch?: string | null;
   parentThreadId?: string | null;
