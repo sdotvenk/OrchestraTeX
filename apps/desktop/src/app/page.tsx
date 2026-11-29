@@ -4510,10 +4510,11 @@ export default function EditorPage() {
           </div>
         </form>
       )}
-      {showComments && commentRegistry && (
+      {showComments && commentRegistry && daemon.projectPath && (
         <CommentsPanel
           registry={commentRegistry}
           comments={comments}
+          projectPath={daemon.projectPath}
           focusedComment={focusedComment}
           activeFile={currentCommentFile}
           activeText={fileContent}

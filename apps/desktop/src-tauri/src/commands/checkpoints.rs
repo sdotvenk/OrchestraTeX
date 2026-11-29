@@ -668,23 +668,37 @@ async fn install_tree(
     })
 }
 
+fn turn_messages<'a>(
+    thread: &'a super::agent::types::AgentThread,
+    message_id: &str,
+) -> Result<&'a [super::agent::types::AgentMessage], String> {
+    let start = thread
+        .messages
+        .iter()
+        .position(|message| message.id == message_id && message.role == "user")
+        .ok_or("Turn not found in this thread")?;
+    let responses = &thread.messages[start + 1..];
+    let end = responses
+        .iter()
+        .position(|message| message.role == "user")
+        .unwrap_or(responses.len());
+    Ok(&responses[..end])
+}
+
+mod turn_edits;
+use turn_edits::attribute_text_edits;
+
 fn recorded_edit_patches(
     thread: &super::agent::types::AgentThread,
     message_id: &str,
     dir: &str,
 ) -> Result<Vec<(String, String)>, String> {
     use super::agent::types::{AgentPart, AgentProviderId};
+    let messages = turn_messages(thread, message_id)?;
     let unavailable =
         "Cannot safely revert this turn because it has no complete recorded edit patches";
-    let mut messages = thread
-        .messages
-        .iter()
-        .skip_while(|message| message.id != message_id);
-    if messages.next().is_none_or(|message| message.role != "user") {
-        return Err("Turn not found in this thread".into());
-    }
     let mut patches = Vec::new();
-    for message in messages.take_while(|message| message.role != "user") {
+    for message in messages {
         if message.provider_id != Some(AgentProviderId::Codex) {
             continue;
         }
@@ -721,7 +735,7 @@ fn recorded_edit_patches(
     Ok(patches)
 }
 
-fn recorded_edit_patch(dir: &str, path: &str, diff: &str) -> Result<(String, String), String> {
+fn recorded_edit_path(dir: &str, path: &str) -> Result<String, String> {
     let path = Path::new(path);
     let path = if path.is_absolute() {
         path.strip_prefix(dir).ok()
@@ -741,6 +755,11 @@ fn recorded_edit_patch(dir: &str, path: &str, diff: &str) -> Result<(String, Str
     {
         return Err("Recorded edit is outside the checkout".into());
     }
+    Ok(path.to_owned())
+}
+
+fn recorded_edit_patch(dir: &str, path: &str, diff: &str) -> Result<(String, String), String> {
+    let path = recorded_edit_path(dir, path)?;
     let hunks: Vec<_> = diff
         .split_terminator('\n')
         .skip_while(|line| !line.starts_with("@@ "))
@@ -808,6 +827,18 @@ async fn invert_recorded_edits(
         }
     }
     let attributed_after = run_git_env(dir, &["write-tree"], &env).await?;
+    reverse_tree_delta(dir, before, attributed_after.trim(), current).await
+}
+
+async fn reverse_tree_delta(
+    dir: &str,
+    before: &str,
+    attributed_after: &str,
+    current: &str,
+) -> Result<String, String> {
+    let idx = TempIndexGuard::new();
+    let idx_path = idx.path_str();
+    let env = [("GIT_INDEX_FILE", idx_path.as_str())];
     let patch = run_git_env(
         dir,
         &[
@@ -818,7 +849,7 @@ async fn invert_recorded_edits(
             "--no-textconv",
             "--no-ext-diff",
             before,
-            attributed_after.trim(),
+            attributed_after,
         ],
         &[],
     )
@@ -876,6 +907,7 @@ pub async fn checkpoint_revert_turn(
     let lock = repo_lock(&root);
     let _guard = lock.lock().await;
     let before_id = format!("turn-{message_id}-before");
+    let mut checkpoints = Vec::new();
     for phase in ["before", "after"] {
         let checkpoint =
             resolve_checkpoint_commit(dir, &format!("turn-{message_id}-{phase}")).await?;
@@ -888,13 +920,25 @@ pub async fn checkpoint_revert_turn(
         {
             return Err("Checkpoint belongs to another turn or thread".into());
         }
+        checkpoints.push(checkpoint);
     }
-    let before = resolve_checkpoint_commit(dir, &before_id).await?;
-    let patches = recorded_edit_patches(&thread, &message_id, dir)?;
+    let [before, after] = checkpoints.as_slice() else {
+        return Err("Missing turn checkpoints".into());
+    };
     let index = TempIndexGuard::new();
     let current = write_working_tree_to_temp_index(dir, &index).await?;
     require_preview(dir, &expected_working_tree, Some(&current)).await?;
-    let target = invert_recorded_edits(dir, &before, &current, &patches).await?;
+    let messages = turn_messages(&thread, &message_id)?;
+    let target = if messages
+        .iter()
+        .any(|message| message.provider_id == Some(super::agent::types::AgentProviderId::Codex))
+    {
+        let patches = recorded_edit_patches(&thread, &message_id, dir)?;
+        invert_recorded_edits(dir, before, &current, &patches).await?
+    } else {
+        let attributed = attribute_text_edits(dir, before, after, messages.iter()).await?;
+        reverse_tree_delta(dir, before, &attributed, &current).await?
+    };
     install_tree(dir, &before_id, &expected_working_tree, &target).await
 }
 

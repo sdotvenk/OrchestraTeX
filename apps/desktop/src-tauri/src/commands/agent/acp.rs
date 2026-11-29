@@ -6,7 +6,9 @@ use super::types::{
     PermissionOption, PlanTaskItem, ProviderCustomConfig, ProviderStatus, SlashCommandInfo,
     ThreadSummary, TokenUsageSnapshot,
 };
-use crate::commands::fs::{canonical_path_in_project, write_project_file};
+use crate::commands::fs::{
+    canonical_path_in_project, read_bounded_project_file, write_project_file, PROJECT_WRITES,
+};
 use crate::commands::util::approval_dialog;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1167,30 +1169,31 @@ async fn handle_acp_session_update(
             let Some((project_path, msg_id)) = turn_info else {
                 return;
             };
-            if let Some(part) = parse_acp_tool_call(update) {
-                let changed_file = match &part {
-                    AgentPart::Tool {
-                        status,
-                        tool,
-                        file_path: Some(fp),
-                        ..
-                    } if status == "completed"
-                        && matches!(tool.as_str(), "edit" | "write" | "delete") =>
-                    {
-                        Some(fp.clone())
-                    }
-                    _ => None,
-                };
+            if let Some(mut part) = parse_acp_tool_call(update) {
                 let _ = store
                     .mutate_thread(&project_path, &local_tid, |t| {
-                        ThreadStore::upsert_part_in_thread(t, &msg_id, part.clone());
-                        if let Some(ref cf) = changed_file {
-                            if let Some(m) = t.messages.iter_mut().find(|m| m.id == msg_id) {
-                                if !m.changed_files.contains(cf) {
-                                    m.changed_files.push(cf.clone());
+                        if let Some(message) = t.messages.iter_mut().find(|m| m.id == msg_id) {
+                            if let Some(previous) =
+                                message.parts.iter().find(|p| p.id() == part.id())
+                            {
+                                merge_acp_tool_update(&mut part, previous, update);
+                            }
+                            if let AgentPart::Tool {
+                                status,
+                                tool,
+                                file_path: Some(path),
+                                ..
+                            } = &part
+                            {
+                                if status == "completed"
+                                    && matches!(tool.as_str(), "edit" | "write" | "delete")
+                                    && !message.changed_files.contains(path)
+                                {
+                                    message.changed_files.push(path.clone());
                                 }
                             }
                         }
+                        ThreadStore::upsert_part_in_thread(t, &msg_id, part.clone());
                     })
                     .await;
                 let _ = app.emit_to(
@@ -1325,17 +1328,10 @@ async fn handle_acp_agent_request(
         .get("sessionId")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let effective_root = if !session_id_param.is_empty() {
-        active_turns
-            .lock()
-            .await
-            .get(session_id_param)
-            .map(|t| t.workspace_path.clone())
-            .unwrap_or_else(|| project_root.to_string())
-    } else {
-        project_root.to_string()
-    };
-    let project_root = effective_root.as_str();
+    let active_turn = active_turns.lock().await.get(session_id_param).cloned();
+    let project_root = active_turn
+        .as_ref()
+        .map_or(project_root, |turn| turn.workspace_path.as_str());
     match method {
         "session/request_permission" => {
             let session_id = params
@@ -1486,9 +1482,37 @@ async fn handle_acp_agent_request(
                 send_rpc_error(stdin_tx, rpc_id, -32602, "Missing path");
                 return;
             };
-            let content = params.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(content) = params.get("content").and_then(Value::as_str) else {
+                send_rpc_error(stdin_tx, rpc_id, -32602, "Missing content");
+                return;
+            };
             match write_acp_file(path_str, project_root, content).await {
-                Ok(()) => send_rpc_ok(stdin_tx, rpc_id, json!({})),
+                Ok((path, old_text)) => {
+                    if let Some(turn) = active_turn {
+                        let id = format!("acp_write_{}", uuid::Uuid::new_v4());
+                        let part = AgentPart::Tool {
+                            id: id.clone(),
+                            call_id: id,
+                            tool: "write".into(),
+                            title: None,
+                            status: "completed".into(),
+                            input: json!({ "_orchestraDiffs": [{
+                                "path": path, "oldText": old_text, "newText": content,
+                            }] }),
+                            output: None,
+                            error: None,
+                            file_path: path,
+                            diff: None,
+                            parent_tool_call_id: None,
+                        };
+                        let _ = store
+                            .mutate_thread(&turn.project_path, &turn.local_thread_id, |thread| {
+                                ThreadStore::upsert_part_in_thread(thread, &turn.message_id, part);
+                            })
+                            .await;
+                    }
+                    send_rpc_ok(stdin_tx, rpc_id, json!({}));
+                }
                 Err(e) => send_rpc_error(stdin_tx, rpc_id, -32000, &e),
             }
         }
@@ -1746,13 +1770,26 @@ async fn validate_acp_path(path_str: &str, project_root: &str) -> Result<PathBuf
     Ok(canonical_target)
 }
 
-async fn write_acp_file(path_str: &str, project_root: &str, content: &str) -> Result<(), String> {
+async fn write_acp_file(
+    path_str: &str,
+    project_root: &str,
+    content: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    let _writes = PROJECT_WRITES.lock().await;
     let target = resolve_acp_path(path_str, project_root)?;
     let project_root = dunce::simplified(Path::new(project_root)).to_owned();
     let content = content.to_owned();
     tokio::task::spawn_blocking(move || {
         let target = canonical_path_in_project(&target, &project_root)?;
-        write_project_file(&project_root, &target, content.as_bytes()).map_err(|e| e.to_string())
+        let relative = target
+            .strip_prefix(&project_root)
+            .map_err(|e| e.to_string())?;
+        let old_text = read_bounded_project_file(&project_root, relative, 4 * 1024 * 1024)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        write_project_file(&project_root, &target, content.as_bytes())
+            .map_err(|e| e.to_string())?;
+        Ok((relative.to_str().map(str::to_owned), old_text))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1944,6 +1981,57 @@ fn extract_acp_content_text(content: Option<&Value>) -> String {
     String::new()
 }
 
+fn merge_acp_tool_update(part: &mut AgentPart, previous: &AgentPart, update: &Value) {
+    let AgentPart::Tool {
+        tool,
+        status,
+        title,
+        input,
+        file_path,
+        diff,
+        ..
+    } = part
+    else {
+        return;
+    };
+    let AgentPart::Tool {
+        tool: old_tool,
+        status: old_status,
+        title: old_title,
+        input: old_input,
+        file_path: old_path,
+        diff: old_diff,
+        ..
+    } = previous
+    else {
+        return;
+    };
+    if update.get("kind").is_none() {
+        tool.clone_from(old_tool);
+    }
+    if update.get("status").is_none() {
+        status.clone_from(old_status);
+    }
+    if title.is_none() {
+        title.clone_from(old_title);
+    }
+    if file_path.is_none() {
+        file_path.clone_from(old_path);
+    }
+    let recorded = input.get("_orchestraDiffs").cloned();
+    if update.get("rawInput").is_none() {
+        input.clone_from(old_input);
+    }
+    if let Some(recorded) = recorded.or_else(|| old_input.get("_orchestraDiffs").cloned()) {
+        if let Some(input) = input.as_object_mut() {
+            input.insert("_orchestraDiffs".into(), recorded);
+        }
+    }
+    if diff.is_none() {
+        diff.clone_from(old_diff);
+    }
+}
+
 pub fn parse_acp_tool_call(update: &Value) -> Option<AgentPart> {
     let call_id = update.get("toolCallId")?.as_str()?.to_string();
     let title = update
@@ -1967,7 +2055,11 @@ pub fn parse_acp_tool_call(update: &Value) -> Option<AgentPart> {
     }
     .to_string();
 
-    let input = update.get("rawInput").cloned().unwrap_or_else(|| json!({}));
+    let mut input = update.get("rawInput").cloned().unwrap_or_else(|| json!({}));
+    if let Some(input) = input.as_object_mut() {
+        input.remove("_orchestraDiffs");
+    }
+    let mut edit_diffs = Vec::new();
     let output_val = update.get("rawOutput");
     let mut output = output_val.map(|v| {
         if let Some(s) = v.as_str() {
@@ -1984,6 +2076,9 @@ pub fn parse_acp_tool_call(update: &Value) -> Option<AgentPart> {
         for c in content_arr {
             let ctype = c.get("type").and_then(|v| v.as_str()).unwrap_or("");
             if ctype == "diff" {
+                edit_diffs.push(
+                    json!({ "path": c["path"], "oldText": c["oldText"], "newText": c["newText"] }),
+                );
                 if file_path.is_none() {
                     file_path = c
                         .get("path")
@@ -2002,6 +2097,12 @@ pub fn parse_acp_tool_call(update: &Value) -> Option<AgentPart> {
         }
     }
 
+    if !edit_diffs.is_empty() {
+        if !input.is_object() {
+            input = json!({});
+        }
+        input["_orchestraDiffs"] = json!(edit_diffs);
+    }
     let tool = match kind.as_str() {
         "read" => "read",
         "edit" => "edit",
@@ -2563,6 +2664,31 @@ mod tests {
         assert_eq!(snap.context_used_tokens, 14500);
         assert_eq!(snap.context_window_tokens, Some(1000000));
         assert!((snap.total_cost_usd.unwrap() - 0.015).abs() < 0.0001);
+    }
+
+    #[test]
+    fn status_only_acp_tool_update_keeps_attribution_evidence() {
+        let started = parse_acp_tool_call(&json!({
+            "toolCallId": "edit-1", "kind": "edit", "status": "in_progress",
+            "content": [{"type": "diff", "path": "main.tex", "oldText": "old", "newText": "new"}]
+        }))
+        .unwrap();
+        let update = json!({"toolCallId": "edit-1", "status": "completed"});
+        let mut completed = parse_acp_tool_call(&update).unwrap();
+        merge_acp_tool_update(&mut completed, &started, &update);
+        let AgentPart::Tool {
+            tool,
+            status,
+            input,
+            ..
+        } = completed
+        else {
+            panic!("Expected a tool part")
+        };
+        assert_eq!(tool, "edit");
+        assert_eq!(status, "completed");
+        assert_eq!(input["_orchestraDiffs"][0]["oldText"], "old");
+        assert_eq!(input["_orchestraDiffs"][0]["newText"], "new");
     }
 
     #[test]

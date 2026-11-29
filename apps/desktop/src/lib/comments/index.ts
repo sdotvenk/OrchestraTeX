@@ -394,6 +394,9 @@ export class CommentRegistry {
       );
     });
   }
+  reopenLegacySent(readTrackedIds: () => ReadonlySet<string>): Promise<void> {
+    return this.mutate((comments) => recoverLegacySentComments(comments, readTrackedIds()));
+  }
   completeDispatch(completion: CommentTurnCompletion, ids: ReadonlySet<string>): Promise<void> {
     return this.mutate((comments) => applyCommentTurnCompletion(comments, completion, ids));
   }
@@ -416,6 +419,30 @@ export class CommentRegistry {
   delete(id: string): Promise<void> {
     return this.mutate((comments) => comments.filter((c) => c.id !== id));
   }
+}
+
+export function isLegacySentComment(comment: ReviewComment, trackedIds: ReadonlySet<string>) {
+  return comment.status === "sent" && !trackedIds.has(comment.id);
+}
+
+function recoverLegacySentComments(
+  comments: ReviewComment[],
+  trackedIds: ReadonlySet<string>,
+): ReviewComment[] {
+  if (!comments.some((comment) => isLegacySentComment(comment, trackedIds))) return comments;
+  const now = new Date().toISOString();
+  return comments.map((comment) =>
+    isLegacySentComment(comment, trackedIds)
+      ? {
+          ...comment,
+          status: "open",
+          sentAt: undefined,
+          threadId: undefined,
+          dispatchMessageId: undefined,
+          updatedAt: now,
+        }
+      : comment,
+  );
 }
 
 export function transitionComments(

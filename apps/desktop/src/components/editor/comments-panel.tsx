@@ -2,7 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { formatRelativeTime } from "@/components/agent/utils";
-import { type CommentRegistry, type ReviewComment, reanchor } from "@/lib/comments";
+import {
+  type CommentRegistry,
+  isLegacySentComment,
+  type ReviewComment,
+  reanchor,
+} from "@/lib/comments";
+
+import { readTrackedCommentIds } from "@/lib/comments/use-comment-turn-resolution";
 
 export function formatSentTime(sentAt: string): { label: string; title: string } {
   const timestamp = Date.parse(sentAt);
@@ -16,6 +23,7 @@ export function formatSentTime(sentAt: string): { label: string; title: string }
 type Props = {
   registry: CommentRegistry;
   comments: ReviewComment[];
+  projectPath: string;
   activeFile?: string;
   activeText: string;
   readFile: (path: string) => Promise<string | null>;
@@ -30,6 +38,7 @@ type Props = {
 export function CommentsPanel({
   registry,
   comments,
+  projectPath,
   focusedComment,
   activeFile,
   activeText,
@@ -216,6 +225,13 @@ export function CommentsPanel({
       </article>
     );
   };
+  let legacyCount = 0;
+  try {
+    const trackedIds = readTrackedCommentIds(projectPath);
+    legacyCount = comments.filter((comment) => isLegacySentComment(comment, trackedIds)).length;
+  } catch {
+    // Keep recovery unavailable when dispatch storage cannot be read.
+  }
   const queued = comments.filter((comment) => comment.status === "queued");
 
   return (
@@ -234,6 +250,26 @@ export function CommentsPanel({
           ×
         </button>
       </div>
+      {legacyCount > 0 && (
+        <div className="mt-3 space-y-1 text-xs text-muted">
+          <p>Older sent comments can be returned to Open for review.</p>
+          <button
+            type="button"
+            className="hover:underline text-accent"
+            onClick={() =>
+              void registry
+                .reopenLegacySent(() => readTrackedCommentIds(projectPath))
+                .then(() => {
+                  setStatus("open");
+                  setScope("all");
+                })
+                .catch(onError)
+            }
+          >
+            Reopen older sent comments ({legacyCount})
+          </button>
+        </div>
+      )}
       <div className="flex items-center gap-2 my-3 text-xs [&>select]:min-w-0 [&>select]:h-7 [&>select]:truncate">
         <select
           aria-label="Comment status"

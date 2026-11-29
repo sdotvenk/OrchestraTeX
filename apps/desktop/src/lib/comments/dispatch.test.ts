@@ -3,9 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { readReviewFile } from "@/lib/project-data/trust";
 import {
   buildCommentPrompt,
+  CommentRegistry,
   createAnchor,
+  parseComments,
   type ReviewComment,
   reconcileDispatchComments,
+  serializeComments,
   transitionComments,
 } from "./index";
 
@@ -131,4 +134,34 @@ it("recovers only locally recorded IDs and clears them independently after savin
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("reopens pre-receipt comments once, while preserving tracked sends", async () => {
+  const legacy: ReviewComment = {
+    ...comment,
+    status: "sent",
+    threadId: "old-thread",
+    dispatchMessageId: "old-message",
+    sentAt: "2026-01-02",
+  };
+  const tracked = { ...legacy, id: "tracked", dispatchMessageId: "tracked-message" };
+  const resolved: ReviewComment = { ...legacy, id: "resolved", status: "resolved" };
+  const ids = new Set([tracked.id]);
+  let disk = serializeComments([legacy, tracked, resolved]);
+  const save = vi.fn(async (_expected: string | null, next: string) => {
+    disk = next;
+  });
+  const registry = new CommentRegistry({ read: async () => disk, save });
+  await registry.load();
+  await registry.reopenLegacySent(() => ids);
+  const recovered = parseComments(disk);
+  const reopened = recovered.find(({ id }) => id === legacy.id);
+  expect(reopened).toMatchObject({ status: "open", body: legacy.body });
+  expect(reopened).not.toHaveProperty("sentAt");
+  expect(reopened).not.toHaveProperty("dispatchMessageId");
+  expect(reopened).not.toHaveProperty("threadId");
+  expect(recovered.find(({ id }) => id === tracked.id)).toEqual(tracked);
+  expect(recovered.find(({ id }) => id === resolved.id)).toEqual(resolved);
+  await registry.reopenLegacySent(() => ids);
+  expect(save).toHaveBeenCalledTimes(1);
 });

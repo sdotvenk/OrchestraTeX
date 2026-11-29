@@ -185,8 +185,8 @@ export function ChatTurnDiff({
       {error && (
         <div className="space-y-1 bg-error-bg px-4 py-2 text-xs text-error">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p role="alert">
-              {revertError ? "Couldn’t undo these changes." : "Couldn’t load the changes."}
+            <p role="alert" className="max-h-28 overflow-auto whitespace-pre-wrap wrap-anywhere">
+              {revertError ?? "Couldn’t load the changes."}
             </p>
             <button
               type="button"
@@ -203,10 +203,14 @@ export function ChatTurnDiff({
               Try again
             </button>
           </div>
-          <details>
-            <summary className="cursor-pointer">Error details</summary>
-            <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap wrap-anywhere">{error}</p>
-          </details>
+          {!revertError && (
+            <details>
+              <summary className="cursor-pointer">Error details</summary>
+              <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap wrap-anywhere">
+                {error}
+              </p>
+            </details>
+          )}
         </div>
       )}
       {hasGit === false ? (

@@ -1484,11 +1484,31 @@ pub async fn spawn_claude_session(
                                         .and_then(|v| v.as_bool())
                                         .unwrap_or(false);
                                     let out_text = extract_tool_result_text(block.get("content"));
-                                    let (tool_name, input) = tool_inputs_by_call
+                                    let (tool_name, mut input) = tool_inputs_by_call
                                         .get(&call_id)
                                         .cloned()
                                         .unwrap_or_else(|| ("tool".to_string(), json!({})));
                                     let file_path = extract_file_path_from_input(&input);
+                                    if tool_name.eq_ignore_ascii_case("write") {
+                                        let result = &val["tool_use_result"];
+                                        if let Some(input) = input.as_object_mut() {
+                                            input.remove("_orchestraOriginalFile");
+                                            if !is_err
+                                                && result["type"] == "update"
+                                                && result["filePath"].as_str()
+                                                    == file_path.as_deref()
+                                                && result["content"].as_str()
+                                                    == input.get("content").and_then(Value::as_str)
+                                            {
+                                                if let Some(old) = result["originalFile"].as_str() {
+                                                    input.insert(
+                                                        "_orchestraOriginalFile".into(),
+                                                        json!(old),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
                                     let pid = format!("tool_{}", call_id);
                                     let part = AgentPart::Tool {
                                         id: pid,

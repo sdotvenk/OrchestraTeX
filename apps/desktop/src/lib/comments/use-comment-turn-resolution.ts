@@ -24,6 +24,10 @@ export function readSavedCommentDispatches(project: string): SavedDispatch[] {
   return stored ? JSON.parse(stored) : [];
 }
 
+export function readTrackedCommentIds(project: string): ReadonlySet<string> {
+  return new Set(readSavedCommentDispatches(project).flatMap(({ ids }) => ids));
+}
+
 export function saveCommentDispatch(project: string, messageId: string, dispatch?: SavedDispatch) {
   const remaining = readSavedCommentDispatches(project).filter(
     (item) => item.messageId !== messageId,
