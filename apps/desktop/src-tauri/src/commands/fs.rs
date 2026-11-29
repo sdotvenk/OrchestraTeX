@@ -644,6 +644,14 @@ pub(crate) fn read_bounded_project_file(
 }
 
 pub(crate) fn open_project_regular_file(project: &Path, relative: &Path) -> io::Result<File> {
+    let (parent, name) = open_project_file_parent(project, relative)?;
+    open_regular_file(&parent, name, OpenOptions::new().read(true))
+}
+
+pub(crate) fn open_project_file_parent<'a>(
+    project: &Path,
+    relative: &'a Path,
+) -> io::Result<(Dir, &'a OsStr)> {
     if relative.as_os_str().is_empty()
         || relative
             .components()
@@ -652,8 +660,15 @@ pub(crate) fn open_project_regular_file(project: &Path, relative: &Path) -> io::
         return Err(io::Error::other("Path must be project-relative"));
     }
     let root = open_absolute_directory(project)?;
-    let (parent, name) = open_file_parent(&root, relative, false)?;
-    open_regular_file(&parent, name, OpenOptions::new().read(true))
+    open_file_parent(&root, relative, false)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn read_bounded_file_at(dir: &Dir, name: &OsStr, limit: u64) -> io::Result<Vec<u8>> {
+    read_bounded_file(
+        open_regular_file(dir, name, OpenOptions::new().read(true))?,
+        limit,
+    )
 }
 
 fn read_bounded_project_file_inner(
@@ -661,7 +676,10 @@ fn read_bounded_project_file_inner(
     relative: &Path,
     limit: u64,
 ) -> io::Result<Vec<u8>> {
-    let file = open_project_regular_file(project, relative)?;
+    read_bounded_file(open_project_regular_file(project, relative)?, limit)
+}
+
+fn read_bounded_file(file: File, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {

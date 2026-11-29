@@ -258,10 +258,51 @@ The scheme returns a sandboxed document with a deny-by-default CSP. The artifact
 document as escaped text. A bundled, nonce-authorized renderer parses it in a detached HTML
 template and reconstructs only text and allowlisted HTML elements, without copying attributes or
 adopting nodes. Artifact scripts, styles, resource URLs, frames and interactive content are excluded.
-Tauri's resource callback only covers its own app protocol and Wry on Windows can inject IPC
-initialization scripts in subframes. Interactive artifact execution remains deferred until native
-request interception and IPC isolation can be verified across platforms. Proposal scratch compilation
-remains open.
+
+**J2 interactive HTML previews.** The artifact card starts in static mode. **Run scripts** is an
+opt-in for the selected artifact and lasts for the desktop session. On macOS with the required WebKit
+controls, script mode opens a dedicated native WKWebView with a fresh nonpersistent data store, a
+content controller without user scripts or message handlers, and only the artifact scheme. The view
+sits outside Tauri/Wry's webview registry, so it receives no Tauri initialization scripts, app
+protocols or capabilities. The Tauri static preview capability still grants zero permissions.
+Windows stays static because the pinned Wry/WebView2 initialization path can inject app scripts in
+subframes. Linux stays static because its Tauri/Wry path installs the app IPC handler and lacks a
+verified interactive request filter.
+
+Rust snapshots the selected HTML and eligible same-directory JavaScript, CSS and image files from the
+thread's project or worktree. The no-follow reader rejects symlinks and caps reads at 5 MB per file.
+Scripted snapshots are limited to 128 assets and 12 MiB each. The shared limits of four windows and
+32 MiB still apply. Each native handler accepts GET requests only for its own random scheme host and
+snapshot. The view allows top-level navigation only within that entry document. A WebKit resource
+rule list rejects other loads except the in-memory data and blob image sources allowed by the CSP.
+WebKit's empty network-host allowlist denies network loads and preconnects. The view disables peer
+connections, DNS prefetching and WebTransport. The scheme response sets a sandbox CSP with scripts
+enabled and an opaque origin. It permits scripts, styles and images from the snapshot, inline scripts
+and styles, and data and blob images. It denies connections, frames, workers and forms. The native
+delegates reject popups, downloads and file selection. Closing the window releases its data store
+and snapshot. Switching projects revokes the old snapshots before closing their windows.
+
+**J2 verification.** In the OrchestraTeX macOS 15.5 (24F74, arm64) dev app, the static window
+displayed the fixture without executing its script. With scripts enabled, the fixture ran inline and
+same-directory JavaScript and CSS, loaded the sibling, data and blob images, and handled a click.
+Fetch, XHR, WebSocket, the image beacon, preconnect, form submission, external navigation and
+`window.open` produced zero connections at the loopback TCP listener. A control request reached the
+listener. The native navigation delegate denied the attempted location change. `top.postMessage`
+reached only the artifact itself, and the artifact had no opener. The IPC globals, message handler,
+IPC protocol, project-asset reads, file URLs, nested assets and symlink reads were unavailable.
+The fixture observed an opaque origin and denied local and session storage access. Closing the
+interactive window left the static window open. The Windows and Linux findings come from the pinned
+Tauri/Wry source.
+
+To repeat, copy the [fixture and companion assets](../apps/desktop/src-tauri/tests/fixtures/artifact-preview/)
+into a folder in the throwaway screenshot demo project. Copy `preview.svg` to `subdir/denied.svg`
+and create `link.svg` as a symlink to it. Run `python3 canary.py` and confirm a control request to
+`http://127.0.0.1:49387/control` reaches it. Open `hostile.html` from an artifact card, first in
+static mode and then with **Run scripts** enabled. In the scripted window, click **Exercise the
+mockup**, check that the fixture reports success, and confirm that the listener shows only the
+control request.
+
+Proposal scratch compilation remains open.
 
 Dependencies: M before G*; H1 and K before I and J.
 

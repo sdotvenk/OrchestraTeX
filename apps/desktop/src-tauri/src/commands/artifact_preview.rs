@@ -8,6 +8,9 @@ use tauri::{
 use url::Url;
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+mod interactive;
+
 pub(crate) const SCHEME: &str = "html-artifact";
 const WINDOW_PREFIX: &str = "artifact-";
 const LIMIT: u64 = 5_000_000;
@@ -22,7 +25,7 @@ fn has_preview_capacity(previews: &HashMap<String, Preview>, bytes: usize) -> bo
     previews.len() < MAX_WINDOWS
         && previews
             .values()
-            .map(|entry| entry.document.len())
+            .map(|entry| entry.content.len())
             .sum::<usize>()
             + bytes
             <= MAX_CACHED_BYTES
@@ -30,8 +33,26 @@ fn has_preview_capacity(previews: &HashMap<String, Preview>, bytes: usize) -> bo
 
 struct Preview {
     project: String,
-    document: Box<[u8]>,
-    nonce: Uuid,
+    content: PreviewContent,
+}
+
+enum PreviewContent {
+    Static {
+        document: Box<[u8]>,
+        nonce: Uuid,
+    },
+    #[cfg(target_os = "macos")]
+    Interactive(std::sync::Arc<interactive::Snapshot>),
+}
+
+impl PreviewContent {
+    fn len(&self) -> usize {
+        match self {
+            Self::Static { document, .. } => document.len(),
+            #[cfg(target_os = "macos")]
+            Self::Interactive(snapshot) => snapshot.len(),
+        }
+    }
 }
 
 fn artifact_url(label: &str) -> String {
@@ -56,7 +77,7 @@ fn request_allowed(request: &Request<Vec<u8>>, label: &str) -> bool {
             == Some(format!("/{label}").as_str())
 }
 
-fn read_artifact(project: &Path, path: &Path) -> Result<Vec<u8>, String> {
+fn validate_artifact(path: &Path) -> Result<(), String> {
     if !path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("html"))
@@ -66,6 +87,11 @@ fn read_artifact(project: &Path, path: &Path) -> Result<Vec<u8>, String> {
     {
         return Err("Select an HTML file in the current project".into());
     }
+    Ok(())
+}
+
+fn read_artifact(project: &Path, path: &Path) -> Result<Vec<u8>, String> {
+    validate_artifact(path)?;
     read_bounded_project_file(project, path, LIMIT)
 }
 
@@ -105,8 +131,12 @@ fn response(
         .header("X-DNS-Prefetch-Control", "off");
     if request_allowed(request, label) {
         if let Ok(previews) = previews.0.lock() {
-            if let Some(preview) = previews.get(label) {
-                if current_project == Some(preview.project.as_str()) {
+            if let Some(Preview {
+                project,
+                content: PreviewContent::Static { document, nonce },
+            }) = previews.get(label)
+            {
+                if current_project == Some(project.as_str()) {
                     return builder
                         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
                         .header(
@@ -114,10 +144,10 @@ fn response(
                             format!(
                                 "sandbox allow-scripts; default-src 'none'; script-src 'nonce-{}'; \
                                  style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-                                preview.nonce
+                                nonce
                             ),
                         )
-                        .body(preview.document.to_vec())
+                        .body(document.to_vec())
                         .expect("valid artifact response");
                 }
             }
@@ -160,13 +190,22 @@ pub(crate) fn close_other_projects(app: &AppHandle, project: &str) {
         if preview.project == project {
             return true;
         }
-        removed.push(label.clone());
+        removed.push((
+            label.clone(),
+            matches!(preview.content, PreviewContent::Static { .. }),
+        ));
         false
     });
     drop(previews);
-    for label in removed {
-        if let Some(window) = app.get_webview_window(&label) {
-            let _ = window.destroy();
+    for (label, is_static) in removed {
+        if is_static {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.destroy();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if !is_static {
+            interactive::close(app, label);
         }
     }
 }
@@ -181,17 +220,35 @@ pub(crate) fn remove_preview(app: &AppHandle, label: &str) {
 }
 
 #[tauri::command]
+pub(crate) async fn html_artifact_scripts_available(app: AppHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    return interactive::available(&app).await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+#[tauri::command]
 pub(crate) async fn open_html_artifact(
     app: AppHandle,
     state: tauri::State<'_, Mutex<ProjectState>>,
     project_path: String,
     path: String,
     thread_id: String,
+    run_scripts: Option<bool>,
 ) -> Result<(), String> {
     if open_project_path(&state)? != project_path {
         return Err("The active project changed".into());
     }
-    let nonce = Uuid::new_v4();
+    let run_scripts = run_scripts.unwrap_or(false);
+    if run_scripts && !html_artifact_scripts_available(app.clone()).await {
+        return Err(
+            "Scripted previews are unavailable on this system. Open a static preview instead."
+                .into(),
+        );
+    }
     // Serialize construction to bound transient allocation as well as cached bytes.
     let previews = app.state::<Previews>();
     let _building = previews.1.lock().await;
@@ -203,22 +260,36 @@ pub(crate) async fn open_html_artifact(
         return Err("HTML preview capacity reached. Close another preview and try again.".into());
     }
     let read_root = super::agent::thread_workspace(&app, &project_path, &thread_id).await?;
-    let document = tokio::task::spawn_blocking(move || {
-        let bytes = read_artifact(&read_root, Path::new(&path))?;
-        Ok::<_, String>(preview_document(&bytes, nonce).into_boxed_slice())
+    let content = tokio::task::spawn_blocking(move || {
+        let path = Path::new(&path);
+        #[cfg(target_os = "macos")]
+        if run_scripts {
+            return interactive::Snapshot::read(&read_root, path)
+                .map(|snapshot| PreviewContent::Interactive(std::sync::Arc::new(snapshot)));
+        }
+        let nonce = Uuid::new_v4();
+        let bytes = read_artifact(&read_root, path)?;
+        Ok::<_, String>(PreviewContent::Static {
+            document: preview_document(&bytes, nonce).into_boxed_slice(),
+            nonce,
+        })
     })
     .await
     .map_err(|error| error.to_string())??;
 
     let label = format!("{WINDOW_PREFIX}{}", Uuid::new_v4());
-    let url = Url::parse(&artifact_url(&label)).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    let interactive = match &content {
+        PreviewContent::Interactive(snapshot) => Some(snapshot.clone()),
+        PreviewContent::Static { .. } => None,
+    };
     {
         let current = state.lock().map_err(|error| error.to_string())?;
         if current.project_path.as_deref() != Some(project_path.as_str()) {
             return Err("The active project changed".into());
         }
         let mut cached = previews.0.lock().map_err(|error| error.to_string())?;
-        if !has_preview_capacity(&cached, document.len()) {
+        if !has_preview_capacity(&cached, content.len()) {
             return Err(
                 "HTML preview capacity reached. Close another preview and try again.".into(),
             );
@@ -227,11 +298,15 @@ pub(crate) async fn open_html_artifact(
             label.clone(),
             Preview {
                 project: project_path.clone(),
-                document,
-                nonce,
+                content,
             },
         );
     }
+    #[cfg(target_os = "macos")]
+    if let Some(snapshot) = interactive {
+        return interactive::open(&app, label, project_path, snapshot).await;
+    }
+    let url = Url::parse(&artifact_url(&label)).map_err(|error| error.to_string())?;
     let navigation_label = label.clone();
     let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::CustomProtocol(url))
         .title("HTML preview")
@@ -279,8 +354,10 @@ mod tests {
                 idx.to_string(),
                 Preview {
                     project: "project".into(),
-                    document: Box::default(),
-                    nonce: Uuid::nil(),
+                    content: PreviewContent::Static {
+                        document: Box::default(),
+                        nonce: Uuid::nil(),
+                    },
                 },
             )
         }));
@@ -328,12 +405,14 @@ mod tests {
                 LABEL.to_owned(),
                 Preview {
                     project: "project".into(),
-                    document: preview_document(
-                        b"<h1>Report</h1></div><script>fetch('/private')</script>",
+                    content: PreviewContent::Static {
+                        document: preview_document(
+                            b"<h1>Report</h1></div><script>fetch('/private')</script>",
+                            nonce,
+                        )
+                        .into_boxed_slice(),
                         nonce,
-                    )
-                    .into_boxed_slice(),
-                    nonce,
+                    },
                 },
             )])),
             Default::default(),
@@ -436,12 +515,14 @@ mod tests {
     #[test]
     fn capabilities_grant_permissions_only_to_main() {
         let capabilities = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut has_preview_capability = false;
         for entry in fs::read_dir(capabilities).unwrap() {
             let entry = entry.unwrap();
             let capability: serde_json::Value =
                 serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap();
             let permissions = capability["permissions"].as_array().unwrap();
             if capability["identifier"] == "artifact-preview" {
+                has_preview_capability = true;
                 assert!(permissions.is_empty());
                 assert_eq!(capability["windows"], serde_json::json!(["artifact-*"]));
             }
@@ -451,6 +532,7 @@ mod tests {
             }
             assert!(capability.get("remote").is_none());
         }
+        assert!(has_preview_capability);
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
         assert!(config["app"]["security"].get("capabilities").is_none());

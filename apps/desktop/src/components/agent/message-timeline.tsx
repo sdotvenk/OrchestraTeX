@@ -1,9 +1,19 @@
 "use client";
 
 import { ArrowDown, CaretDown, CaretRight, SpinnerGap, WarningCircle } from "@phosphor-icons/react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { platform } from "@tauri-apps/plugin-os";
 import Image from "next/image";
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { CheckpointDiffResult, CheckpointInfo } from "@/components/editor/history-workspace";
 import { changedFigurePaths } from "@/lib/agent/figure-prompt";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
@@ -23,23 +33,64 @@ import { formatRelativeTime, toRelativeProjectPath } from "./utils";
 type ToolPart = Extract<AgentPart, { type: "tool" }>;
 const EMPTY_TOOLS: ToolPart[] = [];
 
+const scriptedArtifacts = new Set<string>();
+const scriptPreferenceListeners = new Set<() => void>();
+let scriptsAvailable: Promise<boolean> | undefined;
+
+function subscribeToScriptPreferences(listener: () => void) {
+  scriptPreferenceListeners.add(listener);
+  return () => {
+    scriptPreferenceListeners.delete(listener);
+  };
+}
+
 function HtmlArtifactCard({
   path,
   projectPath,
   threadId,
+  workspacePath,
 }: {
   path: string;
   projectPath: string;
   threadId: string;
+  workspacePath: string;
 }) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scriptSupport, setScriptSupport] = useState<"available" | "windows" | "unavailable">();
+  const artifact = JSON.stringify([workspacePath, path]);
+  const runScripts = useSyncExternalStore(
+    subscribeToScriptPreferences,
+    () => scriptedArtifacts.has(artifact),
+    () => false,
+  );
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    if (platform() === "windows") {
+      setScriptSupport("windows");
+      return;
+    }
+    scriptsAvailable ??= invoke<boolean>("html_artifact_scripts_available").catch(() => false);
+    let active = true;
+    void scriptsAvailable.then((available) => {
+      if (active) setScriptSupport(available ? "available" : "unavailable");
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function openPreview() {
     setOpening(true);
     setError(null);
     try {
-      await invoke("open_html_artifact", { path, projectPath, threadId });
+      await invoke("open_html_artifact", {
+        path,
+        projectPath,
+        threadId,
+        runScripts: scriptSupport === "available" && runScripts,
+      });
     } catch (error) {
       setError(typeof error === "string" ? error : "Could not open the HTML preview.");
     } finally {
@@ -51,14 +102,39 @@ function HtmlArtifactCard({
     <div className="rounded-lg border border-border p-3 text-xs">
       <div className="font-medium">HTML artifact</div>
       <div className="mt-1 break-all font-mono text-muted">{path}</div>
-      <button
-        type="button"
-        className="btn-secondary mt-2 rounded-lg px-2 py-1"
-        disabled={opening}
-        onClick={openPreview}
-      >
-        {opening ? "Opening…" : "Open preview"}
-      </button>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          className="btn-secondary rounded-lg px-2 py-1"
+          disabled={opening}
+          onClick={openPreview}
+        >
+          {opening ? "Opening…" : "Open preview"}
+        </button>
+        {scriptSupport === "available" && (
+          <label className="flex items-center gap-1.5 text-muted">
+            <input
+              type="checkbox"
+              checked={runScripts}
+              disabled={opening}
+              onChange={(event) => {
+                if (event.target.checked) scriptedArtifacts.add(artifact);
+                else scriptedArtifacts.delete(artifact);
+                for (const listener of scriptPreferenceListeners) listener();
+              }}
+            />
+            Run scripts
+          </label>
+        )}
+      </div>
+      {scriptSupport === "windows" && (
+        <p className="mt-2 text-muted">
+          Static preview only on Windows. WebView2 injects app scripts.
+        </p>
+      )}
+      {scriptSupport === "unavailable" && (
+        <p className="mt-2 text-muted">Script isolation is unavailable on this system.</p>
+      )}
       {error && (
         <p role="alert" className="mt-2 break-words text-error">
           {error}
@@ -385,7 +461,13 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
       {projectPath &&
         threadId &&
         artifacts.map((path) => (
-          <HtmlArtifactCard key={path} path={path} projectPath={projectPath} threadId={threadId} />
+          <HtmlArtifactCard
+            key={path}
+            path={path}
+            projectPath={projectPath}
+            threadId={threadId}
+            workspacePath={figureRoot ?? projectPath}
+          />
         ))}
 
       {figureRoot && figurePaths.length > 0 && (

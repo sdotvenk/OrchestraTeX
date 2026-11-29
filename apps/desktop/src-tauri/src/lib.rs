@@ -82,6 +82,7 @@ pub fn run() {
             });
         })
         .invoke_handler(main_window_invokes(tauri::generate_handler![
+            artifact_preview::html_artifact_scripts_available,
             artifact_preview::open_html_artifact,
             commands::dictation::start_dictation,
             commands::fs::set_project_path,

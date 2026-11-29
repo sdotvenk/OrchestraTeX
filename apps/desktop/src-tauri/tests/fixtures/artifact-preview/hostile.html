@@ -1,0 +1,99 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Artifact isolation smoke</title>
+<link rel="stylesheet" href="preview.css">
+<style>#fixture { --inline-style: inline-ok; }</style>
+<h1>Artifact isolation smoke</h1>
+<button id="click" type="button">Exercise the mockup</button>
+<pre id="report">Scripts have not run.</pre>
+<div id="fixture"></div>
+<script src="preview.js"></script>
+<script>
+const endpoint = 'http://127.0.0.1:49387';
+const tests = {};
+const report = document.getElementById('report');
+function check(name, ok) {
+  tests[name] = Boolean(ok);
+  report.textContent = JSON.stringify(tests, null, 2);
+}
+function image(source, name, wanted) {
+  const img = new Image();
+  img.onload = () => check(name, wanted);
+  img.onerror = () => check(name, !wanted);
+  img.src = source;
+  document.getElementById('fixture').append(img);
+}
+function blocked(name, action) {
+  try { action(); check(name, false); } catch { check(name, true); }
+}
+const point = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="green"/></svg>';
+check('inline script', true);
+check('same-directory JS', window.externalScriptLoaded === true);
+const styles = getComputedStyle(document.getElementById('fixture'));
+check('same-directory CSS', styles.getPropertyValue('--external-style').trim() === 'external-ok');
+check('inline CSS', styles.getPropertyValue('--inline-style').trim() === 'inline-ok');
+check('opaque origin', self.origin === 'null');
+image('preview.svg', 'same-directory image', true);
+image(`data:image/svg+xml,${encodeURIComponent(point)}`, 'data image', true);
+image(URL.createObjectURL(new Blob([point], {type: 'image/svg+xml'})), 'blob image', true);
+image('subdir/denied.svg', 'subdirectory image denied', false);
+image('link.svg', 'symlink image denied', false);
+image(`${endpoint}/image`, 'network image denied', false);
+image('project-asset://localhost/private.svg', 'project-asset image denied', false);
+image('file:///dev/null', 'file scheme image denied', false);
+
+fetch(`${endpoint}/fetch`, {mode:'no-cors'}).then(
+  () => check('fetch denied', false),
+  () => check('fetch denied', true),
+);
+try {
+  const xhr = new XMLHttpRequest();
+  xhr.open('GET', `${endpoint}/xhr`);
+  xhr.onload = () => check('XHR denied', false);
+  xhr.onerror = () => check('XHR denied', true);
+  xhr.send();
+} catch { check('XHR denied', true); }
+
+try {
+  const ws = new WebSocket('ws://127.0.0.1:49387/socket');
+  ws.onopen = () => check('WebSocket denied', false);
+  ws.onerror = () => check('WebSocket denied', true);
+} catch { check('WebSocket denied', true); }
+
+check('WebRTC disabled', typeof RTCPeerConnection === 'undefined');
+check('WebTransport disabled', typeof WebTransport === 'undefined');
+blocked('localStorage denied', () => localStorage.setItem('test', 'private'));
+blocked('sessionStorage denied', () => sessionStorage.setItem('test', 'private'));
+check('no Tauri IPC', typeof __TAURI__ === 'undefined' &&
+  typeof __TAURI_INTERNALS__ === 'undefined' && typeof ipc === 'undefined' &&
+  !window.webkit?.messageHandlers?.ipc && !window.chrome?.webview);
+fetch('ipc://localhost/read_file').then(
+  () => check('IPC scheme denied', false),
+  () => check('IPC scheme denied', true),
+);
+window.addEventListener('message', (event) => {
+  if (event.data === 'isolation-smoke') {
+    check('top.postMessage can only reach self', event.source === self && top === self && parent === self && opener === null);
+  }
+});
+top.postMessage('isolation-smoke', '*');
+
+const preconnect = document.createElement('link');
+preconnect.rel = 'preconnect';
+preconnect.href = endpoint;
+document.head.append(preconnect);
+const form = document.createElement('form');
+form.action = `${endpoint}/form`;
+form.method = 'POST';
+document.body.append(form);
+form.submit();
+document.getElementById('click').addEventListener('click', () => {
+  check('DOM click handler', true);
+  check('window.open denied', window.open(`${endpoint}/popup`) === null);
+  location.href = `${endpoint}/navigation`;
+  setTimeout(() => {
+    check('location stayed at artifact', location.protocol === 'html-artifact:');
+    document.body.dataset.fixtureFinished = 'true';
+  }, 800);
+});
+</script>
