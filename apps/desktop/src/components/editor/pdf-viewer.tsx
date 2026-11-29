@@ -659,7 +659,7 @@ export const PdfViewer = memo(function PdfViewer({
     <div className="flex flex-col h-full overflow-hidden">
       {!hideToolbar && (
         <div className="flex items-center justify-between px-2 py-1 border-b border-border bg-surface-secondary shrink-0 gap-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-mono text-muted">
+          <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-mono text-muted">
             {numPages > 0 ? (
               <form
                 onSubmit={(e) => {
@@ -671,7 +671,7 @@ export const PdfViewer = memo(function PdfViewer({
                     setPageInput(String(currentPage));
                   }
                 }}
-                className="flex items-center gap-1"
+                className="flex shrink-0 items-center gap-1"
               >
                 <input
                   type="text"
@@ -687,7 +687,7 @@ export const PdfViewer = memo(function PdfViewer({
               <span>Loading...</span>
             )}
             {!compactToolbar && onSynctexClick && (
-              <span className="hidden lg:inline text-[10px] text-muted border-l border-border pl-2">
+              <span className="hidden min-w-0 truncate lg:inline text-[10px] text-muted border-l border-border pl-2">
                 Double-click or Cmd/Ctrl+Click to jump to source
               </span>
             )}
@@ -695,14 +695,14 @@ export const PdfViewer = memo(function PdfViewer({
 
           <details
             ref={fitOptionsRef}
-            className="relative"
+            className="relative shrink-0"
             onBlur={(event) => {
               if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
                 event.currentTarget.open = false;
               }
             }}
           >
-            <summary className="cursor-pointer list-none rounded px-2 py-1 text-[12px] text-foreground hover:bg-subtle focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+            <summary className="cursor-pointer flex h-7 items-center whitespace-nowrap list-none rounded px-2 text-[12px] text-foreground hover:bg-subtle focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
               {fitMode === "width"
                 ? "Fit width"
                 : fitMode === "page"

@@ -242,7 +242,7 @@ export function VisualEditor({
       <div
         role="toolbar"
         aria-label="Visual LaTeX formatting"
-        className="flex flex-wrap items-center gap-1 border-b border-[var(--line)] bg-[var(--bg)] px-3 py-1.5 text-xs"
+        className="flex flex-wrap items-center gap-1 border-b border-[var(--line)] bg-[var(--bg)] px-3 py-1.5 text-xs whitespace-nowrap [&>button]:inline-flex [&>button]:h-7 [&>button]:items-center"
       >
         <button
           type="button"

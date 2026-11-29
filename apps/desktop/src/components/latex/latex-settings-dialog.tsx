@@ -505,13 +505,13 @@ export function LaTeXSettingsDialog({
           >
             <Tabs.List
               aria-label="Settings sections"
-              className="mx-5 mb-2 flex w-fit shrink-0 gap-0.5 rounded-lg border border-border bg-sunken p-0.5"
+              className="mx-5 mb-2 flex w-fit max-w-[calc(100%-2.5rem)] shrink-0 gap-0.5 overflow-x-auto rounded-lg border border-border bg-sunken p-0.5"
             >
               {SETTINGS_TABS.map(({ id, label }) => (
                 <Tabs.Trigger
                   key={id}
                   value={id}
-                  className="rounded-md px-3 py-1 text-xs font-medium text-muted transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent data-[state=active]:bg-panel data-[state=active]:text-foreground-strong data-[state=active]:shadow-xs"
+                  className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-md px-3 text-xs font-medium text-muted transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent data-[state=active]:bg-panel data-[state=active]:text-foreground-strong data-[state=active]:shadow-xs"
                 >
                   {label}
                 </Tabs.Trigger>

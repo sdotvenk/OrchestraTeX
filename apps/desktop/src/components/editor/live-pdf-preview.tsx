@@ -8,6 +8,7 @@ import {
   CaretRight,
   Check,
   Crosshair,
+  DotsThree,
   DownloadSimple,
   FilePdf,
   GearSix,
@@ -18,7 +19,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { CommentMarker } from "@/lib/comments/markers";
 import {
   type TexpressoPreview,
@@ -171,6 +172,8 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   }>({ currentPage: 1, numPages: 0, fitMode: "width", scale: 1 });
   const pdfControlRef = useRef<PdfViewerControls | null>(null);
   const fitMenuRef = useRef<HTMLDivElement>(null);
+  const fitMenuButton = useRef<HTMLButtonElement>(null);
+  const fitMenuId = useId();
   const compileMenuId = useId();
   const compileMenuRef = useRef<HTMLDivElement>(null);
   const compileMenuButton = useRef<HTMLButtonElement>(null);
@@ -243,20 +246,107 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
   const mainFileName = mainFile ? (mainFile.split("/").pop() ?? mainFile) : "Select…";
 
+  const closeFitMenu = useCallback(() => {
+    setFitMenuOpen(false);
+    fitMenuButton.current?.focus();
+  }, []);
+
   useEffect(() => {
     if (!fitMenuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (
-        fitMenuRef.current &&
-        e.target instanceof Node &&
-        !fitMenuRef.current.contains(e.target)
-      ) {
+    const dismissOutside = (event: Event) => {
+      if (event.target instanceof Node && !fitMenuRef.current?.contains(event.target)) {
         setFitMenuOpen(false);
       }
     };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [fitMenuOpen]);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && fitMenuRef.current?.contains(document.activeElement)) {
+        event.stopPropagation();
+        closeFitMenu();
+      }
+    };
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("focusin", dismissOutside);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("focusin", dismissOutside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [closeFitMenu, fitMenuOpen]);
+
+  const previewState = texpressoPreview.state;
+  const isDraft = !imageMode && displayedArtifact?.mode === "draft";
+  const usesLiveRenderer = texpressoEnabled && liveEnabled && !showingProposal;
+  const previewLabel = usesLiveRenderer
+    ? imageMode
+      ? "Current"
+      : previewState?.stale
+        ? "Out of date"
+        : isDraft
+          ? "Draft"
+          : "Standard"
+    : !showingProposal && isDraft
+      ? "Draft"
+      : null;
+  const previewDetail = usesLiveRenderer
+    ? imageMode
+      ? "Live preview rendered by TeXpresso."
+      : [
+          previewState?.stale ? "Showing a previous PDF." : "Showing the compiled PDF.",
+          previewState?.reason ?? texpressoStatus?.reason,
+        ]
+          .filter(Boolean)
+          .join(" ")
+    : "Draft PDF. References update after the full build.";
+
+  const canZoom = !imageMode && (displayedArtifact || showingProposal);
+  const canNavigate = pdfState.numPages > 0 && compileStatus !== "error" && !errorDiags.length;
+  const currentPage = imagePage ? imagePage.page + 1 : pdfState.currentPage;
+  const hasPreviousPage = currentPage > 1;
+  const hasNextPage = currentPage < pdfState.numPages;
+  const goToPreviousPage = () => {
+    if (imagePage) onTexpressoPage(imagePage.page - 1);
+    else pdfControlRef.current?.prevPage();
+  };
+  const goToNextPage = () => {
+    if (imagePage) onTexpressoPage(imagePage.page + 1);
+    else pdfControlRef.current?.nextPage();
+  };
+  const canSync = displayedArtifact && !imageMode && !showingProposal;
+  const canExport = pdfPath && !showingProposal;
+  const viewActions = [
+    ...(canZoom
+      ? [
+          { label: "Fit width", run: () => pdfControlRef.current?.setFitWidth() },
+          { label: "Fit page", run: () => pdfControlRef.current?.setFitPage() },
+          { label: "Zoom in", run: () => pdfControlRef.current?.zoomIn() },
+          { label: "Zoom out", run: () => pdfControlRef.current?.zoomOut() },
+        ]
+      : []),
+    ...(canNavigate && pdfState.numPages > 1
+      ? [
+          { label: "Previous page", run: goToPreviousPage, disabled: !hasPreviousPage },
+          { label: "Next page", run: goToNextPage, disabled: !hasNextPage },
+        ]
+      : []),
+    {
+      label: "Sync from source",
+      run: onForwardSync,
+      visibility: "@[410px]:hidden",
+      disabled: !canSync,
+    },
+    {
+      label: "Export PDF",
+      run: () => void handleDownloadPdf(),
+      visibility: "@[410px]:hidden",
+      disabled: !canExport,
+    },
+    {
+      label: liveEnabled ? "Turn live preview off" : "Turn live preview on",
+      run: onToggleLive,
+      visibility: "@[340px]:hidden",
+    },
+  ];
 
   return (
     <div className="h-full w-full flex flex-col bg-stage min-w-0">
@@ -264,7 +354,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
         <div className="flex items-center gap-2 px-2 py-1 bg-panel border-b border-border">
           <button
             type="button"
-            className="btn-secondary px-2 py-1 text-xs"
+            className="btn btn-secondary btn-sm shrink-0"
             aria-pressed={commentMode}
             disabled={imageMode || showingProposal}
             title={imageMode ? "switch to PDF to comment" : undefined}
@@ -272,7 +362,14 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           >
             {commentMode ? "Cancel comment" : "Comment"}
           </button>
-          {commentMode && <span className="text-xs text-muted">Click a location in the PDF</span>}
+          {commentMode && (
+            <span
+              className="min-w-0 truncate text-xs text-muted"
+              title="Click a location in the PDF"
+            >
+              Click a location in the PDF
+            </span>
+          )}
         </div>
       )}
       {proposal && (
@@ -284,7 +381,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
       )}
       {/* Unified 44px PDF Header Strip */}
       <div className="@container h-11 px-2.5 border-b border-border bg-bg flex items-center gap-1.5 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
           {compileStatus === "compiling" ? (
             <button
               type="button"
@@ -298,7 +395,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           ) : (
             <div
               ref={compileMenuRef}
-              className="relative inline-flex items-center shrink-0 rounded-lg shadow-[2px_2px_0_var(--primary-offset)]"
+              className="relative inline-flex items-center shrink-0 rounded-lg whitespace-nowrap"
             >
               <button
                 type="button"
@@ -309,7 +406,8 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                 aria-label="Recompile PDF"
               >
                 <ArrowClockwise className="size-3.5" aria-hidden="true" />
-                <span>Recompile</span>
+                <span className="hidden @[290px]:inline">Recompile</span>
+                <span className="hidden @[215px]:inline @[290px]:hidden">Compile</span>
               </button>
               <span
                 className="w-px h-4 bg-[var(--primary-text)]/20 self-center shrink-0"
@@ -481,9 +579,12 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           )}
 
           {compileStatus === "compiling" ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-subtle px-2 py-0.5 text-[11.5px] text-muted">
+            <span
+              className="inline-flex min-w-0 h-6 items-center gap-1.5 rounded-full bg-subtle px-2 text-[11.5px] text-muted"
+              title="Compiling…"
+            >
               <SpinnerGap className="size-3 animate-spin shrink-0" aria-hidden="true" />
-              <span>Compiling…</span>
+              <span className="truncate">Compiling…</span>
             </span>
           ) : compileStatus === "error" || errorDiags.length > 0 ? (
             <button
@@ -496,11 +597,11 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                 setDrawerOpen((p) => !p);
                 setDrawerTab("issues");
               }}
-              className="inline-flex items-center gap-1 rounded-full bg-error-bg border border-[var(--danger-line)] px-2 py-0.5 text-[11px] text-error font-medium shrink-0 whitespace-nowrap transition-colors"
-              title="Open Problems"
+              className="inline-flex min-w-0 h-7 items-center gap-1 rounded-full bg-error-bg border border-[var(--danger-line)] px-2 text-[11px] text-error font-medium whitespace-nowrap transition-colors"
+              title={`Build failed · ${errorDiags.length} ${errorDiags.length === 1 ? "error" : "errors"}. Open Problems.`}
             >
               <WarningCircle className="size-3.5 shrink-0" weight="fill" aria-hidden="true" />
-              <span className="tabular-nums whitespace-nowrap">
+              <span className="tabular-nums truncate">
                 Build failed · {errorDiags.length} {errorDiags.length === 1 ? "error" : "errors"}
               </span>
             </button>
@@ -508,7 +609,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           <button
             type="button"
             onClick={onToggleLive}
-            className="ml-1 inline-flex items-center gap-1.5 text-[11.5px] text-muted hover:text-foreground transition-colors shrink-0"
+            className="hidden @[340px]:inline-flex h-7 items-center gap-1.5 whitespace-nowrap text-[11.5px] text-muted hover:text-foreground transition-colors shrink-0"
             title="Toggle live PDF preview"
             aria-pressed={liveEnabled}
           >
@@ -526,187 +627,109 @@ export const LivePdfPreview = memo(function LivePdfPreview({
             </span>
             <span>Live</span>
           </button>
-          {texpressoEnabled && liveEnabled && !imageMode && (
-            <span
-              className="text-[11px] text-muted"
-              title={texpressoPreview.state?.reason ?? undefined}
-            >
-              Preview: fallback (Tectonic) · stale
-            </span>
-          )}
-          {!imageMode && displayedArtifact?.mode === "draft" && (
-            <span
-              className="text-[11.5px] text-muted"
-              title="Draft PDF. References update after the full build."
-            >
-              Draft
-            </span>
-          )}
-
-          {pdfState.numPages > 0 && compileStatus !== "error" && errorDiags.length === 0 && (
-            <>
+          {previewLabel && (imageMode || displayedArtifact) && (
+            <span className="badge min-w-0 gap-1.5 whitespace-nowrap" title={previewDetail}>
               <span
-                className="hidden @[410px]:inline-block w-px h-4 bg-border mx-0.5 shrink-0"
+                className={`size-1.5 shrink-0 rounded-full ${imageMode ? "bg-[var(--ok)]" : previewState?.stale && usesLiveRenderer ? "bg-[var(--warn)]" : "bg-current"}`}
                 aria-hidden="true"
               />
-              <div className="flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() =>
-                    imageMode && imagePage
-                      ? onTexpressoPage(imagePage.page - 1)
-                      : pdfControlRef.current?.prevPage()
-                  }
-                  disabled={imageMode ? (imagePage?.page ?? 0) <= 0 : pdfState.currentPage <= 1}
-                  className="hidden @[410px]:inline-flex size-6 rounded-md items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
-                  aria-label="Previous page"
-                >
-                  <CaretLeft className="size-3.5" aria-hidden="true" />
-                </button>
-                <span className="font-mono text-[12px] text-foreground tabular-nums px-1 whitespace-nowrap">
-                  {imageMode ? (imagePage?.page ?? 0) + 1 : pdfState.currentPage} /{" "}
-                  {pdfState.numPages}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    imageMode && imagePage
-                      ? onTexpressoPage(imagePage.page + 1)
-                      : pdfControlRef.current?.nextPage()
-                  }
-                  disabled={
-                    imageMode
-                      ? (imagePage?.page ?? 0) + 1 >= pdfState.numPages
-                      : pdfState.currentPage >= pdfState.numPages
-                  }
-                  className="hidden @[410px]:inline-flex size-6 rounded-md items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
-                  aria-label="Next page"
-                >
-                  <CaretRight className="size-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            </>
+              <span className="min-w-0 truncate">{previewLabel}</span>
+            </span>
           )}
         </div>
 
         <div className="ml-auto flex items-center gap-0.5 shrink-0">
-          {displayedArtifact && !imageMode && (
-            <div ref={fitMenuRef} className="relative">
+          {canNavigate && (
+            <div className="hidden @[500px]:flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => setFitMenuOpen((p) => !p)}
-                className="h-7 px-1.5 @[440px]:px-2 rounded-md text-[11.5px] @[440px]:text-[12px] text-foreground hover:bg-subtle transition-colors whitespace-nowrap"
-                aria-expanded={fitMenuOpen}
-                aria-label="PDF zoom and page controls"
-                title="PDF zoom and page controls"
+                onClick={goToPreviousPage}
+                disabled={!hasPreviousPage}
+                className="size-7 rounded-md inline-flex items-center justify-center text-muted hover:bg-subtle disabled:opacity-40"
+                aria-label="Previous page"
               >
-                <span className="hidden @[440px]:inline">
-                  {pdfState.fitMode === "width"
-                    ? "Fit width"
-                    : pdfState.fitMode === "page"
-                      ? "Fit page"
-                      : `${Math.round(pdfState.scale * 100)}%`}
-                </span>
-                <span className="@[440px]:hidden">
-                  {pdfState.fitMode === "width" || pdfState.fitMode === "page"
-                    ? "Fit"
-                    : `${Math.round(pdfState.scale * 100)}%`}
-                </span>
+                <CaretLeft className="size-3.5" aria-hidden="true" />
               </button>
-              {fitMenuOpen && (
-                <div className="ox-popover absolute right-0 top-full mt-1 w-36 p-1 z-50 text-[12px] flex flex-col gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      pdfControlRef.current?.setFitWidth();
-                      setFitMenuOpen(false);
-                    }}
-                    className="w-full px-2 py-1 rounded text-left hover:bg-subtle text-foreground"
-                  >
-                    Fit width
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      pdfControlRef.current?.setFitPage();
-                      setFitMenuOpen(false);
-                    }}
-                    className="w-full px-2 py-1 rounded text-left hover:bg-subtle text-foreground"
-                  >
-                    Fit page
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      pdfControlRef.current?.zoomIn();
-                      setFitMenuOpen(false);
-                    }}
-                    className="w-full px-2 py-1 rounded text-left hover:bg-subtle text-foreground"
-                  >
-                    Zoom in
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      pdfControlRef.current?.zoomOut();
-                      setFitMenuOpen(false);
-                    }}
-                    className="w-full px-2 py-1 rounded text-left hover:bg-subtle text-foreground"
-                  >
-                    Zoom out
-                  </button>
-                  {pdfState.numPages > 1 && (
-                    <>
-                      <div className="my-0.5 border-t border-border" />
-                      <button
-                        type="button"
-                        disabled={pdfState.currentPage <= 1}
-                        onClick={() => {
-                          pdfControlRef.current?.prevPage();
-                          setFitMenuOpen(false);
-                        }}
-                        className="w-full px-2 py-1 rounded text-left hover:bg-subtle text-foreground disabled:opacity-40"
-                      >
-                        Previous page
-                      </button>
-                      <button
-                        type="button"
-                        disabled={pdfState.currentPage >= pdfState.numPages}
-                        onClick={() => {
-                          pdfControlRef.current?.nextPage();
-                          setFitMenuOpen(false);
-                        }}
-                        className="w-full px-2 py-1 rounded text-left hover:bg-subtle text-foreground disabled:opacity-40"
-                      >
-                        Next page
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
+              <span className="font-mono text-xs tabular-nums px-1 whitespace-nowrap">
+                {currentPage} / {pdfState.numPages}
+              </span>
+              <button
+                type="button"
+                onClick={goToNextPage}
+                disabled={!hasNextPage}
+                className="size-7 rounded-md inline-flex items-center justify-center text-muted hover:bg-subtle disabled:opacity-40"
+                aria-label="Next page"
+              >
+                <CaretRight className="size-3.5" aria-hidden="true" />
+              </button>
             </div>
           )}
-
+          <div ref={fitMenuRef} className={`relative ${canZoom ? "" : "@[500px]:hidden"}`}>
+            <button
+              ref={fitMenuButton}
+              type="button"
+              onClick={() => setFitMenuOpen((open) => !open)}
+              className="h-7 min-w-7 px-1.5 @[410px]:px-2 rounded-md inline-flex items-center justify-center text-xs text-foreground hover:bg-subtle whitespace-nowrap"
+              aria-expanded={fitMenuOpen}
+              aria-controls={fitMenuOpen ? fitMenuId : undefined}
+              aria-label="PDF view options"
+              title="PDF view options"
+            >
+              <DotsThree
+                className={`size-4 ${canZoom ? "@[410px]:hidden" : ""}`}
+                weight="bold"
+                aria-hidden="true"
+              />
+              <span className={canZoom ? "hidden @[410px]:inline" : "hidden"}>
+                {pdfState.fitMode === "width"
+                  ? "Fit width"
+                  : pdfState.fitMode === "page"
+                    ? "Fit page"
+                    : `${Math.round(pdfState.scale * 100)}%`}
+              </span>
+            </button>
+            {fitMenuOpen && (
+              <div
+                id={fitMenuId}
+                className="ox-popover absolute right-0 top-full mt-1 w-40 p-1 z-50 text-xs flex flex-col gap-0.5"
+              >
+                {canNavigate && (
+                  <span className="px-2 py-1 text-muted tabular-nums whitespace-nowrap @[500px]:hidden">
+                    Page {currentPage} of {pdfState.numPages}
+                  </span>
+                )}
+                {viewActions.map(({ label, run, disabled, visibility }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      run();
+                      closeFitMenu();
+                    }}
+                    className={`w-full px-2 h-7 rounded text-left whitespace-nowrap hover:bg-subtle text-foreground disabled:opacity-40 ${visibility ?? ""}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             type="button"
-            disabled={!displayedArtifact || imageMode || showingProposal}
+            disabled={!canSync}
             onClick={onForwardSync}
-            className="size-7 rounded-lg inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
-            title={
-              imageMode
-                ? "Sync is unavailable in TeXpresso preview"
-                : "Sync from cursor position to PDF"
-            }
+            className="hidden @[410px]:inline-flex size-7 rounded-lg items-center justify-center text-muted hover:bg-subtle disabled:opacity-40"
+            title="Sync from cursor position to PDF"
             aria-label="Forward sync to PDF"
           >
             <Crosshair className="size-3.5" aria-hidden="true" />
           </button>
-
           <button
             type="button"
-            disabled={!pdfPath || showingProposal}
+            disabled={!canExport}
             onClick={() => void handleDownloadPdf()}
-            className="size-7 rounded-lg inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
+            className="hidden @[410px]:inline-flex size-7 rounded-lg items-center justify-center text-muted hover:bg-subtle disabled:opacity-40"
             title="Export PDF"
             aria-label="Download PDF"
           >
@@ -724,13 +747,13 @@ export const LivePdfPreview = memo(function LivePdfPreview({
             <button
               type="button"
               onClick={onCompile}
-              className="absolute left-1/2 top-3 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-[var(--voice-claude-line)] bg-panel px-2.5 py-1 text-[11.5px] text-muted shadow-sm whitespace-nowrap hover:text-foreground transition-colors"
+              className="absolute left-1/2 top-3 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-[var(--voice-claude-line)] bg-panel px-2.5 py-1 text-[11.5px] text-muted shadow-sm whitespace-nowrap max-w-[calc(100%-1rem)] hover:text-foreground transition-colors"
             >
               <span
-                className="inline-block w-[7px] h-[7px] rounded-full bg-[var(--voice-claude-ink)]"
+                className="inline-block w-[7px] h-[7px] shrink-0 rounded-full bg-[var(--voice-claude-ink)]"
                 aria-hidden="true"
               />
-              <span>
+              <span className="min-w-0 truncate">
                 {staleAgentEdits} {staleAgentEdits === 1 ? "edit" : "edits"} since this build ·{" "}
                 <span className="font-medium text-foreground-strong">⌘↵ to refresh</span>
               </span>
@@ -758,7 +781,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                   </p>
                 </div>
               </div>
-              <div className="flex items-center justify-end gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {

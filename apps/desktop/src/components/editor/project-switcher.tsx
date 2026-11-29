@@ -47,7 +47,7 @@ export function ProjectSwitcher({
   const currentName = pathSync.basename(projectPath) || projectPath;
 
   return (
-    <div ref={containerRef} className="relative shrink-0">
+    <div ref={containerRef} className="relative min-w-0 max-w-[200px]">
       <button
         ref={buttonRef}
         type="button"
@@ -55,7 +55,7 @@ export function ProjectSwitcher({
         aria-expanded={open}
         aria-controls={open ? optionsId : undefined}
         title={projectPath}
-        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[13px] font-medium text-foreground-strong hover:bg-subtle transition-colors max-w-[200px]"
+        className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-2 text-[13px] font-medium text-foreground-strong hover:bg-subtle transition-colors"
       >
         <span className="truncate">{currentName}</span>
         <CaretDownIcon className="size-3 text-muted shrink-0" aria-hidden="true" />

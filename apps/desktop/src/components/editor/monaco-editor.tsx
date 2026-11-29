@@ -878,10 +878,14 @@ export const MonacoEditor = memo(function MonacoEditor({
         <div
           role="toolbar"
           aria-label="Selection actions"
-          style={{ top: selectionPopover.top, left: selectionPopover.left }}
-          className="absolute z-20 flex items-center gap-0.5 rounded-[8px] bg-primary p-[3px] text-[12px] text-primary-text shadow-md"
+          style={{
+            top: selectionPopover.top,
+            left: selectionPopover.left,
+            maxWidth: `calc(100% - ${selectionPopover.left + 12}px)`,
+          }}
+          className="absolute z-20 flex items-center gap-0.5 rounded-[8px] bg-primary p-[3px] text-[12px] text-primary-text shadow-md whitespace-nowrap [&>button]:h-6"
         >
-          <span className="px-1.5 font-mono text-[11px] opacity-75">
+          <span className="max-w-[30%] shrink-0 truncate px-1.5 font-mono text-[11px] opacity-75">
             {selectionPopover.startLine === selectionPopover.endLine
               ? `L${selectionPopover.startLine}`
               : `L${selectionPopover.startLine}–${selectionPopover.endLine}`}
@@ -893,14 +897,16 @@ export const MonacoEditor = memo(function MonacoEditor({
               setSelectionPopover(null);
               onAskAgent?.(pop.text, filePath ?? "", pop.startLine, pop.endLine);
             }}
-            className="inline-flex items-center gap-1.5 rounded-[5px] bg-primary-hover px-2 py-0.5 text-primary-text hover:opacity-95"
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-[5px] bg-primary-hover px-2 text-primary-text hover:opacity-95"
           >
             <span
               className="size-2 rounded-full shrink-0"
               style={{ backgroundColor: VOICE_COLORS[activeProviderId].ink }}
               aria-hidden="true"
             />
-            Ask {activeProviderName}
+            <span className="min-w-0 truncate" title={`Ask ${activeProviderName} about selection`}>
+              Ask agent
+            </span>
           </button>
           {onNewThreadFromSelection && (
             <button
@@ -910,7 +916,7 @@ export const MonacoEditor = memo(function MonacoEditor({
                 setSelectionPopover(null);
                 onNewThreadFromSelection(pop.text, filePath ?? "", pop.startLine, pop.endLine);
               }}
-              className="rounded-[5px] px-2 py-0.5 text-primary-text hover:bg-primary-hover/80"
+              className="shrink-0 rounded-[5px] px-2 text-primary-text hover:bg-primary-hover/80"
             >
               New thread…
             </button>
@@ -923,7 +929,7 @@ export const MonacoEditor = memo(function MonacoEditor({
                 setSelectionPopover(null);
                 onExplainSelection(pop.text, filePath ?? "", pop.startLine, pop.endLine);
               }}
-              className="rounded-[5px] px-2 py-0.5 text-primary-text hover:bg-primary-hover/80"
+              className="shrink-0 rounded-[5px] px-2 text-primary-text hover:bg-primary-hover/80"
             >
               Explain
             </button>

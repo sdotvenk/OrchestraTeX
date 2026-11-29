@@ -13,7 +13,7 @@ export function ProposalPreviewControls({
     <div className="flex items-center gap-2 px-2 py-1 bg-panel border-b border-border">
       <button
         type="button"
-        className="btn-secondary px-2 py-1 text-xs"
+        className="btn btn-secondary btn-sm"
         aria-pressed={view === "current"}
         onClick={() => onView("current")}
       >
@@ -21,13 +21,13 @@ export function ProposalPreviewControls({
       </button>
       <button
         type="button"
-        className="btn-secondary px-2 py-1 text-xs"
+        className="btn btn-secondary btn-sm"
         aria-pressed={view === "proposed"}
         onClick={() => onView("proposed")}
       >
         Proposed
       </button>
-      <button type="button" className="btn-ghost px-2 py-1 text-xs ml-auto" onClick={onClose}>
+      <button type="button" className="btn btn-ghost btn-sm ml-auto" onClick={onClose}>
         Close proposal
       </button>
     </div>

@@ -402,16 +402,18 @@ export function TabBar<T extends TabItem>({
                 type="button"
                 key={tab.id}
                 onClick={() => onTabSelect(tab.id)}
-                className={`flex-1 h-7 px-2 rounded-md text-[12px] font-medium transition-all flex items-center justify-center gap-1.5 ${
+                className={`min-w-0 flex-1 h-7 px-2 rounded-md text-[12px] font-medium transition-all flex items-center justify-center gap-1.5 ${
                   isActive
                     ? "bg-panel text-foreground-strong shadow-xs"
                     : "text-muted hover:text-foreground"
                 }`}
               >
-                <span>{tab.label}</span>
+                <span className="min-w-0 truncate" title={tab.title ?? tab.label}>
+                  {tab.label}
+                </span>
                 {tab.badge !== undefined && (
                   <span
-                    className={`text-[10.5px] px-1.5 py-0.2 rounded-full font-mono tabular-nums ${
+                    className={`text-[10.5px] shrink-0 whitespace-nowrap px-1.5 rounded-full font-mono tabular-nums ${
                       isActive ? "bg-accent-soft text-accent" : "bg-subtle text-muted"
                     }`}
                   >
@@ -454,7 +456,7 @@ export function TabBar<T extends TabItem>({
               key={tab.id}
               ref={(node) => setTabRef(tab.id, node)}
               data-tab-id={tab.id}
-              className={`group relative flex items-center h-9 border-r border-border font-mono text-[12px] transition-colors select-none ${
+              className={`group relative flex shrink-0 items-center h-9 border-r border-border font-mono text-[12px] transition-colors select-none ${
                 isActive
                   ? "bg-panel text-foreground-strong font-medium shadow-[inset_0_-2px_0_var(--text-strong)]"
                   : "text-muted hover:text-foreground"
@@ -476,7 +478,7 @@ export function TabBar<T extends TabItem>({
                 }}
                 onContextMenu={(e) => handleContextMenu(e, tab.id)}
                 onClick={() => handleTabClick(tab.id)}
-                className={`inline-flex items-center pl-2.5 pr-1.5 py-1 text-[12px] font-mono truncate max-w-[156px] ${
+                className={`inline-flex h-full items-center pl-2.5 pr-1.5 text-[12px] font-mono truncate max-w-[156px] ${
                   isActive ? "font-medium" : "font-normal"
                 }`}
               >

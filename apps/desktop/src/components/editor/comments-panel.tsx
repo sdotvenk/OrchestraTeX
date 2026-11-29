@@ -122,7 +122,7 @@ export function CommentsPanel({
             {reply.author}: {reply.body}
           </p>
         ))}
-        <div className="flex gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs whitespace-nowrap [&>button]:h-6">
           {onAddress && comment.status !== "resolved" && !inFlight && (
             <>
               <button
@@ -205,7 +205,7 @@ export function CommentsPanel({
               value={replyBody}
               onChange={(event) => setReplyBody(event.target.value)}
             />
-            <div className="flex gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs whitespace-nowrap [&>button]:h-6">
               <button type="submit">Send reply</button>
               <button type="button" onClick={() => setReplyId(null)}>
                 Cancel
@@ -218,16 +218,21 @@ export function CommentsPanel({
   };
   return (
     <aside
-      className="absolute z-30 right-0 top-8 bottom-0 w-72 border-l border-border bg-panel p-3 overflow-auto shadow-lg"
+      className="absolute z-30 right-0 top-8 bottom-0 w-72 max-w-full border-l border-border bg-panel p-3 overflow-auto shadow-lg"
       aria-label="Comments review"
     >
       <div className="flex justify-between items-center">
         <h2 className="font-medium text-sm">Comments</h2>
-        <button type="button" onClick={onClose} aria-label="Close comments">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close comments"
+          className="size-7 shrink-0 inline-flex items-center justify-center rounded-md hover:bg-subtle"
+        >
           ×
         </button>
       </div>
-      <div className="flex gap-2 my-3 text-xs">
+      <div className="flex items-center gap-2 my-3 text-xs [&>select]:min-w-0 [&>select]:h-7 [&>select]:truncate">
         <select
           aria-label="Comment status"
           value={status}
@@ -251,7 +256,7 @@ export function CommentsPanel({
       {onAddress && (
         <button
           type="button"
-          className="btn-secondary px-2 py-1 text-xs"
+          className="btn btn-secondary btn-sm"
           disabled={dispatchDisabled || !comments.some((comment) => comment.status === "queued")}
           onClick={() => onAddress(comments.filter((comment) => comment.status === "queued"))}
         >

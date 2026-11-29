@@ -1038,7 +1038,7 @@ export function AgentComposer({
                     ? providerObj?.supportsSteer
                       ? "Steer this turn…"
                       : "Queue a message…"
-                    : "Ask about your paper…  @ files  / commands"
+                    : "Ask about your paper…"
             }
             aria-label="Agent prompt input"
             className="block w-full min-h-8 resize-none bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none leading-relaxed max-h-[180px]"
@@ -1059,7 +1059,7 @@ export function AgentComposer({
                 if (!settingsOpen) onAgentInteraction();
                 setSettingsOpen(!settingsOpen);
               }}
-              className={`h-7 px-2.5 rounded-[7px] bg-subtle inline-flex items-center gap-1.5 text-[12px] transition-colors min-w-0 ${
+              className={`h-7 px-1.5 @[270px]:px-2.5 rounded-[7px] bg-subtle inline-flex items-center gap-1.5 text-[12px] transition-colors min-w-0 ${
                 settingsOpen ? "ring-[1.5px] ring-foreground" : "hover:bg-sunken"
               }`}
               title={`${providerObj?.name ?? currentProviderId} · ${modelLabel}${currentEffort ? ` · ${currentEffort}` : ""} · ${interactionMode === "plan" ? "Plan" : "Build"} · ${runtimeLabel}`}
@@ -1071,8 +1071,7 @@ export function AgentComposer({
               >
                 <ProviderIcon providerId={currentProviderId} className="size-3.5" brand />
               </span>
-              {/* Text shares a baseline; the group is centred with the icon and caret. */}
-              <span className="inline-flex min-w-0 items-baseline gap-1.5">
+              <span className="hidden @[270px]:inline-flex min-w-0 items-center gap-1.5">
                 <span className="min-w-0 truncate max-w-[180px] font-medium text-foreground">
                   {modelLabel}
                 </span>
@@ -1099,7 +1098,7 @@ export function AgentComposer({
                   setFigureKind(figureKind ? null : "tikz");
                   textareaRef.current?.focus();
                 }}
-                className="h-7 rounded-[7px] px-2 text-[12px] text-muted hover:bg-subtle hover:text-foreground disabled:opacity-40"
+                className="h-7 shrink-0 whitespace-nowrap rounded-[7px] px-2 text-[12px] text-muted hover:bg-subtle hover:text-foreground disabled:opacity-40"
               >
                 Figure
               </button>
@@ -1150,7 +1149,7 @@ export function AgentComposer({
                 <button
                   type="button"
                   onClick={() => void onInterruptTurn(activeThread.summary.id)}
-                  className="size-[30px] rounded-[8px] border border-border-dark bg-panel text-foreground hover:bg-subtle inline-flex items-center justify-center transition-colors"
+                  className="size-7 rounded-[8px] border border-border-dark bg-panel text-foreground hover:bg-subtle inline-flex items-center justify-center transition-colors"
                   title="Stop generation"
                   aria-label="Stop generation"
                 >
@@ -1160,7 +1159,7 @@ export function AgentComposer({
                   type="button"
                   disabled={!canSend}
                   onClick={() => void handleSubmit(providerObj?.supportsSteer ? "steer" : "queue")}
-                  className="size-[30px] rounded-[8px] btn-primary inline-flex items-center justify-center disabled:opacity-40 disabled:shadow-none"
+                  className="size-7 rounded-[8px] btn-primary inline-flex items-center justify-center disabled:opacity-40 disabled:shadow-none"
                   title={providerObj?.supportsSteer ? "Steer active turn" : "Queue for next turn"}
                   aria-label={providerObj?.supportsSteer ? "Steer active turn" : "Queue message"}
                 >
@@ -1172,7 +1171,7 @@ export function AgentComposer({
                 type="button"
                 disabled={!canSend}
                 onClick={() => void handleSubmit("auto")}
-                className="h-[30px] px-3 rounded-[8px] text-[12.5px] font-semibold btn-primary inline-flex items-center justify-center disabled:opacity-40 disabled:shadow-none shrink-0"
+                className="h-7 whitespace-nowrap px-3 rounded-[8px] text-[12.5px] font-semibold btn-primary inline-flex items-center justify-center disabled:opacity-40 disabled:shadow-none shrink-0"
                 title="Send message (Enter)"
               >
                 Send
@@ -1182,7 +1181,7 @@ export function AgentComposer({
                 type="button"
                 disabled={!canSend}
                 onClick={() => void handleSubmit("auto")}
-                className="size-[30px] rounded-[8px] btn-primary inline-flex items-center justify-center disabled:opacity-40 disabled:shadow-none shrink-0"
+                className="size-7 rounded-[8px] btn-primary inline-flex items-center justify-center disabled:opacity-40 disabled:shadow-none shrink-0"
                 title="Send message (Enter)"
                 aria-label="Send message"
               >
@@ -1193,7 +1192,7 @@ export function AgentComposer({
         </div>
       </div>
 
-      <div className="flex justify-center gap-3.5 text-[11px] text-muted mt-1.5 select-none">
+      <div className="flex flex-wrap justify-center gap-x-3.5 gap-y-0.5 whitespace-nowrap text-[11px] text-muted mt-1.5 select-none">
         <span>@ file</span>
         <span>/ command</span>
         <span>⇧↵ newline</span>

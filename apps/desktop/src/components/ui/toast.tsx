@@ -50,7 +50,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ toast, dismiss }}>
       {children}
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-none">
+      <div className="fixed inset-x-4 bottom-4 z-50 flex flex-col items-center gap-2 pointer-events-none">
         <AnimatePresence>
           {toasts.map((t) => (
             <ToastItem key={t.id} toast={t} onDismiss={dismiss} />
@@ -70,14 +70,16 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string)
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 8, scale: 0.97 }}
       transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
-      className="pointer-events-auto"
+      className="max-w-full pointer-events-auto"
     >
       <div
-        className="bg-toast-bg text-toast-fg max-w-[440px] min-h-[38px] pl-3.5 pr-2 py-1.5 rounded-full flex items-center gap-2.5 border border-white/10"
+        className="bg-toast-bg text-toast-fg max-w-[440px] min-h-[38px] pl-3.5 pr-2 py-1.5 rounded-xl flex items-center gap-2.5 border border-white/10"
         style={{ boxShadow: "var(--shadow-2)" }}
       >
         <div className="flex-shrink-0">{Icon}</div>
-        <p className="text-[12.5px] leading-snug flex-1">{toast.message}</p>
+        <p className="min-w-0 flex-1 text-[12.5px] leading-snug [overflow-wrap:anywhere]">
+          {toast.message}
+        </p>
         {toast.action && (
           <button
             type="button"
@@ -85,7 +87,7 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: string)
               toast.action?.onClick();
               onDismiss(toast.id);
             }}
-            className="flex-shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium text-toast-fg hover:bg-white/10 transition-colors"
+            className="h-6 shrink-0 inline-flex items-center whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium text-toast-fg hover:bg-white/10 transition-colors"
           >
             {toast.action.label}
           </button>

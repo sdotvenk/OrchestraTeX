@@ -442,10 +442,10 @@ export const AgentPanel = memo(function AgentPanel({
               )}
             </div>
             <div className="px-4 py-1.5 border-b border-border/70 flex items-center gap-2 text-[12px] text-muted shrink-0 min-w-0">
-              <span className="font-medium text-foreground shrink-0 whitespace-nowrap">
+              <span className="font-medium min-w-0 truncate text-foreground">
                 {providerDisplayName}
               </span>
-              <span className="font-mono shrink-0 max-w-[40%] truncate" title={currentModelLabel}>
+              <span className="font-mono min-w-0 max-w-[40%] truncate" title={currentModelLabel}>
                 {currentModelLabel}
               </span>
               {currentEffort && (
@@ -453,13 +453,17 @@ export const AgentPanel = memo(function AgentPanel({
                   <span aria-hidden="true" className="shrink-0">
                     ·
                   </span>
-                  <span className="font-mono shrink-0 whitespace-nowrap">{currentEffort}</span>
+                  <span className="font-mono min-w-0 truncate" title={currentEffort}>
+                    {currentEffort}
+                  </span>
                 </>
               )}
               <span aria-hidden="true" className="shrink-0">
                 ·
               </span>
-              <span className="shrink-0 whitespace-nowrap">{runtimeLabel}</span>
+              <span className="min-w-0 truncate" title={runtimeLabel}>
+                {runtimeLabel}
+              </span>
               <span className="ml-auto font-mono min-w-0 shrink-[4] truncate">
                 {shortProjectPath}
               </span>
@@ -482,7 +486,12 @@ export const AgentPanel = memo(function AgentPanel({
             >
               {activeThread?.summary.title ?? "New thread"}
             </button>
-            <span className="ml-auto text-[11.5px] text-muted shrink-0">{providerDisplayName}</span>
+            <span
+              className="ml-auto min-w-0 max-w-[45%] truncate text-[11.5px] text-muted"
+              title={providerDisplayName}
+            >
+              {providerDisplayName}
+            </span>
             {contextControl}
             {onOpenWorkspace && (
               <button
@@ -517,7 +526,10 @@ export const AgentPanel = memo(function AgentPanel({
             <span className="font-semibold text-[13px] text-foreground-strong truncate">
               {activeThread?.summary.title ?? "New thread"}
             </span>
-            <span className="hidden @min-[340px]:inline border border-border rounded px-1.5 font-mono text-[10.5px] text-muted shrink-0">
+            <span
+              className="hidden @min-[340px]:inline min-w-0 max-w-[40%] truncate border border-border rounded px-1.5 font-mono text-[10.5px] text-muted"
+              title={activeThread?.summary.workspaceBranch ?? "main"}
+            >
               {activeThread?.summary.workspaceBranch ?? "main"}
             </span>
 
@@ -581,8 +593,8 @@ export const AgentPanel = memo(function AgentPanel({
         )}
 
         {chatMode && (activeThread || (projectPath && score)) && view === "chat" && !readOnly && (
-          <div className="flex items-center border-b border-border px-3 shrink-0">
-            <div className="flex" role="tablist" aria-label="Thread views">
+          <div className="@container flex min-w-0 items-center border-b border-border px-3 shrink-0">
+            <div className="flex min-w-0 overflow-x-auto" role="tablist" aria-label="Thread views">
               {(Object.keys(CHAT_TABS) as ChatTab[])
                 .filter((tab) => (tab === "score" ? projectPath && score : activeThread))
                 .map((tab) => (
@@ -592,7 +604,7 @@ export const AgentPanel = memo(function AgentPanel({
                     role="tab"
                     aria-selected={chatTab === tab}
                     onClick={() => setChatTab(tab)}
-                    className={`px-3 py-2 text-xs border-b-2 ${chatTab === tab ? "border-accent text-accent" : "border-transparent text-muted"}`}
+                    className={`h-8 shrink-0 whitespace-nowrap px-2 @[280px]:px-3 text-xs border-b-2 ${chatTab === tab ? "border-accent text-accent" : "border-transparent text-muted"}`}
                   >
                     {CHAT_TABS[tab]}
                   </button>
@@ -605,11 +617,12 @@ export const AgentPanel = memo(function AgentPanel({
                   void agent.loadThread(parentThreadId).catch(() => {});
                   setChatTab("conversation");
                 }}
+                aria-label="Back to parent"
                 title={parentThread ? `Back to ${parentThread.title}` : "Back to parent"}
-                className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted hover:text-foreground hover:bg-subtle transition-colors shrink-0"
+                className="ml-auto inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs whitespace-nowrap text-muted hover:text-foreground hover:bg-subtle transition-colors shrink-0"
               >
                 <ArrowLeft className="size-3" aria-hidden="true" />
-                <span>Back to parent</span>
+                <span className="hidden @[300px]:inline">Back to parent</span>
               </button>
             )}
           </div>
