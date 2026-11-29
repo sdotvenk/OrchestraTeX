@@ -17,14 +17,20 @@ export function useScore(
   threadList.current = threads;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
-  const dirtyRef = useRef(false);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refresh = useCallback(() => {
-    dirtyRef.current = false;
+    if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
+    refreshTimer.current = null;
     const now = Date.now();
     setEnd(now);
     setMarks(collector.snapshot(now));
   }, [collector]);
+
+  const queueRefresh = useCallback(() => {
+    if (!visibleRef.current || refreshTimer.current !== null) return;
+    refreshTimer.current = setTimeout(refresh, 250);
+  }, [refresh]);
 
   useEffect(() => {
     if (visible) {
@@ -57,9 +63,8 @@ export function useScore(
         eventThreads.get(payload.threadId) ??
         threadList.current.find((item) => item.id === payload.threadId);
       if (!thread || !pathsEqual(thread.projectPath, projectPath)) return;
-      if (collector.ingest(projectPath, payload, Date.now())) {
-        if (visibleRef.current) refresh();
-        else dirtyRef.current = true;
+      if (collector.ingest(projectPath, payload, Date.now(), thread.workspacePath ?? projectPath)) {
+        queueRefresh();
       }
     });
     const clock = setInterval(() => {
@@ -69,9 +74,11 @@ export function useScore(
     return () => {
       active = false;
       clearInterval(clock);
+      if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
+      refreshTimer.current = null;
       void unlisten.then((dispose) => dispose());
     };
-  }, [collector, projectPath, refresh]);
+  }, [collector, projectPath, queueRefresh, refresh]);
 
   const recordUser = useCallback(
     (kind: "edit" | "compile", path?: string) => {
@@ -85,20 +92,18 @@ export function useScore(
         at,
         filePath: filePath ?? undefined,
       });
-      if (visibleRef.current) refresh();
-      else dirtyRef.current = true;
+      queueRefresh();
     },
-    [collector, projectPath, refresh],
+    [collector, projectPath, queueRefresh],
   );
 
   const approveWait = useCallback(
     (threadId: string, interactionId: string) => {
       if (!projectPath) return;
       collector.approve(projectPath, threadId, interactionId);
-      if (visibleRef.current) refresh();
-      else dirtyRef.current = true;
+      queueRefresh();
     },
-    [collector, projectPath, refresh],
+    [collector, projectPath, queueRefresh],
   );
 
   const start = end - SCORE_WINDOW_MS;

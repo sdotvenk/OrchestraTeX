@@ -15,6 +15,7 @@ const MAX_AFTER_CHECKPOINT_RETRIES = 3;
 export function ChatTurnDiff({
   thread,
   open = true,
+  scoreTurnId,
   beforeMutation,
   onFilesChanged,
   onPreviewPdf,
@@ -23,6 +24,7 @@ export function ChatTurnDiff({
 }: {
   thread: AgentThread;
   open?: boolean;
+  scoreTurnId?: string;
   beforeMutation: (dir: string) => void;
   onFilesChanged: () => void;
   onPreviewPdf?: (dir: string, threadId: string, checkpointId: string) => void;
@@ -49,13 +51,13 @@ export function ChatTurnDiff({
   messagesRef.current = messages;
   const wasOpenRef = useRef(false);
   const fetchedKeyRef = useRef<string | null>(null);
-  const lastRevisionRef = useRef<string | null>(null);
 
   const turns = useMemo(
     () => threadTurnCheckpoints(checkpoints, threadId, messages),
     [checkpoints, threadId, messages],
   );
-  const turn = turns.find((item) => item.message.id === selected) ?? turns.at(-1);
+  const selectedId = selected ?? scoreTurnId;
+  const turn = selectedId ? turns.find((item) => item.message.id === selectedId) : turns.at(-1);
   const beforeId = turn?.before.id;
   const afterId = turn?.after.id;
   const hasLoaded = loadedKey === scopeKey;
@@ -66,13 +68,11 @@ export function ChatTurnDiff({
       return;
     }
 
-    const revision = `${status}:${updatedAt}`;
+    // Thread revisions can arrive while the same Diff tab is open.
+    void updatedAt;
     const opening = !wasOpenRef.current || fetchedKeyRef.current !== scopeKey;
-    const revisionChanged = lastRevisionRef.current !== revision;
     wasOpenRef.current = true;
     fetchedKeyRef.current = scopeKey;
-    lastRevisionRef.current = revision;
-    if (!opening && !revisionChanged) return;
 
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -185,6 +185,7 @@ export function ChatTurnDiff({
               value={turn?.message.id ?? ""}
               onChange={(event) => setSelected(event.target.value)}
             >
+              {!turn && <option value="">Turn diff unavailable</option>}
               {turns.map((item, index) => (
                 <option key={item.message.id} value={item.message.id}>
                   Turn {index + 1}
@@ -218,6 +219,9 @@ export function ChatTurnDiff({
             </button>
           </div>
           <div className="flex-1 min-h-0 overflow-auto p-4 space-y-4">
+            {!turn && hasLoaded && (
+              <p className="text-muted">This turn has no recorded diff yet.</p>
+            )}
             {diff && diff.files.length === 0 && (
               <p className="text-muted">No file changes in this turn.</p>
             )}

@@ -14,6 +14,7 @@ import {
 } from "@phosphor-icons/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
+import { type ScoreMark, scoreTurnId } from "@/lib/agent/score";
 import { summarizeThreadSeed } from "@/lib/agent/thread-seed";
 import type {
   AgentProviderId,
@@ -25,6 +26,7 @@ import type {
 import type { useAgent } from "@/lib/agent/use-agent";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import { AgentComposer, type AgentDraftInjection } from "./agent-composer";
+import { ChatScore } from "./chat-score";
 import { ChatTurnDiff } from "./chat-turn-diff";
 import { MessageTimeline } from "./message-timeline";
 import { formatShortPath } from "./orchestration-types";
@@ -36,6 +38,14 @@ import { UsagePopover } from "./usage-popover";
 import { flattenFileNodes, formatTokenCount, toRelativeProjectPath } from "./utils";
 
 type UseAgentReturn = ReturnType<typeof useAgent>;
+
+const CHAT_TABS = {
+  conversation: "Chat",
+  diff: "Diff",
+  subagents: "Subagents",
+  score: "Score",
+} as const;
+type ChatTab = keyof typeof CHAT_TABS;
 
 interface AgentPanelProps {
   agent: UseAgentReturn;
@@ -60,6 +70,9 @@ interface AgentPanelProps {
   mode?: "docked" | "workspace";
   threePane?: boolean;
   chatMode?: boolean;
+  score?: React.ComponentProps<typeof ChatScore>["score"];
+  onScoreVisibilityChange?: (visible: boolean) => void;
+  onOpenIdeScoreThread?: (threadId: string) => Promise<void>;
   onSwitchToPdf?: () => void;
   onDockInWrite?: () => void;
   latestBuildLogExcerpt?: string | null;
@@ -95,6 +108,9 @@ export const AgentPanel = memo(function AgentPanel({
   mode = "docked",
   threePane = false,
   chatMode = false,
+  score,
+  onScoreVisibilityChange,
+  onOpenIdeScoreThread,
   onSwitchToPdf,
   onDockInWrite,
   latestBuildLogExcerpt = null,
@@ -108,7 +124,13 @@ export const AgentPanel = memo(function AgentPanel({
 }: AgentPanelProps) {
   const chatToggleRef = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<"chat" | "threads" | "providers">("chat");
-  const [chatTab, setChatTab] = useState<"conversation" | "diff" | "subagents">("conversation");
+  const [tabSelection, setTabSelection] = useState<{
+    tab: ChatTab;
+    threadId: string | null;
+    turnId?: string;
+    markId?: string;
+  } | null>(null);
+  const [scoreError, setScoreError] = useState<string | null>(null);
   const [threadSeed, setThreadSeed] = useState<AgentDraftInjection | null>(null);
   const [summarizing, setSummarizing] = useState(false);
 
@@ -125,10 +147,47 @@ export const AgentPanel = memo(function AgentPanel({
     : undefined;
   const activeProvider = agent.activeProviderStatus;
 
+  const selectedTab = tabSelection?.threadId === activeThreadId ? tabSelection : null;
+  const chatTab = selectedTab?.tab ?? "conversation";
+  const setChatTab = (tab: ChatTab) => setTabSelection({ tab, threadId: activeThreadId });
+  const scoreOpen = Boolean(
+    chatMode && !readOnly && view === "chat" && chatTab === "score" && score,
+  );
+
   useEffect(() => {
-    void activeThreadId;
-    setChatTab("conversation");
-  }, [activeThreadId]);
+    onScoreVisibilityChange?.(scoreOpen);
+    return () => onScoreVisibilityChange?.(false);
+  }, [onScoreVisibilityChange, scoreOpen]);
+
+  const openScoreMark = async (mark: ScoreMark) => {
+    setScoreError(null);
+    if (!mark.threadId) {
+      if (mark.filePath) onFileClick?.(mark.filePath);
+      return;
+    }
+    try {
+      const summary = score?.threads.find((thread) => thread.id === mark.threadId);
+      if ((summary?.mode ?? "ide") === "ide" && onOpenIdeScoreThread) {
+        await onOpenIdeScoreThread(mark.threadId);
+        return;
+      }
+      const thread =
+        mark.threadId === activeThreadId ? activeThread : await agent.loadThread(mark.threadId);
+      if (!thread) return;
+      const turnId =
+        mark.kind === "edit" && mark.messageId && beforeChatMutation && onChatFilesChanged
+          ? scoreTurnId(thread.messages, mark.messageId)
+          : undefined;
+      setTabSelection({
+        tab: turnId ? "diff" : "conversation",
+        threadId: thread.summary.id,
+        turnId,
+        markId: mark.id,
+      });
+    } catch {
+      setScoreError("Could not open this activity’s thread.");
+    }
+  };
   const currentProviderId =
     activeThread?.summary.providerId ?? activeProvider?.id ?? agentSettings.defaultProvider;
 
@@ -521,21 +580,23 @@ export const AgentPanel = memo(function AgentPanel({
           </div>
         )}
 
-        {chatMode && activeThread && view === "chat" && !readOnly && (
+        {chatMode && (activeThread || (projectPath && score)) && view === "chat" && !readOnly && (
           <div className="flex items-center border-b border-border px-3 shrink-0">
             <div className="flex" role="tablist" aria-label="Thread views">
-              {(["conversation", "diff", "subagents"] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  role="tab"
-                  aria-selected={chatTab === tab}
-                  onClick={() => setChatTab(tab)}
-                  className={`px-3 py-2 text-xs border-b-2 ${chatTab === tab ? "border-accent text-accent" : "border-transparent text-muted"}`}
-                >
-                  {tab === "conversation" ? "Chat" : tab === "diff" ? "Diff" : "Subagents"}
-                </button>
-              ))}
+              {(Object.keys(CHAT_TABS) as ChatTab[])
+                .filter((tab) => (tab === "score" ? projectPath && score : activeThread))
+                .map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    aria-selected={chatTab === tab}
+                    onClick={() => setChatTab(tab)}
+                    className={`px-3 py-2 text-xs border-b-2 ${chatTab === tab ? "border-accent text-accent" : "border-transparent text-muted"}`}
+                  >
+                    {CHAT_TABS[tab]}
+                  </button>
+                ))}
             </div>
             {parentThreadId && (
               <button
@@ -598,7 +659,7 @@ export const AgentPanel = memo(function AgentPanel({
             onDeleteThread={agent.deleteThread}
             onClose={closeThreads}
           />
-        ) : view === "providers" || needsOnboarding ? (
+        ) : view === "providers" || (needsOnboarding && !scoreOpen) ? (
           <ProviderOnboarding
             providers={agent.providers}
             activeProviderId={currentProviderId}
@@ -618,8 +679,9 @@ export const AgentPanel = memo(function AgentPanel({
           <>
             {chatMode && activeThread && !readOnly && beforeChatMutation && onChatFilesChanged && (
               <ChatTurnDiff
-                key={activeThread.summary.id}
+                key={selectedTab?.markId ?? activeThread.summary.id}
                 thread={activeThread}
+                scoreTurnId={selectedTab?.turnId}
                 open={chatTab === "diff"}
                 beforeMutation={beforeChatMutation}
                 onFilesChanged={onChatFilesChanged}
@@ -628,7 +690,20 @@ export const AgentPanel = memo(function AgentPanel({
                 onCancelPreview={onCancelPreview}
               />
             )}
-            {chatMode && activeThread && !readOnly && chatTab === "subagents" ? (
+            {scoreOpen && score ? (
+              <>
+                {scoreError && (
+                  <p role="status" className="px-4 pt-2 text-xs text-muted">
+                    {scoreError}
+                  </p>
+                )}
+                <ChatScore
+                  score={score}
+                  activeThreadId={activeThreadId}
+                  onMark={(mark) => void openScoreMark(mark)}
+                />
+              </>
+            ) : chatMode && activeThread && !readOnly && chatTab === "subagents" ? (
               <div className="flex-1 min-h-0 overflow-auto p-4">
                 {agent.threads
                   .filter(

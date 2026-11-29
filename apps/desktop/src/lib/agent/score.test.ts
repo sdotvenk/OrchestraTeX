@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { buildScoreLanes, createScoreCollector, SCORE_WINDOW_MS } from "./score";
+import {
+  buildScoreLanes,
+  capScoreLanes,
+  createScoreCollector,
+  SCORE_WINDOW_MS,
+  type ScoreMark,
+  scopeScoreLanes,
+  scoreTurnId,
+} from "./score";
 import type { AgentPart, ThreadSummary } from "./types";
 
 const baseThread: ThreadSummary = {
@@ -100,5 +108,104 @@ describe("Score lanes", () => {
       );
     }
     expect(score.snapshot(101)).toEqual([]);
+  });
+});
+
+describe("Score edit activity", () => {
+  it("keeps one mark per tool and project file, backfills ranges and drops failed tools", () => {
+    const score = createScoreCollector();
+    const event = {
+      type: "partUpdated" as const,
+      threadId: baseThread.id,
+      messageId: "assistant",
+      part: { ...readPart, tool: "apply_patch", input: {} },
+    };
+    score.ingest("/paper", event, 100, "/checkout");
+    const completed = {
+      ...event,
+      part: {
+        ...event.part,
+        status: "completed",
+        parentToolCallId: "delegate",
+        input: {
+          changes: [
+            { path: "/checkout/main.tex", diff: "@@ -4,2 +4,3 @@ Results" },
+            { path: "./main.tex" },
+            { path: "methods.tex", diff: "@@ -9 +9 @@ Methods" },
+            { path: "/outside/notes.txt" },
+          ],
+        },
+      },
+    };
+    expect(score.ingest("/paper", completed, 200, "/checkout")).toBe(true);
+    expect(score.ingest("/paper", completed, 300, "/checkout")).toBe(false);
+    const marks = score.snapshot(300);
+    expect(marks.map(({ filePath, lines }) => [filePath, lines])).toEqual([
+      ["main.tex", "4–6"],
+      ["methods.tex", "9"],
+    ]);
+    expect(marks[0]).toMatchObject({ at: 100, messageId: "assistant", parentCallId: "delegate" });
+    const lanes = buildScoreLanes("/paper", [baseThread], marks, 0, 300);
+    expect(lanes.map(({ title, marks }) => [title, marks.length])).toEqual([
+      ["Review sections", 0],
+      ["Review sections · Subagent 1", 2],
+      ["You", 0],
+    ]);
+    score.ingest("/paper", { ...event, part: { ...event.part, status: "error" } }, 301);
+    expect(score.snapshot(301)).toEqual([]);
+  });
+
+  it("shows descendants and the user while excluding siblings in the current chat scope", () => {
+    const threads = [
+      baseThread,
+      { ...baseThread, id: "child", parentThreadId: baseThread.id },
+      { ...baseThread, id: "grandchild", parentThreadId: "child" },
+      { ...baseThread, id: "sibling" },
+    ].map((thread) => ({ ...thread, status: "running" }));
+    const lanes = buildScoreLanes("/paper", threads, [], 0, 200);
+    expect(scopeScoreLanes(lanes, threads, baseThread.id).map((lane) => lane.id)).toEqual([
+      baseThread.id,
+      "child",
+      "grandchild",
+      "you",
+    ]);
+    expect(scopeScoreLanes(lanes, threads, null)).toEqual(lanes);
+  });
+
+  it("caps the total rendered marks and keeps the latest edits and pending questions", () => {
+    const marks: ScoreMark[] = Array.from({ length: 180 }, (_, at) => ({
+      id: String(at),
+      projectPath: "/paper",
+      threadId: null,
+      at,
+      kind: "edit",
+    }));
+    marks.push({
+      id: "wait",
+      projectPath: "/paper",
+      threadId: baseThread.id,
+      at: 0,
+      kind: "wait",
+      waitState: "waiting",
+    });
+    const rendered = capScoreLanes(buildScoreLanes("/paper", [baseThread], marks, 0, 200)).flatMap(
+      (lane) => lane.marks,
+    );
+    expect(rendered).toHaveLength(160);
+    expect(rendered.map((mark) => mark.id)).toContain("wait");
+    expect(rendered.at(-1)?.id).toBe("179");
+    expect(rendered.map((mark) => mark.id)).not.toContain("0");
+  });
+
+  it("locates the user message for the edit's turn even after later replies", () => {
+    const messages = ["first", "edit", "second", "reply"].map((id, index) => ({
+      id,
+      role: index % 2 === 0 ? "user" : "assistant",
+      createdAt: index,
+      changedFiles: [],
+      parts: [],
+    }));
+    expect(scoreTurnId(messages, "edit")).toBe("first");
+    expect(scoreTurnId(messages, "missing")).toBeUndefined();
   });
 });

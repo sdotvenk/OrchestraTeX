@@ -1037,14 +1037,14 @@ export default function EditorPage() {
     }
   }, [daemon.files, latexSettings.settings.mainFile, latexSettings, texFiles]);
 
+  const [chatScoreVisible, setChatScoreVisible] = useState(false);
   const score = useScore(
     daemon.projectPath,
     agent.threads,
-    workspaceView === "write" &&
-      !buildActivityCollapsed &&
-      buildActivityTab === "score" &&
-      !showHomeWorkspace &&
-      !showUsageDashboard,
+    !showHomeWorkspace &&
+      !showUsageDashboard &&
+      ((workspaceView === "write" && !buildActivityCollapsed && buildActivityTab === "score") ||
+        (workspaceMode === "chat" && workspaceView !== "history" && chatScoreVisible)),
   );
 
   const liveEnabled =
@@ -5787,6 +5787,18 @@ export default function EditorPage() {
                             void closeProposal();
                           }}
                           chatMode={workspaceMode === "chat"}
+                          score={{
+                            lanes: score.lanes,
+                            threads: agent.threads,
+                            start: score.start,
+                            end: score.end,
+                          }}
+                          onScoreVisibilityChange={setChatScoreVisible}
+                          onOpenIdeScoreThread={async (threadId) => {
+                            if (!(await agent.loadThread(threadId))) return;
+                            changeWorkspaceMode("ide");
+                            openDockedAgentPanel();
+                          }}
                           agent={filteredAgent}
                           beforeChatMutation={(checkout) => {
                             if (
