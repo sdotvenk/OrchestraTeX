@@ -818,17 +818,26 @@ export function AgentComposer({
                   <div className="my-1 mx-1.5 h-px bg-border" />
                   <button
                     type="button"
+                    disabled={
+                      activeThread?.summary.status === "running" ||
+                      activeThread?.summary.status === "waiting_input"
+                    }
                     onClick={() => {
                       void onCompactContext();
                       closeSettings();
                     }}
-                    className="w-full h-[30px] px-2.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[12px] text-foreground hover:bg-subtle transition-colors"
+                    className="w-full h-[30px] px-2.5 rounded-[6px] text-left flex items-center justify-between gap-2 text-[12px] text-foreground hover:bg-subtle transition-colors disabled:opacity-50"
                   >
                     <span>Compact context</span>
                     {compactLabel && (
                       <span className="font-mono text-[11.5px] text-muted">{compactLabel}</span>
                     )}
                   </button>
+                  {activeThread?.summary.status === "running" && (
+                    <p className="px-2.5 py-1 text-xs text-muted">
+                      Available when the agent finishes responding.
+                    </p>
+                  )}
                 </>
               )}
             </>
@@ -1084,18 +1093,6 @@ export function AgentComposer({
                 Figure
               </button>
             )}
-            {dictation.available && (
-              <button
-                type="button"
-                disabled={!projectPath}
-                onClick={dictation.start}
-                className="size-7 rounded-[7px] inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors shrink-0"
-                title="Start dictation (Control-Shift-D)"
-                aria-label="Start dictation"
-              >
-                <Microphone className="size-4" aria-hidden="true" />
-              </button>
-            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -1125,6 +1122,18 @@ export function AgentComposer({
           {/* Right: Usage + Send/Stop */}
           <div className="ml-auto flex min-w-0 items-center gap-2">
             {usageTrigger}
+            {dictation.available && (
+              <button
+                type="button"
+                disabled={!projectPath}
+                onClick={dictation.start}
+                className="size-7 rounded-[7px] inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors shrink-0"
+                title="Start dictation (Control-Shift-D)"
+                aria-label="Start dictation"
+              >
+                <Microphone className="size-4" aria-hidden="true" />
+              </button>
+            )}
             <button
               ref={modelButtonRef}
               type="button"

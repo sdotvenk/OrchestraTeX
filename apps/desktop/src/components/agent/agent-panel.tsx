@@ -358,7 +358,7 @@ export const AgentPanel = memo(function AgentPanel({
   );
 
   return (
-    <div className="h-full w-full flex flex-col bg-panel min-w-0">
+    <div className="h-full w-full flex flex-col bg-panel min-h-0 min-w-0">
       {readOnly && (
         <>
           <div className="flex items-center justify-between border-b border-border p-3 text-xs">
@@ -369,6 +369,7 @@ export const AgentPanel = memo(function AgentPanel({
           </div>
           <MessageTimeline
             thread={activeThread}
+            turnErrors={activeThread ? agent.turnErrors[activeThread.summary.id] : undefined}
             projectPath={projectPath}
             projectFiles={projectFiles}
             activeFile={activeFile}
@@ -761,6 +762,7 @@ export const AgentPanel = memo(function AgentPanel({
               <>
                 <MessageTimeline
                   thread={activeThread}
+                  turnErrors={activeThread ? agent.turnErrors[activeThread.summary.id] : undefined}
                   projectPath={projectPath}
                   projectFiles={projectFiles}
                   activeFile={activeFile}

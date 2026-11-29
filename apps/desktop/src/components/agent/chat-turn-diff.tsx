@@ -1,7 +1,7 @@
 "use client";
 
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { parseUnifiedDiff } from "@/components/editor/history-diff-utils";
 import type { CheckpointDiffResult, CheckpointInfo } from "@/components/editor/history-workspace";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -38,13 +38,18 @@ export function ChatTurnDiff({
   const status = thread.summary.status;
   const updatedAt = thread.summary.updatedAt;
   const messages = thread.messages;
+  const turnSelectId = useId();
   const scopeKey = `${dir}:${threadId}`;
 
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [diff, setDiff] = useState<CheckpointDiffResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [checkpointError, setCheckpointError] = useState<string | null>(null);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [revertError, setRevertError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [reverting, setReverting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [reverted, setReverted] = useState<string | null>(null);
@@ -65,13 +70,14 @@ export function ChatTurnDiff({
   const hasLoaded = loadedKey === scopeKey;
 
   useEffect(() => {
-    if (!open) {
+    if (!open || hasGit === false) {
       wasOpenRef.current = false;
       return;
     }
 
     // Thread revisions can arrive while the same Diff tab is open.
     void updatedAt;
+    void retry;
     const opening = !wasOpenRef.current || fetchedKeyRef.current !== scopeKey;
     wasOpenRef.current = true;
     fetchedKeyRef.current = scopeKey;
@@ -86,7 +92,7 @@ export function ChatTurnDiff({
           if (cancelled) return;
           setCheckpoints(result);
           setLoadedKey(scopeKey);
-          setError(null);
+          setCheckpointError(null);
           if (
             retries < MAX_AFTER_CHECKPOINT_RETRIES &&
             hasPendingAfterCheckpoint(result, threadId, messagesRef.current, status)
@@ -98,7 +104,7 @@ export function ChatTurnDiff({
         .catch((err: unknown) => {
           if (cancelled) return;
           setLoadedKey(scopeKey);
-          setError(String(err));
+          setCheckpointError(String(err));
         });
     };
 
@@ -113,12 +119,14 @@ export function ChatTurnDiff({
       cancelled = true;
       if (timer !== null) clearTimeout(timer);
     };
-  }, [dir, open, scopeKey, status, threadId, updatedAt]);
+  }, [dir, hasGit, open, retry, scopeKey, status, threadId, updatedAt]);
 
   useEffect(() => {
+    void retry;
     let cancelled = false;
     setDiff(null);
-    setError(null);
+    setDiffError(null);
+    setRevertError(null);
     if (beforeId && afterId)
       void invoke<CheckpointDiffResult>("checkpoint_diff", {
         dir,
@@ -129,17 +137,20 @@ export function ChatTurnDiff({
           if (!cancelled) setDiff(result);
         })
         .catch((err: unknown) => {
-          if (!cancelled) setError(String(err));
+          if (!cancelled) setDiffError(String(err));
         });
     return () => {
       cancelled = true;
     };
-  }, [dir, beforeId, afterId]);
+  }, [dir, beforeId, afterId, retry]);
 
   const files = useMemo(() => parseUnifiedDiff(diff?.diffText ?? ""), [diff]);
   const revert = async () => {
     setConfirm(false);
-    if (!turn) return;
+    if (!turn || reverting) return;
+    setReverting(true);
+    setRevertError(null);
+    setNotice(null);
     try {
       beforeMutation(dir);
       const current = await invoke<CheckpointDiffResult>("checkpoint_diff", {
@@ -155,39 +166,74 @@ export function ChatTurnDiff({
         expectedWorkingTree: current.workingTree,
       });
       setReverted(turn.message.id);
-      setError(null);
       setNotice("Changes undone. Your previous version was saved.");
       onFilesChanged();
     } catch (err) {
-      setError(String(err));
+      setRevertError(String(err));
+    } finally {
+      setReverting(false);
     }
   };
+  const error = revertError ?? diffError ?? checkpointError;
   return (
     <div className={open ? "flex-1 min-h-0 flex flex-col text-sm" : "hidden"}>
-      {(notice || error) && (
+      {notice && (
         <p role="status" className="px-4 py-2 text-muted">
-          {error ?? notice}
+          {notice}
         </p>
       )}
-      {turns.length === 0 ? (
-        <p className="p-4 text-muted">
-          {!hasLoaded
-            ? "Loading checkpoints…"
-            : hasGit === false
-              ? "Enable Git to review changes by turn."
+      {error && (
+        <div className="space-y-1 bg-error-bg px-4 py-2 text-xs text-error">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p role="alert">
+              {revertError ? "Couldn’t undo these changes." : "Couldn’t load the changes."}
+            </p>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                if (revertError) setConfirm(true);
+                else {
+                  setCheckpointError(null);
+                  setDiffError(null);
+                  setRetry((value) => value + 1);
+                }
+              }}
+            >
+              Try again
+            </button>
+          </div>
+          <details>
+            <summary className="cursor-pointer">Error details</summary>
+            <p className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap wrap-anywhere">{error}</p>
+          </details>
+        </div>
+      )}
+      {hasGit === false ? (
+        <p className="p-4 text-muted">Enable Git to review changes by turn.</p>
+      ) : turns.length === 0 ? (
+        !checkpointError && (
+          <p className="p-4 text-muted">
+            {!hasLoaded
+              ? "Loading checkpoints…"
               : "Changes appear after an agent edits this project."}
-        </p>
+          </p>
+        )
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-border">
-            <label htmlFor="chat-turn-select" className="text-muted">
+            <label htmlFor={turnSelectId} className="text-muted">
               Turn
             </label>
             <select
-              id="chat-turn-select"
+              id={turnSelectId}
               className="min-w-0 flex-1 bg-panel text-foreground"
               value={turn?.message.id ?? ""}
-              onChange={(event) => setSelected(event.target.value)}
+              disabled={reverting}
+              onChange={(event) => {
+                setNotice(null);
+                setSelected(event.target.value);
+              }}
             >
               {!turn && <option value="">Turn diff unavailable</option>}
               {turns.map((item) => (
@@ -220,10 +266,10 @@ export function ChatTurnDiff({
             <button
               type="button"
               className="btn btn-sm btn-secondary"
-              disabled={!diff?.files.length || reverted === turn?.message.id}
+              disabled={reverting || !diff?.files.length || reverted === turn?.message.id}
               onClick={() => setConfirm(true)}
             >
-              Revert turn
+              {reverting ? "Undoing…" : "Undo turn"}
             </button>
           </div>
           <div className="flex-1 min-h-0 overflow-auto p-4 space-y-4">

@@ -680,6 +680,7 @@ impl AcpClient {
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: local_tid,
+                    message_id: Some(msg_id),
                     status: final_status.to_string(),
                     error: err_msg,
                 },
@@ -1444,6 +1445,7 @@ async fn handle_acp_agent_request(
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: local_tid,
+                    message_id: None,
                     status: "waiting_input".to_string(),
                     error: None,
                 },

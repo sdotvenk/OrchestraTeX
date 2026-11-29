@@ -1071,6 +1071,7 @@ async fn handle_codex_notification(
                     "agent-event",
                     AgentStreamEvent::TurnStatus {
                         thread_id: local_tid,
+                        message_id: None,
                         status: "running".to_string(),
                         error: None,
                     },
@@ -1138,6 +1139,7 @@ async fn handle_codex_notification(
                     "agent-event",
                     AgentStreamEvent::TurnStatus {
                         thread_id: local_tid,
+                        message_id: msg_entry.map(|(id, _, _)| id),
                         status: final_status.to_string(),
                         error: err_msg,
                     },
@@ -1302,6 +1304,16 @@ async fn handle_codex_notification(
                 .and_then(|v| v.as_str())
                 .unwrap_or("Codex error")
                 .to_string();
+            let message_id = if let Some(turn_id) = params.get("turnId").and_then(Value::as_str) {
+                client
+                    .active_assistant_msgs
+                    .lock()
+                    .await
+                    .get(turn_id)
+                    .map(|(id, _, _)| id.clone())
+            } else {
+                None
+            };
             if let Some((local_tid, _)) = client.codex_to_local.lock().await.get(codex_tid).cloned()
             {
                 let _ = app.emit_to(
@@ -1309,6 +1321,7 @@ async fn handle_codex_notification(
                     "agent-event",
                     AgentStreamEvent::TurnStatus {
                         thread_id: local_tid,
+                        message_id,
                         status: if will_retry { "retry" } else { "error" }.to_string(),
                         error: Some(err_msg),
                     },
@@ -1428,6 +1441,7 @@ async fn handle_codex_server_request(
                     "agent-event",
                     AgentStreamEvent::TurnStatus {
                         thread_id: local_tid,
+                        message_id: None,
                         status: "waiting_input".to_string(),
                         error: None,
                     },
@@ -1505,6 +1519,7 @@ async fn handle_codex_server_request(
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: local_tid,
+                    message_id: None,
                     status: "waiting_input".to_string(),
                     error: None,
                 },
@@ -1596,6 +1611,7 @@ async fn handle_codex_server_request(
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: local_tid,
+                    message_id: None,
                     status: "waiting_input".to_string(),
                     error: None,
                 },

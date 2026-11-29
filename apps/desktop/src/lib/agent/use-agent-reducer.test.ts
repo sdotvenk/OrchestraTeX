@@ -55,6 +55,46 @@ function makeThread(summary = makeSummary()): AgentThread {
 }
 
 describe("use-agent-reducer", () => {
+  it("records a failure against the identified message even when another thread is selected", () => {
+    const activeThread = makeThread(makeSummary({ id: "other-thread" }));
+    const state = { ...createInitialAgentState(), activeThread };
+    const failed = applyAgentStreamEvent(state, {
+      type: "turnStatus",
+      threadId: "thread-1",
+      messageId: "failed-prompt",
+      status: "error",
+      error: "Provider exited",
+    });
+    expect(failed.activeThread).toBe(activeThread);
+    expect(failed.error).toBeNull();
+    expect(failed.turnErrors).toEqual({ "thread-1": { "failed-prompt": "Provider exited" } });
+
+    const retry = applyAgentStreamEvent(failed, {
+      type: "turnStatus",
+      threadId: "thread-1",
+      messageId: "new-turn",
+      status: "retry",
+      error: "Reconnecting",
+    });
+    expect(retry.turnErrors).toBe(failed.turnErrors);
+  });
+
+  it("keeps errors without a message ID off earlier successful turns", () => {
+    const activeThread = makeThread();
+    const failed = applyAgentStreamEvent(
+      { ...createInitialAgentState(), activeThread },
+      {
+        type: "turnStatus",
+        threadId: activeThread.summary.id,
+        status: "error",
+        error: "Could not load provider",
+      },
+    );
+    expect(failed.error).toBe("Could not load provider");
+    expect(failed.turnErrors).toEqual({});
+    expect(failed.activeThread?.messages).toBe(activeThread.messages);
+  });
+
   it("batches part deltas onto the active thread message parts", () => {
     let state = createInitialAgentState();
     state = {

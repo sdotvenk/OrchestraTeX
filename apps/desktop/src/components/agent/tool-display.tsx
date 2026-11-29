@@ -112,44 +112,51 @@ export const ToolDisplay = memo(function ToolDisplay({
             : "my-0.5"
         }
       >
-        <div className="flex items-center justify-between gap-2 h-[22px] px-0.5 text-[12px] text-muted">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-h-[22px] px-0.5 text-[12px] text-muted">
           <button
             type="button"
+            aria-expanded={expanded}
             onClick={() => setExpanded((prev) => !prev)}
-            className="flex items-center gap-2 min-w-0 flex-1 text-left hover:text-foreground transition-colors"
+            className="flex min-h-[22px] basis-36 flex-1 items-start gap-2 min-w-0 text-left hover:text-foreground transition-colors"
           >
-            {isRunning ? (
-              <SpinnerGap
-                className="size-2.5 text-accent animate-spin shrink-0"
-                aria-hidden="true"
-              />
-            ) : isReadOrSearch ? (
-              <svg width="9" height="9" viewBox="0 0 9 9" className="shrink-0" aria-hidden="true">
-                <rect
-                  x="1"
-                  y="1"
-                  width="7"
-                  height="7"
-                  fill="none"
-                  stroke={isError ? "var(--error)" : "var(--accent)"}
-                  strokeWidth="1.4"
+            <span className="grid h-[22px] w-2.5 shrink-0 place-items-center">
+              {isRunning ? (
+                <SpinnerGap
+                  className="size-2.5 text-[var(--message-accent,var(--accent))] motion-safe:animate-spin shrink-0"
+                  aria-hidden="true"
                 />
-              </svg>
-            ) : (
-              <svg width="9" height="9" viewBox="0 0 9 9" className="shrink-0" aria-hidden="true">
-                <circle
-                  cx="4.5"
-                  cy="4.5"
-                  r="3.5"
-                  fill={isError ? "var(--error)" : "var(--accent)"}
-                />
-              </svg>
-            )}
+              ) : isReadOrSearch ? (
+                <svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true">
+                  <rect
+                    x="1"
+                    y="1"
+                    width="7"
+                    height="7"
+                    fill="none"
+                    stroke={isError ? "var(--error)" : "var(--message-accent, var(--accent))"}
+                    strokeWidth="1.4"
+                  />
+                </svg>
+              ) : (
+                <svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true">
+                  <circle
+                    cx="4.5"
+                    cy="4.5"
+                    r="3.5"
+                    fill={isError ? "var(--error)" : "var(--message-accent, var(--accent))"}
+                  />
+                </svg>
+              )}
+            </span>
 
-            <span className="font-medium text-foreground truncate shrink-0">{part.tool}</span>
+            <span className="font-medium leading-[22px] text-foreground max-w-full truncate">
+              {part.tool}
+            </span>
 
             {summary && !relFile && (
-              <span className="text-[11.5px] font-mono text-muted truncate">{summary}</span>
+              <span className="text-[11.5px] font-mono leading-[22px] text-muted min-w-0 wrap-anywhere">
+                {summary}
+              </span>
             )}
           </button>
 
@@ -157,13 +164,16 @@ export const ToolDisplay = memo(function ToolDisplay({
             <button
               type="button"
               onClick={() => onFileClick(relFile)}
-              className="px-1.5 py-0.5 rounded-md bg-panel border border-border text-[11px] font-mono text-accent hover:border-accent truncate max-w-[200px] shrink-0 transition-colors"
+              className="px-1.5 py-0.5 rounded-md bg-panel border border-border text-[11px] font-mono text-accent hover:border-accent max-w-full truncate text-left transition-colors"
               title={`Open ${relFile}`}
             >
               {relFile}
             </button>
           ) : relFile ? (
-            <span className="text-[11px] font-mono text-muted truncate max-w-[200px] shrink-0">
+            <span
+              className="text-[11px] font-mono text-muted max-w-full truncate text-left"
+              title={relFile}
+            >
               {relFile}
             </span>
           ) : null}

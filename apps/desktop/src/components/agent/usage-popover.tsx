@@ -35,6 +35,7 @@ export function UsagePopover({
   const popoverId = useId();
   const [refreshing, setRefreshing] = useState(false);
   const [compacting, setCompacting] = useState(false);
+  const responding = threadStatus === "running";
 
   useEffect(() => {
     if (!open) return;
@@ -306,13 +307,14 @@ export function UsagePopover({
             {provider?.supportsCompact && onCompact ? (
               <button
                 type="button"
-                disabled={compacting || threadStatus === "running"}
+                disabled={compacting || responding || threadStatus === "waiting_input"}
+                aria-describedby={responding ? `${popoverId}-responding` : undefined}
                 onClick={() => void handleCompact()}
                 className="btn btn-secondary btn-sm"
                 title="Compact conversation context"
               >
                 <ArrowsInSimple className="size-3.5" aria-hidden="true" />
-                <span>{compacting ? "Compacting..." : "Compact"}</span>
+                <span>{compacting ? "Compacting…" : "Compact context"}</span>
               </button>
             ) : (
               <span />
@@ -331,6 +333,11 @@ export function UsagePopover({
               <span>{refreshing ? "Refreshing..." : "Refresh"}</span>
             </button>
           </div>
+          {provider?.supportsCompact && onCompact && responding && (
+            <p id={`${popoverId}-responding`} className="text-xs text-muted">
+              Available when the agent finishes responding.
+            </p>
+          )}
         </div>
       )}
     </div>

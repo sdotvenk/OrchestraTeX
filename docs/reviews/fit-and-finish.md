@@ -96,7 +96,7 @@ Terra items are contained edits. Sol items cross workspaces, shared interaction 
 
 ## Fix status
 
-Findings are numbered in the order of the review tables above. The audit baseline was `469d794`. “Deferred” also covers partially addressed findings, with the remaining work identified below.
+Findings are numbered in the order of the review tables above. The audit baseline was `469d794`. The round 2 work builds on the earlier fixes and closes the remaining findings.
 
 | # | Finding | Outcome |
 | --- | --- | --- |
@@ -109,21 +109,21 @@ Findings are numbered in the order of the review tables above. The audit baselin
 | 7 | Approval shortcuts | Fixed now. Only a focused, visible decision button can respond, and consumed and repeated keys are ignored. Added browser regression coverage. |
 | 8 | Thread rows | Fixed now. Chat has a keyboard-accessible row menu, limited indentation, current-thread state and an empty hint. Search and creation labels use “thread”. |
 | 9 | Composer footer | Fixed now. The model chip sits beside Send and effort, mode and permissions have a separate menu on the left. The prompt has a focus ring and the running actions use plain-language labels. |
-| 10 | Error recovery and turn diff | Deferred. Added expandable agent errors, time-based turn choices, wrapped actions and revised undo feedback. The empty diff state distinguishes projects without Git. Associating errors with their exact failed turn still requires additional state. |
+| 10 | Error recovery and turn diff | Fixed in round 2. Failed responses carry the affected message ID. The transcript shows recovery and expandable details on that message, including failures before the provider starts. Turn diff separates load and undo failures and offers retry. |
 | 11 | Inspector branch actions | Fixed now. The operations are grouped under Branch actions and use plain-language labels. |
 | 12 | Agent setup | Fixed now. Provider rows use secondary actions with a selected state and concise setup and sign-in labels. |
 | 13 | Questions, plans and tasks | Fixed now. Removed uppercase Mono headings, and question and plan inputs use Sans with shorter placeholders. |
-| 14 | Timeline, Markdown and provider marks | Deferred. Renamed “Open preview” and preserved the authored case of Markdown headers. Tool-chip wrapping and remaining provider colors need a separate pass across rendered message types. |
+| 14 | Timeline, Markdown and provider marks | Fixed in round 2. Tool rows wrap at the available width, preserve access to full paths, and use the same provider tokens as the timeline and provider marks. |
 | 15 | Project memory and agent crash recovery | Fixed now. `a3f8bb8` removed the old memory banner. Context and Chat errors now pair plain-language recovery with expandable technical details. |
 | 16 | Compact Write and splitters | Fixed now. Write uses the available width to keep source beside the active companion, and both rail and agent splitters support keyboard resizing with announced widths. |
-| 17 | File tabs and status strip | Deferred. File tabs announce the current file and name close controls, and `469d794` prioritized status metrics. Dockview toolbar height and theme parity need a separate review. |
+| 17 | File tabs and status strip | Fixed in round 2. Primary and split file tabs share a 36 px toolbar token with Dockview. Dockview follows the active appearance, and the status strip prioritizes build state and cursor position. |
 | 18 | Outline and search copy | Fixed now. Indentation carries outline depth and search errors tell readers how to recover. |
-| 19 | File operation feedback | Deferred. Replaced native alerts for move, delete and save errors with in-app feedback. Some import, reveal and terminal paths still need visible recovery. |
+| 19 | File operation feedback | Fixed in round 2. Folder import, reveal, and terminal actions show in-app recovery. The integrated terminal offers restart after an input, resize, launch, or session failure. |
 | 20 | Change review controls | Fixed now. Review controls use semantic colors and consistent Keep and Undo labels. |
-| 21 | Editor and terminal palettes | Deferred. Terminal chrome uses sentence case. Monaco, CodeMirror and ANSI palettes still need a contrast audit across the actual renderers. |
-| 22 | Quick Insert and editor fallback | Deferred. The citation hint is shorter and the popup is bounded by the viewport. Focus return to the active editor and shared labels across editor modes still need follow-up. |
+| 21 | Editor and terminal palettes | Fixed in round 2. Monaco, CodeMirror, and xterm use shared CSS tokens. The contrast measurements and tested surfaces are recorded below. |
+| 22 | Quick Insert and editor fallback | Fixed in round 2. Quick Insert fits the editor pane, contains Tab, and restores focus to the active Code or Visual editor. Shared actions use the same labels, and the editor fallback offers Retry. |
 | 23 | Build diagnostics draft | Fixed now. PDF and Problems prefill the current composer with diagnostics or the build log. Send remains an explicit action. The build log is available when there is nothing to prefill. |
-| 24 | PDF and proposal controls | Deferred. `9b3a1ff` and `469d794` supplied compact PDF menus and aligned controls. The proposal close label is fixed, and a unified fit/zoom and proposal disclosure pattern still needs work. |
+| 24 | PDF and proposal controls | Fixed in round 2. The PDF file viewer and live or proposal preview use the same fit and zoom menu. The menu supports arrows and Escape, and the proposal has a Current / Proposed segmented control. |
 | 25 | PDF status and recovery | Fixed now. Stale, compiling, first-build and failure copy now describes the state and next action. |
 | 26 | Comment queues | Fixed now. Batch shows the queued count and explains a blocked batch. Empty states distinguish filtered and empty projects, and pins announce the page. |
 | 27 | Problems and Score copy | Fixed now. Problems uses sentence-case severity and agent review labels, and the timeline has a descriptive accessible name. |
@@ -132,7 +132,7 @@ Findings are numbered in the order of the review tables above. The audit baselin
 | 30 | GitHub publishing | Fixed now. Uses a focus-managed modal, one submit path, live status and a bounded error area. |
 | 31 | Settings organization | Fixed now. The workspace switch lives in the title bar. Experimental preview is under Advanced build settings, Auto-compile has a visible label, and setup results are named Installed agents. |
 | 32 | Engine selection and main file | Fixed now. Selection uses accent and border tokens, and the focus-managed file picker submits through its form. |
-| 33 | Usage labels and details | Deferred. Updated agent labels and empty-state copy where shown. The compact details layout and disabled-action explanation need follow-up. |
+| 33 | Usage labels and details | Fixed in round 2. Narrow usage tables keep input and output visible and put secondary metrics in each row’s Details disclosure. Context compaction explains the disabled action while the agent is responding. |
 | 34 | Confirmation focus | Fixed now. Destructive dialogs start on Cancel, Enter follows focus, Tab stays inside, and focus returns on dismissal. Input and recent-project dialogs use the same primitive. Added browser regression coverage. |
 | 35 | Context menu and command palette | Fixed now. The menu adds first-item focus, keyboard navigation, focus return and the context-menu key for file rows. The palette uses the shared modal and announces the active option. |
 | 36 | Primary buttons and focus | Fixed now. Removed the offset shadow, unified variant focus rings and made IDE Send secondary. |
@@ -142,3 +142,15 @@ Findings are numbered in the order of the review tables above. The audit baselin
 ### Chat Score follow-up
 
 Score now opens in a dock beneath the conversation and PDF. It starts at 200 px and defaults to collapsed below 1180 px. The Score control and Cmd/Ctrl+Shift+J toggle it. Drag the splitter or use the arrow keys to resize it, with Home and End moving to the height limits. The open state and height are saved for the current window session. Filtering and opening the associated turn in Diff still use the shared Score timeline.
+
+### Round 2 contrast measurements
+
+Ratios use WCAG relative luminance and the CSS values passed to Monaco, CodeMirror, and xterm. The editor check includes syntax and line numbers on the normal, active-line, selection, find, and diff backgrounds. The terminal check covers all 16 ANSI foreground colors on the terminal background. xterm also applies a 4.5:1 minimum to text drawn over application-selected backgrounds.
+
+| Text surface | Lux minimum | Nocturne minimum |
+| --- | ---: | ---: |
+| Monaco editor and diff | 5.22:1 | 4.56:1 |
+| CodeMirror source and gutter | 5.73:1 | 5.45:1 |
+| xterm ANSI on the terminal background | 6.12:1 | 7.32:1 |
+
+The earlier backlog also covered dictation placement and PDF comment pins. Dictation now sits with the composer actions, and pins show a comment glyph and announce the page and comment excerpt. The memory eligibility behavior from `a3f8bb8` already persists the project preference and approval digest in browser storage. A regression assertion reloads the memory module with that storage intact and verifies that approved memory remains eligible for the first turn of a new thread.

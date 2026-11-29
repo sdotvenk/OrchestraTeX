@@ -12,6 +12,7 @@ import {
   type UsageDailyRow,
   type UsageDatePreset,
   type UsageLogQueryResult,
+  type UsageSummary,
   VOICE_TOKENS,
 } from "@/lib/agent/usage-dashboard";
 import { HarnessQuotaCard } from "./harness-quota-card";
@@ -300,37 +301,31 @@ export function UsageDashboard({
       </div>
 
       {/* Bottom 2-column Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_400px] gap-3 flex-1 min-h-0">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(280px,32%)] gap-3 flex-1 min-h-0">
         {/* Tokens by agent and model */}
-        <div className="ox-frame p-3.5 overflow-x-auto">
-          <div className="flex items-center justify-between gap-2 pb-3">
+        <div className="ox-frame @container min-w-0 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pb-3">
             <span className="text-[13px] font-semibold">Tokens by agent and model</span>
-            <span className="text-[11.5px] text-muted">
-              Input includes cache reads once · — = not reported
-            </span>
+            <span className="text-[11.5px] text-muted">Input includes cache reads</span>
           </div>
 
           <table className="w-full table-fixed border-collapse text-right">
-            <colgroup>
-              <col className="w-[26%]" />
-              <col className="w-[10%]" />
-              <col className="w-[12%]" />
-              <col className="w-[12%]" />
-              <col className="w-[10%]" />
-              <col className="w-[11%]" />
-              <col className="w-[10%]" />
-              <col className="w-[9%]" />
-            </colgroup>
             <thead>
               <tr className="border-b border-border text-[11px] font-semibold text-muted">
-                <th className="text-left pb-2 pr-2 font-semibold">Agent / model</th>
-                <th className="pb-2 px-2 font-semibold">Input</th>
-                <th className="pb-2 px-2 font-semibold">Cache read</th>
-                <th className="pb-2 px-2 font-semibold">Cache write</th>
-                <th className="pb-2 px-2 font-semibold">Output</th>
-                <th className="pb-2 px-2 font-semibold">Cache share</th>
-                <th className="pb-2 px-2 font-semibold">Hit rate</th>
-                <th className="pb-2 pl-2 font-semibold">Threads</th>
+                <th scope="col" className="w-[40%] pb-2 pr-2 text-left @[900px]:w-[25%]">
+                  Agent / model
+                </th>
+                <th scope="col" className="px-1 pb-2">
+                  Input
+                </th>
+                <th scope="col" className="px-1 pb-2">
+                  Output
+                </th>
+                {USAGE_DETAILS.map(({ label }) => (
+                  <th scope="col" key={label} className="hidden px-1 pb-2 @[900px]:table-cell">
+                    {label}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="font-mono text-[12px] tabular-nums">
@@ -349,29 +344,11 @@ export function UsageDashboard({
 
               {result && groupedBreakdown.length > 0 && (
                 <tr className="font-semibold text-foreground">
-                  <td className="py-2 pr-2 text-left font-sans">All agents</td>
-                  <td className="py-2 px-2">{formatNullableTokens(result.total.inputTokens)}</td>
-                  <td className="py-2 px-2">
-                    {formatNullableTokens(result.total.cacheReadTokens)}
-                  </td>
-                  <td className="py-2 px-2">
-                    {formatNullableTokens(result.total.cacheWriteTokens, true)}
-                  </td>
-                  <td className="py-2 px-2">{formatNullableTokens(result.total.outputTokens)}</td>
-                  <td className="py-2 px-2">{formatRatioPercent(result.total.cacheShare)}</td>
-                  <td className="py-2 px-2 text-muted">
-                    {formatRatioPercent(result.total.hitRate)}
-                  </td>
-                  <td className="py-2 pl-2">{result.total.threadsCount}</td>
+                  <UsageCells label="All agents" summary={result.total} />
                 </tr>
               )}
             </tbody>
           </table>
-
-          <p className="mt-2.5 text-[11.5px] text-muted leading-relaxed">
-            Cache share is computed over entries reporting both cache read and input tokens. Hit
-            rate requires request-level counts, so it isn&apos;t totalled.
-          </p>
         </div>
 
         {/* Right stack: Input tokens per day + Heaviest threads */}
@@ -490,73 +467,83 @@ export function UsageDashboard({
   );
 }
 
+const USAGE_DETAILS: { label: string; value: (summary: UsageSummary) => string | number }[] = [
+  { label: "Cache read", value: (summary) => formatNullableTokens(summary.cacheReadTokens) },
+  {
+    label: "Cache write",
+    value: (summary) => formatNullableTokens(summary.cacheWriteTokens, true),
+  },
+  { label: "Cache share", value: (summary) => formatRatioPercent(summary.cacheShare) },
+  { label: "Hit rate", value: (summary) => formatRatioPercent(summary.hitRate) },
+  { label: "Threads", value: (summary) => summary.threadsCount },
+];
+
+function UsageCells({
+  label,
+  summary,
+  indent = false,
+}: {
+  label: React.ReactNode;
+  summary: UsageSummary;
+  indent?: boolean;
+}) {
+  return (
+    <>
+      <th
+        scope="row"
+        className={`py-1.5 pr-2 text-left align-top font-sans font-[inherit] ${indent ? "pl-5" : ""}`}
+      >
+        <span className="block truncate">{label}</span>
+        <details className="mt-1 text-[11px] font-normal text-muted @[900px]:hidden">
+          <summary className="w-fit cursor-pointer rounded px-0.5">Details</summary>
+          <dl className="mt-1 grid max-w-52 grid-cols-[minmax(0,1fr)_auto] gap-x-1 gap-y-0.5">
+            {USAGE_DETAILS.map(({ label, value }) => (
+              <div key={label} className="contents">
+                <dt>{label}</dt>
+                <dd className="text-right font-mono">{value(summary)}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      </th>
+      <td className="px-1 py-1.5 align-top">{formatNullableTokens(summary.inputTokens)}</td>
+      <td className="px-1 py-1.5 align-top">{formatNullableTokens(summary.outputTokens)}</td>
+      {USAGE_DETAILS.map(({ label, value }) => (
+        <td key={label} className="hidden px-1 py-1.5 align-top @[900px]:table-cell">
+          {value(summary)}
+        </td>
+      ))}
+    </>
+  );
+}
+
 function ProviderGroupRows({
   voice,
   group,
 }: {
   voice: { ink: string; label: string };
-  group: {
-    provider: AgentProviderId;
-    rows: UsageBreakdownRow[];
-    summary: {
-      inputTokens: number | null;
-      cacheReadTokens: number | null;
-      cacheWriteTokens: number | null;
-      outputTokens: number | null;
-      cacheShare: number | null;
-      hitRate: number | null;
-      threadsCount: number;
-    };
-  };
+  group: { provider: AgentProviderId; rows: UsageBreakdownRow[]; summary: UsageSummary };
 }) {
   return (
     <>
-      <tr className="bg-[var(--sunken)] font-sans font-semibold text-[12.5px] border-b border-[var(--line)]">
-        <td className="py-1.5 pr-2 text-left">
-          <span style={{ color: voice.ink }} className="mr-2 inline-flex align-text-bottom">
-            <ProviderIcon providerId={group.provider} className="size-3" />
-          </span>
-          {voice.label}
-        </td>
-        <td className="py-1.5 px-2 font-mono font-normal">
-          {formatNullableTokens(group.summary.inputTokens)}
-        </td>
-        <td className="py-1.5 px-2 font-mono font-normal">
-          {formatNullableTokens(group.summary.cacheReadTokens)}
-        </td>
-        <td className="py-1.5 px-2 font-mono font-normal">
-          {formatNullableTokens(group.summary.cacheWriteTokens, true)}
-        </td>
-        <td className="py-1.5 px-2 font-mono font-normal">
-          {formatNullableTokens(group.summary.outputTokens)}
-        </td>
-        <td className="py-1.5 px-2 font-mono font-normal">
-          {formatRatioPercent(group.summary.cacheShare)}
-        </td>
-        <td className="py-1.5 px-2 font-mono font-normal text-[var(--muted)]">
-          {formatRatioPercent(group.summary.hitRate)}
-        </td>
-        <td className="py-1.5 pl-2 font-mono font-normal">{group.summary.threadsCount}</td>
+      <tr className="border-b border-border bg-sunken font-semibold">
+        <UsageCells
+          label={
+            <span className="inline-flex items-center gap-1.5">
+              <ProviderIcon providerId={group.provider} className="size-3 shrink-0" />
+              {voice.label}
+            </span>
+          }
+          summary={group.summary}
+        />
       </tr>
       {group.rows.map((row) => (
-        <tr
-          key={`${group.provider}-${row.model ?? "unknown"}`}
-          className="border-b border-[var(--line)]"
-        >
-          <td className="py-1.5 pr-2 pl-6 text-left font-sans text-[12px] text-[var(--text)] truncate">
-            {formatModelDisplayName(row.model) || "Unspecified model"}
-          </td>
-          <td className="py-1.5 px-2">{formatNullableTokens(row.summary.inputTokens)}</td>
-          <td className="py-1.5 px-2">{formatNullableTokens(row.summary.cacheReadTokens)}</td>
-          <td className="py-1.5 px-2">
-            {formatNullableTokens(row.summary.cacheWriteTokens, true)}
-          </td>
-          <td className="py-1.5 px-2">{formatNullableTokens(row.summary.outputTokens)}</td>
-          <td className="py-1.5 px-2">{formatRatioPercent(row.summary.cacheShare)}</td>
-          <td className="py-1.5 px-2 text-[var(--muted)]">
-            {formatRatioPercent(row.summary.hitRate)}
-          </td>
-          <td className="py-1.5 pl-2">{row.summary.threadsCount}</td>
+        <tr key={`${group.provider}-${row.model ?? "unknown"}`} className="border-b border-border">
+          <UsageCells
+            label={formatModelDisplayName(row.model) || "Unspecified model"}
+            summary={row.summary}
+            indent
+          />
         </tr>
       ))}
     </>

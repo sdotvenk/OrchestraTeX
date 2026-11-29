@@ -14,6 +14,7 @@ import {
   readApprovedMemory,
   readContextFile,
   saveMemoryProposal,
+  setMemoryEnabled,
 } from "./index";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -86,6 +87,11 @@ it("excludes external memory across reads and never trusts it through a proposal
     expect((await approvedFirstTurnPrompt("/paper", "Delegate brief")).text).toContain(
       "original project notes",
     );
+    setMemoryEnabled("/paper", true);
+    // Reload the module while preserving the same browser storage across sessions.
+    vi.resetModules();
+    const { approvedFirstTurnPrompt: afterRestart } = await import("./index");
+    expect((await afterRestart("/paper", "New thread")).text).toContain("original project notes");
     disk = "injected notes";
     expect((await approvedFirstTurnPrompt("/paper", "Delegate brief")).text).toBe("Delegate brief");
     await expect(saveMemoryProposal("/paper", "accepted addition")).rejects.toThrow("Review");

@@ -1331,6 +1331,7 @@ pub async fn agent_send_message(
         "agent-event",
         AgentStreamEvent::TurnStatus {
             thread_id: thread_id.clone(),
+            message_id: None,
             status: "running".to_string(),
             error: None,
         },
@@ -1374,7 +1375,14 @@ pub async fn agent_send_message(
                         .insert(thread_id.clone(), spawned.clone());
                     spawned
                 };
-                handle.send_turn(&content, &atts, review_turn.clone()).await
+                handle
+                    .send_turn(
+                        &content,
+                        &atts,
+                        review_turn.clone(),
+                        Some(user_msg_id.clone()),
+                    )
+                    .await
             }
             AgentProviderId::Codex => {
                 let custom_bin = find_custom_config(&configs, AgentProviderId::Codex)
@@ -1420,6 +1428,9 @@ pub async fn agent_send_message(
         let _ = store
             .mutate_thread(&project_path, &thread_id, |t| {
                 t.summary.status = "error".to_string();
+                if let Some(message) = t.messages.iter_mut().find(|m| m.id == user_msg_id) {
+                    message.error = Some(err.clone());
+                }
             })
             .await;
         let _ = app.emit_to(
@@ -1427,6 +1438,7 @@ pub async fn agent_send_message(
             "agent-event",
             AgentStreamEvent::TurnStatus {
                 thread_id,
+                message_id: Some(user_msg_id),
                 status: "error".to_string(),
                 error: Some(err.clone()),
             },
@@ -1631,6 +1643,7 @@ pub async fn agent_interrupt_turn(
         "agent-event",
         AgentStreamEvent::TurnStatus {
             thread_id,
+            message_id: None,
             status: "idle".to_string(),
             error: None,
         },
@@ -1788,6 +1801,7 @@ pub async fn agent_respond_interaction(
         "agent-event",
         AgentStreamEvent::TurnStatus {
             thread_id,
+            message_id: None,
             status: "running".to_string(),
             error: None,
         },

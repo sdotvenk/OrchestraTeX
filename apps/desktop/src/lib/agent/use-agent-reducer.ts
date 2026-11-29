@@ -28,6 +28,7 @@ export interface AgentState {
   loadingThreads: boolean;
   sending: boolean;
   error: string | null;
+  turnErrors: Record<string, Record<string, string>>;
 }
 
 export interface BufferedDelta {
@@ -49,6 +50,7 @@ export function createInitialAgentState(): AgentState {
     loadingThreads: false,
     sending: false,
     error: null,
+    turnErrors: {},
   };
 }
 
@@ -304,42 +306,29 @@ export function applyAgentStreamEvent(state: AgentState, event: AgentStreamEvent
       const nextThreads = state.threads.map((t) =>
         t.id === event.threadId ? { ...t, status: normalizedStatus } : t,
       );
-      let nextActive = state.activeThread;
-      if (state.activeThread?.summary.id === event.threadId) {
-        let nextMessages = state.activeThread.messages;
-        if (normalizedStatus === "error" && event.error && nextMessages.length > 0) {
-          const lastIdx = nextMessages.length - 1;
-          const lastMsg = nextMessages[lastIdx];
-          if (lastMsg && lastMsg.role === "assistant" && !lastMsg.error) {
-            nextMessages = [...nextMessages];
-            nextMessages[lastIdx] = {
-              ...lastMsg,
-              error: event.error,
-              completedAt: Date.now(),
-            };
-          }
-        }
-        nextActive = {
-          ...state.activeThread,
-          summary: {
-            ...state.activeThread.summary,
-            status: normalizedStatus,
-          },
-          messages: nextMessages,
-        };
-      }
+      const { activeThread } = state;
+      const isActive = activeThread?.summary.id === event.threadId;
+      const failure = normalizedStatus === "error" ? event.error : null;
+      const turnErrors =
+        failure && event.messageId
+          ? {
+              ...state.turnErrors,
+              [event.threadId]: { ...state.turnErrors[event.threadId], [event.messageId]: failure },
+            }
+          : state.turnErrors;
       return {
         ...state,
         threads: nextThreads,
-        activeThread: nextActive,
+        activeThread: isActive
+          ? { ...activeThread, summary: { ...activeThread.summary, status: normalizedStatus } }
+          : activeThread,
+        turnErrors,
         error:
-          state.activeThread?.summary.id !== event.threadId
-            ? state.error
-            : event.status === "error" && event.error
-              ? event.error
-              : event.status === "running"
-                ? null
-                : state.error,
+          isActive && failure && !event.messageId
+            ? failure
+            : isActive && (normalizedStatus === "running" || (failure && state.error === failure))
+              ? null
+              : state.error,
       };
     }
 

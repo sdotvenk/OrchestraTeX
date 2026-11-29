@@ -57,6 +57,11 @@ pub(crate) struct PendingClaudeControl {
     interaction: PendingInteraction,
 }
 
+struct PendingClaudeTurn {
+    prompt_id: Option<String>,
+    review: Option<super::ReviewTurn>,
+}
+
 #[derive(Clone)]
 pub struct ClaudeSessionHandle {
     #[allow(dead_code)]
@@ -68,7 +73,7 @@ pub struct ClaudeSessionHandle {
     pending_controls: Arc<Mutex<HashMap<String, PendingClaudeControl>>>,
     pending_rpc: Arc<Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>,
     session_config: Arc<Mutex<ClaudeSessionConfig>>,
-    review_turns: Arc<Mutex<VecDeque<Option<super::ReviewTurn>>>>,
+    pending_turns: Arc<Mutex<VecDeque<PendingClaudeTurn>>>,
 }
 
 impl ClaudeSessionHandle {
@@ -77,6 +82,7 @@ impl ClaudeSessionHandle {
         text: &str,
         attachments: &[AttachmentInput],
         review_turn: Option<super::ReviewTurn>,
+        prompt_id: Option<String>,
     ) -> Result<(), String> {
         let mut content_blocks: Vec<Value> = Vec::new();
         for att in attachments {
@@ -109,9 +115,12 @@ impl ClaudeSessionHandle {
                 "content": content_blocks,
             }
         });
-        let mut turns = self.review_turns.lock().await;
+        let mut turns = self.pending_turns.lock().await;
         self.write_json(&payload)?;
-        turns.push_back(review_turn);
+        turns.push_back(PendingClaudeTurn {
+            prompt_id,
+            review: review_turn,
+        });
         Ok(())
     }
 
@@ -191,7 +200,7 @@ impl ClaudeSessionHandle {
     }
 
     pub async fn send_compact(&self) -> Result<(), String> {
-        self.send_turn("/compact", &[], None).await
+        self.send_turn("/compact", &[], None, None).await
     }
 
     pub async fn respond_interaction(
@@ -792,7 +801,7 @@ pub async fn spawn_claude_session(
         &thread.summary,
     )));
 
-    let review_turns = Arc::new(Mutex::new(VecDeque::new()));
+    let pending_turns = Arc::new(Mutex::new(VecDeque::new()));
     let handle = ClaudeSessionHandle {
         thread_id: thread.summary.id.clone(),
         project_path: thread.summary.project_path.clone(),
@@ -801,7 +810,7 @@ pub async fn spawn_claude_session(
         pending_controls: pending_controls.clone(),
         pending_rpc: pending_rpc.clone(),
         session_config,
-        review_turns: review_turns.clone(),
+        pending_turns: pending_turns.clone(),
     };
 
     // Stderr logger
@@ -1598,6 +1607,7 @@ pub async fn spawn_claude_session(
                             "agent-event",
                             AgentStreamEvent::TurnStatus {
                                 thread_id: thread_id.clone(),
+                                message_id: None,
                                 status: "waiting_input".to_string(),
                                 error: None,
                             },
@@ -1605,7 +1615,10 @@ pub async fn spawn_claude_session(
                     }
                 }
                 "result" => {
-                    let review_turn = review_turns.lock().await.pop_front().flatten();
+                    let pending_turn = pending_turns.lock().await.pop_front();
+                    let (prompt_id, review_turn) = pending_turn
+                        .map(|turn| (turn.prompt_id, turn.review))
+                        .unwrap_or_default();
                     let is_error = val
                         .get("is_error")
                         .and_then(|v| v.as_bool())
@@ -1619,7 +1632,8 @@ pub async fn spawn_claude_session(
                                     .and_then(|a| a.first())
                                     .and_then(|s| s.as_str())
                             })
-                            .map(|s| s.to_string())
+                            .map(str::to_owned)
+                            .or_else(|| Some("Claude reported a failed response".to_string()))
                     } else {
                         None
                     };
@@ -1634,6 +1648,7 @@ pub async fn spawn_claude_session(
                     }
 
                     let assistant_id = active_message_id.clone();
+                    let failed_message_id = assistant_id.clone().or(prompt_id);
                     let completed_thread;
                     let mut emitted_fallback_part: Option<(String, AgentPart)> = None;
                     if let Some(msg_id) = active_message_id.take() {
@@ -1685,6 +1700,13 @@ pub async fn spawn_claude_session(
                                 } else {
                                     "idle".to_string()
                                 };
+                                if let (Some(id), Some(error)) = (&failed_message_id, &err_msg) {
+                                    if let Some(message) =
+                                        t.messages.iter_mut().find(|m| &m.id == id)
+                                    {
+                                        message.error = Some(error.clone());
+                                    }
+                                }
                             })
                             .await
                             .ok()
@@ -1737,6 +1759,7 @@ pub async fn spawn_claude_session(
                         "agent-event",
                         AgentStreamEvent::TurnStatus {
                             thread_id: thread_id.clone(),
+                            message_id: failed_message_id,
                             status: if is_error {
                                 "error".to_string()
                             } else {
@@ -1762,9 +1785,9 @@ pub async fn spawn_claude_session(
                 }
             }
         }
-        let unfinished = std::mem::take(&mut *review_turns.lock().await);
+        let unfinished = std::mem::take(&mut *pending_turns.lock().await);
         let had_unfinished_turn = !unfinished.is_empty();
-        for turn in unfinished.into_iter().flatten() {
+        for turn in unfinished.into_iter().filter_map(|turn| turn.review) {
             turn.finish(&app_out, false, None).await;
         }
         if had_unfinished_turn || active_message_id.is_some() {
@@ -1779,6 +1802,7 @@ pub async fn spawn_claude_session(
                 "agent-event",
                 AgentStreamEvent::TurnStatus {
                     thread_id: thread_id.clone(),
+                    message_id: None,
                     status: "idle".to_string(),
                     error: None,
                 },

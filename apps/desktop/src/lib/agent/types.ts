@@ -307,6 +307,7 @@ export type AgentStreamEvent =
       type: "turnStatus";
       threadId: string;
       status: TurnStatusValue | string;
+      messageId?: string | null;
       error?: string | null;
     }
   | {

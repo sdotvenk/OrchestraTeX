@@ -68,7 +68,23 @@ function HtmlArtifactCard({
   );
 }
 
+function TurnFailure({ error }: { error: string }) {
+  return (
+    <div className="rounded-lg border border-error/30 bg-error-bg p-2.5 text-xs text-error">
+      <p role="status" className="flex items-center gap-2 font-medium">
+        <WarningCircle className="size-4 shrink-0" aria-hidden="true" />
+        Response failed. Check the details, then try sending again.
+      </p>
+      <details className="mt-1.5">
+        <summary className="cursor-pointer">Error details</summary>
+        <p className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap wrap-anywhere">{error}</p>
+      </details>
+    </div>
+  );
+}
+
 interface MessageTimelineProps {
+  turnErrors?: Readonly<Record<string, string>>;
   thread: AgentThread | null;
   projectPath: string | null;
   projectFiles: string[];
@@ -194,6 +210,7 @@ const NO_FIGURES: readonly string[] = [];
 
 const AssistantMessageItem = memo(function AssistantMessageItem({
   message,
+  turnError,
   isLast,
   isStreaming,
   projectPath,
@@ -204,6 +221,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
   threadId,
 }: {
   message: AgentMessage;
+  turnError?: string;
   figurePaths: readonly string[];
   figureRoot: string | null;
   threadId: string | undefined;
@@ -239,7 +257,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
 
   const voice = message.providerId === "custom-acp" ? "custom" : message.providerId;
   const voiceInk = voice ? `var(--voice-${voice}-ink)` : "var(--line)";
-  const voiceText = voice ? `var(--voice-${voice}-text)` : "var(--text-muted)";
+  const voiceText = voice ? `var(--voice-${voice}-text)` : "var(--muted)";
   const providerDisplayName =
     message.providerId === "claude"
       ? "Claude"
@@ -260,7 +278,10 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
   })();
 
   return (
-    <div className="space-y-2 py-1 border-l-2 pl-3" style={{ borderColor: voiceInk }}>
+    <div
+      className="space-y-2 py-1 border-l-2 pl-3"
+      style={{ borderColor: voiceInk, "--message-accent": voiceText } as React.CSSProperties}
+    >
       <div className="text-[11.5px] font-semibold leading-none" style={{ color: voiceText }}>
         {providerDisplayName}
       </div>
@@ -382,12 +403,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
         </div>
       )}
 
-      {message.error && (
-        <div className="p-2.5 rounded-xl border border-error/30 bg-error-bg text-[12px] text-error flex items-start gap-2">
-          <WarningCircle className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <span className="break-words">{message.error}</span>
-        </div>
-      )}
+      {(turnError || message.error) && <TurnFailure error={turnError ?? message.error ?? ""} />}
 
       {!isStreaming && hasAnyVisibleParts && (
         <div className="flex items-center gap-1.5 pt-0.5 text-[11px] text-muted-foreground">
@@ -406,6 +422,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
 });
 
 export const MessageTimeline = memo(function MessageTimeline({
+  turnErrors,
   thread,
   projectPath,
   projectFiles,
@@ -520,7 +537,8 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const threadId = thread?.summary.id;
   const pendingInteraction = thread?.pendingInteraction ?? null;
-  const scrollTrigger = `${messages.length}:${lastContentSig}:${pendingInteraction?.id ?? ""}`;
+  const failureCount = turnErrors ? Object.keys(turnErrors).length : 0;
+  const scrollTrigger = `${messages.length}:${lastContentSig}:${pendingInteraction?.id ?? ""}:${failureCount}`;
 
   useEffect(() => {
     void threadId;
@@ -646,6 +664,9 @@ export const MessageTimeline = memo(function MessageTimeline({
                         ))
                       )}
                     </div>
+                    {(turnErrors?.[msg.id] || msg.error) && (
+                      <TurnFailure error={turnErrors?.[msg.id] ?? msg.error ?? ""} />
+                    )}
                     {onStartFromMessage && (
                       <button
                         type="button"
@@ -670,6 +691,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 <div key={msg.id}>
                   <AssistantMessageItem
                     message={msg}
+                    turnError={turnErrors?.[msg.id]}
                     figurePaths={figurePaths}
                     figureRoot={workspaceDir ?? projectPath}
                     threadId={thread?.summary.id}

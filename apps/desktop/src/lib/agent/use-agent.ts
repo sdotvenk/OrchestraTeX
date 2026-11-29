@@ -601,6 +601,7 @@ export function useAgent({
     ) => {
       const targetProject = projectPathRef.current;
       if (!targetProject) return;
+      const previousFailures = stateRef.current.turnErrors[threadId];
       setState((prev) => ({ ...prev, sending: true, error: null }));
       try {
         const outgoing = await projectInstructionsPrompt(targetProject, content);
@@ -617,7 +618,17 @@ export function useAgent({
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        setState((prev) => ({ ...prev, error: message }));
+        setState((prev) => {
+          if (
+            prev.activeThread?.summary.id !== threadId ||
+            targetProject !== projectPathRef.current ||
+            Object.entries(prev.turnErrors[threadId] ?? {}).some(
+              ([id, error]) => error === message && previousFailures?.[id] !== message,
+            )
+          )
+            return prev;
+          return { ...prev, error: message };
+        });
         throw err;
       } finally {
         setState((prev) => ({ ...prev, sending: false }));
@@ -800,9 +811,13 @@ export function useAgent({
     void dispatchMessageToThread(activeId, nextItem.content, nextItem.attachments, {
       displayText: nextItem.displayText ?? undefined,
       displayLabel: nextItem.displayLabel ?? undefined,
-    }).finally(() => {
-      dispatchingQueueIdsRef.current.delete(nextItem.id);
-    });
+    })
+      .catch(() => {
+        // The dispatch handler surfaces the error on the thread.
+      })
+      .finally(() => {
+        dispatchingQueueIdsRef.current.delete(nextItem.id);
+      });
   }, [activeId, activeQueue, activeStatus, dispatchMessageToThread, hasPendingInteraction]);
 
   const runOneShotPrompt = useCallback(
@@ -876,6 +891,7 @@ export function useAgent({
       loadingThreads: state.loadingThreads,
       sending: state.sending,
       error: state.error,
+      turnErrors: state.turnErrors,
       clearError,
       ensureProviders,
       refreshProviders,
@@ -911,6 +927,7 @@ export function useAgent({
       state.loadingThreads,
       state.sending,
       state.error,
+      state.turnErrors,
       clearError,
       ensureProviders,
       refreshProviders,

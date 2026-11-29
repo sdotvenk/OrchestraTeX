@@ -72,6 +72,7 @@ function makeAgent(activeThread: AgentThread, threads: ThreadSummary[]): UseAgen
     loadingThreads: false,
     sending: false,
     error: null,
+    turnErrors: {},
     clearError: vi.fn(),
     ensureProviders: vi.fn(async () => [provider]),
     refreshProviders: vi.fn(async () => [provider]),

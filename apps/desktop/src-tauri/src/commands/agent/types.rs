@@ -446,6 +446,7 @@ pub enum AgentStreamEvent {
     #[serde(rename_all = "camelCase")]
     TurnStatus {
         thread_id: String,
+        message_id: Option<String>,
         status: String, // "idle" | "running" | "waiting_input" | "retry" | "error"
         error: Option<String>,
     },
