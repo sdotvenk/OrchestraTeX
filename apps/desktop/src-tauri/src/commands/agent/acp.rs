@@ -3,8 +3,8 @@ use super::store::ThreadStore;
 use super::types::{
     now_millis, AgentMessage, AgentPart, AgentProviderId, AgentStreamEvent, AgentThread,
     AttachmentInput, InteractionMode, InteractionResponse, ModelInfo, PendingInteraction,
-    PermissionOption, PlanTaskItem, ProviderCustomConfig, ProviderStatus, SlashCommandInfo,
-    ThreadLineageKind, ThreadSummary, TokenUsageSnapshot,
+    PermissionOption, PlanTaskItem, ProviderCustomConfig, ProviderStatus, RuntimeMode,
+    SlashCommandInfo, ThreadLineageKind, ThreadSummary, TokenUsageSnapshot,
 };
 use crate::commands::fs::{
     canonical_path_in_project, read_bounded_project_file, write_project_file, PROJECT_WRITES,
@@ -61,6 +61,9 @@ pub struct AcpClient {
     session_model_config_id: Arc<Mutex<HashMap<String, String>>>,
     session_effort_config_id: Arc<Mutex<HashMap<String, String>>>,
     mcp_http_supported: bool,
+    pub(super) delegation_enabled: bool,
+    reader: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    prompt_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,8 +73,12 @@ struct AcpActiveTurn {
     project_path: String,
     workspace_path: String,
     message_id: String,
+    interaction_mode: InteractionMode,
+    runtime_mode: RuntimeMode,
     text_part_id: Option<String>,
     reasoning_part_id: Option<String>,
+    text_redactor: super::orchestration_mcp::StreamRedactor,
+    reasoning_redactor: super::orchestration_mcp::StreamRedactor,
 }
 
 impl AcpClient {
@@ -83,9 +90,11 @@ impl AcpClient {
         thread: &ThreadSummary,
     ) -> Result<Self, String> {
         let provider_id = thread.provider_id;
+        provider_id.require_enabled()?;
         let cwd = thread.effective_workspace_path();
         let mut cmd = spawn_cli_command(binary_path, extra_args, cwd).await;
         super::orchestration_mcp::bypass_proxy(&mut cmd);
+        super::binary::isolate_process_group(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -138,6 +147,9 @@ impl AcpClient {
             session_model_config_id: Arc::new(Mutex::new(HashMap::new())),
             session_effort_config_id: Arc::new(Mutex::new(HashMap::new())),
             mcp_http_supported: false,
+            delegation_enabled: thread.allow_agent_delegation,
+            reader: Default::default(),
+            prompt_task: Default::default(),
         };
 
         if let Some(stderr) = stderr {
@@ -166,7 +178,7 @@ impl AcpClient {
         let thread_project = thread.project_path.clone();
         let thread_worktree = thread.workspace_path.clone();
         let cwd_root = cwd.to_string();
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = reader.next_line().await {
                 let trimmed = line.trim();
@@ -249,6 +261,8 @@ impl AcpClient {
             }
         });
 
+        *client.reader.lock().await = Some(reader);
+
         // Handshake
         let init_res = client
             .rpc_call(
@@ -256,8 +270,8 @@ impl AcpClient {
                 json!({
                     "protocolVersion": 1,
                     "clientCapabilities": {
-                        "fs": { "readTextFile": true, "writeTextFile": true },
-                        "terminal": true
+                        "fs": { "readTextFile": true, "writeTextFile": thread.interaction_mode != InteractionMode::Plan },
+                        "terminal": thread.interaction_mode != InteractionMode::Plan
                     },
                     "clientInfo": {
                         "name": "orchestratex",
@@ -265,8 +279,14 @@ impl AcpClient {
                     }
                 }),
             )
-            .await?;
-
+            .await;
+        let init_res = match init_res {
+            Ok(response) => response,
+            Err(error) => {
+                client.kill().await;
+                return Err(error);
+            }
+        };
         client.mcp_http_supported = init_res
             .pointer("/agentCapabilities/mcpCapabilities/http")
             .and_then(Value::as_bool)
@@ -297,31 +317,28 @@ impl AcpClient {
             .map_err(|_| "ACP response channel dropped".to_string())?
     }
 
-    pub fn send_notification(&self, method: &str, params: Value) -> Result<(), String> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        });
-        let line = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
-        self.stdin_tx
-            .send(line)
-            .map_err(|_| "ACP stdin channel closed".to_string())
-    }
-
     pub async fn ensure_session(
         &self,
         store: &ThreadStore,
         app: &AppHandle,
         thread: &AgentThread,
     ) -> Result<String, String> {
-        let registration = if self.mcp_http_supported {
+        if let Some(existing_sid) = &thread.summary.provider_session_id {
+            if self
+                .session_to_local
+                .lock()
+                .await
+                .contains_key(existing_sid)
+            {
+                return Ok(existing_sid.clone());
+            }
+        }
+        let registration = if self.mcp_http_supported && self.delegation_enabled {
             app.state::<super::AgentManagerState>()
                 .orchestration
                 .mcp
                 .register(app, &thread.summary)
-                .await
-                .ok()
+                .await?
         } else {
             None
         };
@@ -330,14 +347,6 @@ impl AcpClient {
         let mcp_servers =
             registration.map_or_else(|| json!([]), |registration| registration.acp_servers());
         if let Some(ref existing_sid) = thread.summary.provider_session_id {
-            let already_mapped = self
-                .session_to_local
-                .lock()
-                .await
-                .contains_key(existing_sid);
-            if already_mapped {
-                return Ok(existing_sid.clone());
-            }
             self.session_to_local
                 .lock()
                 .await
@@ -516,18 +525,11 @@ impl AcpClient {
         let mut applied_plan = false;
         // Apply mode/model/effort if supported
         if let Some(available_modes) = self.session_modes.lock().await.get(&session_id).cloned() {
-            let desired = if thread.summary.interaction_mode == InteractionMode::Plan {
-                available_modes
-                    .iter()
-                    .find(|m| m.to_ascii_lowercase().contains("plan"))
-            } else {
-                available_modes.iter().find(|m| {
-                    matches!(
-                        m.to_ascii_lowercase().as_str(),
-                        "default" | "code" | "accept-edits"
-                    )
-                })
-            };
+            let desired = select_acp_mode(
+                &available_modes,
+                thread.summary.interaction_mode,
+                thread.summary.runtime_mode,
+            );
             if let Some(mode_id) = desired {
                 let result = self
                     .rpc_call(
@@ -651,15 +653,19 @@ impl AcpClient {
                 project_path: thread.summary.project_path.clone(),
                 workspace_path: thread.summary.effective_workspace_path().to_string(),
                 message_id: msg_id.clone(),
+                interaction_mode: thread.summary.interaction_mode,
+                runtime_mode: thread.summary.runtime_mode,
                 text_part_id: None,
                 reasoning_part_id: None,
+                text_redactor: Default::default(),
+                reasoning_redactor: Default::default(),
             },
         );
 
         let client_clone = self.clone();
         let local_tid = thread.summary.id.clone();
         let project_path = thread.summary.project_path.clone();
-        tokio::spawn(async move {
+        let prompt_task = tokio::spawn(async move {
             let result = client_clone
                 .rpc_call(
                     "session/prompt",
@@ -671,13 +677,46 @@ impl AcpClient {
                 .await;
 
             let mut active = client_clone.active_turns.lock().await;
-            if active
+            if !active
                 .get(&session_id)
                 .is_some_and(|turn| turn.message_id == msg_id)
             {
-                active.remove(&session_id);
+                return;
             }
+            let Some(mut turn) = active.remove(&session_id) else {
+                return;
+            };
             drop(active);
+            for (part_id, part_type, tail) in [
+                (turn.text_part_id, "text", turn.text_redactor.finish()),
+                (
+                    turn.reasoning_part_id,
+                    "reasoning",
+                    turn.reasoning_redactor.finish(),
+                ),
+            ] {
+                let Some(part_id) = part_id.filter(|_| !tail.is_empty()) else {
+                    continue;
+                };
+                let _ = store
+                    .mutate_thread_memory(&project_path, &local_tid, |thread| {
+                        ThreadStore::append_delta_in_thread(
+                            thread, &msg_id, &part_id, part_type, &tail,
+                        );
+                    })
+                    .await;
+                let _ = app.emit_to(
+                    "main",
+                    "agent-event",
+                    AgentStreamEvent::PartDelta {
+                        thread_id: local_tid.clone(),
+                        message_id: msg_id.clone(),
+                        part_id,
+                        part_type: part_type.into(),
+                        delta: tail,
+                    },
+                );
+            }
 
             let succeeded = result
                 .as_ref()
@@ -720,11 +759,8 @@ impl AcpClient {
             );
         });
 
+        *self.prompt_task.lock().await = Some(prompt_task);
         Ok(())
-    }
-
-    pub async fn cancel_session(&self, session_id: &str) -> Result<(), String> {
-        self.send_notification("session/cancel", json!({ "sessionId": session_id }))
     }
 
     pub async fn respond_permission(
@@ -803,24 +839,74 @@ impl AcpClient {
     }
 
     pub async fn kill(&self) {
-        let active_terms: Vec<AcpTerminalProcess> = {
-            let mut guard = self.terminals.lock().await;
-            guard.drain().map(|(_, t)| t).collect()
-        };
-        for term in active_terms {
-            if let Some(tx) = term.kill_tx.lock().await.take() {
-                let _ = tx.send(());
-            }
+        if let Some(reader) = self.reader.lock().await.take() {
+            reader.abort();
+            let _ = reader.await;
+        }
+        if let Some(prompt) = self.prompt_task.lock().await.take() {
+            prompt.abort();
+            let _ = prompt.await;
+        }
+        self.active_turns.lock().await.clear();
+        self.pending_rpc.lock().await.clear();
+        let terminals = std::mem::take(&mut *self.terminals.lock().await);
+        for terminal in terminals.into_values() {
+            terminal.stop().await;
         }
         if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.kill().await;
+            super::binary::kill_process_tree(&mut child).await;
         }
     }
+}
+
+impl AcpTerminalProcess {
+    async fn stop(mut self) {
+        if let Some(tx) = self.kill_tx.lock().await.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.exit_rx.wait_for(|code| code.is_some()).await;
+    }
+}
+
+pub(super) fn is_antigravity_path(value: &str) -> bool {
+    value.split(['/', '\\']).any(|part| {
+        let lower = part.to_ascii_lowercase();
+        lower.contains("antigravity")
+            || matches!(lower.as_str(), "agy" | "agy.exe" | "agy.cmd" | "agy.bat")
+    })
+}
+
+fn select_acp_mode(
+    modes: &[String],
+    interaction: InteractionMode,
+    runtime: RuntimeMode,
+) -> Option<&str> {
+    let preferred = match (interaction, runtime) {
+        (InteractionMode::Plan, _) => &["plan"][..],
+        (_, RuntimeMode::ApprovalRequired) => &["default", "ask", "code"][..],
+        (_, RuntimeMode::AutoAcceptEdits) => &["accept-edits", "default", "code"][..],
+        (_, RuntimeMode::FullAccess) => &["bypass-permissions", "default", "code"][..],
+    };
+    preferred.iter().find_map(|desired| {
+        modes
+            .iter()
+            .find(|mode| mode.eq_ignore_ascii_case(desired))
+            .map(String::as_str)
+    })
+}
+
+fn host_approval(turn: Option<&AcpActiveTurn>, is_terminal: bool) -> Result<bool, &'static str> {
+    let turn = turn.ok_or("ACP requests require an active turn for this session.")?;
+    if turn.interaction_mode == InteractionMode::Plan {
+        return Err("Plan mode does not allow file writes or terminal commands.");
+    }
+    Ok(is_terminal || turn.runtime_mode == RuntimeMode::ApprovalRequired)
 }
 
 pub async fn probe_acp(
     provider_id: AgentProviderId,
     custom_config: Option<&ProviderCustomConfig>,
+    cwd: &str,
 ) -> ProviderStatus {
     let (names, default_args, login_cmd, display_name) = match provider_id {
         AgentProviderId::Antigravity => (
@@ -844,6 +930,7 @@ pub async fn probe_acp(
                 return ProviderStatus {
                     id: provider_id,
                     name,
+
                     transport: "acp".to_string(),
                     installed: false,
                     binary_path: None,
@@ -879,11 +966,16 @@ pub async fn probe_acp(
         custom_config.and_then(|c| c.binary_path.as_deref())
     };
     let name_refs: Vec<&str> = names.to_vec();
-    let bin_path = find_cli_binary(&name_refs, custom_bin).await;
+    let bin_path = if provider_id.enabled() {
+        find_cli_binary(&name_refs, custom_bin).await
+    } else {
+        None
+    };
     let Some(bin_path) = bin_path else {
         return ProviderStatus {
             id: provider_id,
             name: display_name,
+
             transport: "acp".to_string(),
             installed: false,
             binary_path: None,
@@ -937,7 +1029,7 @@ pub async fn probe_acp(
     }
 
     // Quick ACP probe for init + session/list auth verification
-    if let Ok((init_res, list_res)) = probe_acp_stdio(&bin_path, &default_args).await {
+    if let Ok((init_res, list_res)) = probe_acp_stdio(&bin_path, &default_args, cwd).await {
         if version.is_none() {
             version = init_res
                 .get("agentInfo")
@@ -1001,8 +1093,10 @@ pub async fn probe_acp(
 async fn probe_acp_stdio(
     bin_path: &str,
     args: &[String],
+    cwd: &str,
 ) -> Result<(Value, Result<Value, String>), String> {
-    let mut cmd = spawn_cli_command(bin_path, args, "").await;
+    let mut cmd = spawn_cli_command(bin_path, args, cwd).await;
+    super::binary::isolate_process_group(&mut cmd);
     cmd.kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1073,7 +1167,7 @@ async fn probe_acp_stdio(
     })
     .await;
 
-    let _ = child.kill().await;
+    super::binary::kill_process_tree(&mut child).await;
     probe_res.map_err(|_| "ACP probe timed out".to_string())??;
     Ok((init_res, list_res))
 }
@@ -1118,12 +1212,20 @@ async fn handle_acp_session_update(
                         .text_part_id
                         .get_or_insert_with(|| format!("txt_{}", turn.message_id))
                         .clone();
-                    Some((turn.project_path.clone(), turn.message_id.clone(), pid))
+                    let chunk = turn.text_redactor.push(&chunk_text);
+                    (!chunk.is_empty()).then(|| {
+                        (
+                            turn.project_path.clone(),
+                            turn.message_id.clone(),
+                            pid,
+                            chunk,
+                        )
+                    })
                 } else {
                     None
                 }
             };
-            if let Some((project_path, msg_id, part_id)) = turn_info {
+            if let Some((project_path, msg_id, part_id, chunk_text)) = turn_info {
                 let _ = store
                     .mutate_thread_memory(&project_path, &local_tid, |t| {
                         ThreadStore::append_delta_in_thread(
@@ -1160,12 +1262,20 @@ async fn handle_acp_session_update(
                         .reasoning_part_id
                         .get_or_insert_with(|| format!("thk_{}", turn.message_id))
                         .clone();
-                    Some((turn.project_path.clone(), turn.message_id.clone(), pid))
+                    let chunk = turn.reasoning_redactor.push(&chunk_text);
+                    (!chunk.is_empty()).then(|| {
+                        (
+                            turn.project_path.clone(),
+                            turn.message_id.clone(),
+                            pid,
+                            chunk,
+                        )
+                    })
                 } else {
                     None
                 }
             };
-            if let Some((project_path, msg_id, part_id)) = turn_info {
+            if let Some((project_path, msg_id, part_id, chunk_text)) = turn_info {
                 let _ = store
                     .mutate_thread_memory(&project_path, &local_tid, |t| {
                         ThreadStore::append_delta_in_thread(
@@ -1360,6 +1470,24 @@ async fn handle_acp_agent_request(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let active_turn = active_turns.lock().await.get(session_id_param).cloned();
+    let project_state = app.state::<std::sync::Mutex<crate::commands::fs::ProjectState>>();
+    if active_turn.is_none()
+        || crate::commands::fs::require_open_project(&project_state, thread_project).is_err()
+    {
+        send_rpc_error(
+            stdin_tx,
+            rpc_id,
+            -32000,
+            "ACP requests require an active turn in the open project.",
+        );
+        return;
+    }
+    if matches!(method, "fs/write_text_file" | "terminal/create") {
+        if let Err(error) = host_approval(active_turn.as_ref(), method == "terminal/create") {
+            send_rpc_error(stdin_tx, rpc_id, -32000, error);
+            return;
+        }
+    }
     let project_root = active_turn
         .as_ref()
         .map_or(project_root, |turn| turn.workspace_path.as_str());
@@ -1396,6 +1524,14 @@ async fn handle_acp_agent_request(
                 .and_then(|v| v.as_str())
                 .unwrap_or("tool")
                 .to_string();
+            if active_turn
+                .as_ref()
+                .is_some_and(|turn| turn.interaction_mode == InteractionMode::Plan)
+                && !matches!(tool_name.as_str(), "read" | "search" | "think")
+            {
+                send_rpc_ok(stdin_tx, rpc_id, json!({"outcome":{"outcome":"cancelled"}}));
+                return;
+            }
             let raw_input = tool_call
                 .get("rawInput")
                 .cloned()
@@ -1517,9 +1653,59 @@ async fn handle_acp_agent_request(
                 send_rpc_error(stdin_tx, rpc_id, -32602, "Missing content");
                 return;
             };
+            let Some(turn) = active_turn.as_ref() else {
+                return;
+            };
+            let resolved = match validate_acp_path(path_str, project_root).await {
+                Ok(path) => path,
+                Err(error) => {
+                    send_rpc_error(stdin_tx, rpc_id, -32000, &error);
+                    return;
+                }
+            };
+            let preview: String = content.chars().take(1200).collect();
+            let omitted = if preview.len() < content.len() {
+                " (preview)"
+            } else {
+                ""
+            };
+            if host_approval(Some(turn), false) == Ok(true)
+                && !approve_host_action(
+                    app,
+                    "Approve ACP file write",
+                    "An ACP agent is requesting permission to write a file.",
+                    &[
+                        &format!("File: {resolved:?}"),
+                        &format!("New contents{omitted}, {} bytes:\n{preview}", content.len()),
+                    ],
+                )
+                .await
+            {
+                send_rpc_error(stdin_tx, rpc_id, -32000, "File write was declined.");
+                return;
+            }
+            let manager = app.state::<super::AgentManagerState>();
+            let Ok(_lifecycle) = manager.lifecycle.try_read() else {
+                send_rpc_error(stdin_tx, rpc_id, -32000, "The ACP turn was stopped.");
+                return;
+            };
+            let live = active_turns.lock().await;
+            if !live
+                .get(session_id_param)
+                .is_some_and(|active| active.message_id == turn.message_id)
+                || validate_acp_path(path_str, project_root).await.as_ref() != Ok(&resolved)
+            {
+                send_rpc_error(
+                    stdin_tx,
+                    rpc_id,
+                    -32000,
+                    "The ACP turn or file changed during approval.",
+                );
+                return;
+            }
             match write_acp_file(path_str, project_root, content).await {
                 Ok((path, old_text)) => {
-                    if let Some(turn) = active_turn {
+                    {
                         let id = format!("acp_write_{}", uuid::Uuid::new_v4());
                         let part = AgentPart::Tool {
                             id: id.clone(),
@@ -1535,6 +1721,7 @@ async fn handle_acp_agent_request(
                             file_path: path,
                             diff: None,
                             parent_tool_call_id: None,
+                            orchestration_audit: false,
                         };
                         let _ = store
                             .mutate_thread(&turn.project_path, &turn.local_thread_id, |thread| {
@@ -1573,19 +1760,68 @@ async fn handle_acp_agent_request(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("");
-            match spawn_acp_terminal(
-                command_str,
-                &args,
-                requested_cwd,
-                project_root,
+            let approved_cwd = match validate_acp_terminal_cwd(
                 store,
                 thread_id,
+                requested_cwd,
+                project_root,
                 thread_project,
                 thread_worktree,
-                |cwd| request_acp_terminal_approval(app, command_str, &args, cwd),
             )
             .await
             {
+                Ok(path) => path,
+                Err(error) => {
+                    send_rpc_error(stdin_tx, rpc_id, -32000, &error);
+                    return;
+                }
+            };
+            let approved =
+                match request_acp_terminal_approval(app, command_str, &args, &approved_cwd) {
+                    Ok(reply) => {
+                        timeout(Duration::from_secs(60), reply)
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            == Some(MessageDialogResult::Custom(ALLOW_ACP_TERMINAL.into()))
+                    }
+                    Err(_) => false,
+                };
+            if !approved {
+                send_rpc_error(stdin_tx, rpc_id, -32000, "Terminal command was declined.");
+                return;
+            }
+            let manager = app.state::<super::AgentManagerState>();
+            let Ok(_lifecycle) = manager.lifecycle.try_read() else {
+                send_rpc_error(stdin_tx, rpc_id, -32000, "The ACP turn was stopped.");
+                return;
+            };
+            let live = active_turns.lock().await;
+            if !live
+                .get(session_id_param)
+                .zip(active_turn.as_ref())
+                .is_some_and(|(active, original)| active.message_id == original.message_id)
+                || validate_acp_terminal_cwd(
+                    store,
+                    thread_id,
+                    requested_cwd,
+                    project_root,
+                    thread_project,
+                    thread_worktree,
+                )
+                .await
+                .as_ref()
+                    != Ok(&approved_cwd)
+            {
+                send_rpc_error(
+                    stdin_tx,
+                    rpc_id,
+                    -32000,
+                    "The ACP turn or working directory changed during approval.",
+                );
+                return;
+            }
+            match spawn_terminal_process(command_str, &args, &approved_cwd).await {
                 Ok(mut child) => {
                     let tid = uuid::Uuid::new_v4().to_string();
                     let out_buf = Arc::new(Mutex::new(String::new()));
@@ -1635,16 +1871,21 @@ async fn handle_acp_agent_request(
                     // Exclusive ownership of `child` inside the wait task eliminates
                     // mutex deadlocks between `wait()` and `terminal/kill`.
                     tokio::spawn(async move {
+                        #[cfg(unix)]
+                        let group = child.id();
                         let code = tokio::select! {
                             status = child.wait() => {
                                 status.ok().and_then(|s| s.code()).unwrap_or(0)
                             }
                             _ = &mut kill_rx => {
-                                let _ = child.kill().await;
-                                let _ = child.wait().await;
+                                super::binary::kill_process_tree(&mut child).await;
                                 -1
                             }
                         };
+                        #[cfg(unix)]
+                        if let Some(group) = group {
+                            super::binary::kill_process_group(group);
+                        }
                         let _ = exit_tx.send(Some(code));
                     });
 
@@ -1746,10 +1987,9 @@ async fn handle_acp_agent_request(
                 .get("terminalId")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if let Some(term) = terminals.lock().await.remove(tid) {
-                if let Some(tx) = term.kill_tx.lock().await.take() {
-                    let _ = tx.send(());
-                }
+            let terminal = terminals.lock().await.remove(tid);
+            if let Some(terminal) = terminal {
+                terminal.stop().await;
             }
             send_rpc_ok(stdin_tx, rpc_id, json!({}));
         }
@@ -1897,6 +2137,7 @@ async fn validate_acp_terminal_cwd(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 async fn spawn_acp_terminal(
     command: &str,
     args: &[String],
@@ -1922,7 +2163,6 @@ async fn spawn_acp_terminal(
         return Err("Terminal command was declined".into());
     }
 
-    let mut cmd = spawn_cli_command(command, args, "").await;
     if validate_acp_terminal_cwd(
         store,
         thread_id,
@@ -1937,13 +2177,42 @@ async fn spawn_acp_terminal(
     {
         return Err("Terminal working directory changed".into());
     }
-    cmd.current_dir(&cwd)
+    spawn_terminal_process(command, args, &cwd).await
+}
+
+async fn spawn_terminal_process(
+    command: &str,
+    args: &[String],
+    cwd: &Path,
+) -> Result<Child, String> {
+    let mut cmd = spawn_cli_command(command, args, "").await;
+    super::binary::isolate_process_group(&mut cmd);
+    cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| e.to_string())
+}
+
+async fn approve_host_action(app: &AppHandle, title: &str, prompt: &str, details: &[&str]) -> bool {
+    let Ok(dialog) = approval_dialog(app, prompt, details) else {
+        return false;
+    };
+    let (send, receive) = oneshot::channel();
+    dialog
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNo)
+        .show(move |approved| {
+            let _ = send.send(approved);
+        });
+    timeout(Duration::from_secs(60), receive)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        == Some(true)
 }
 
 fn request_acp_terminal_approval(
@@ -2161,6 +2430,7 @@ pub fn parse_acp_tool_call(update: &Value) -> Option<AgentPart> {
         file_path,
         diff,
         parent_tool_call_id: None,
+        orchestration_audit: false,
     })
 }
 
@@ -2312,6 +2582,65 @@ mod tests {
     use super::*;
     use crate::commands::agent::types::RuntimeMode;
 
+    #[test]
+    fn host_permissions_require_live_turns_and_preserve_runtime_ceiling() {
+        assert!(host_approval(None, false).is_err());
+        assert!(host_approval(None, true).is_err());
+        let mut turn = AcpActiveTurn {
+            local_thread_id: "child".into(),
+            project_path: "/paper".into(),
+            workspace_path: "/paper".into(),
+            message_id: "turn".into(),
+            interaction_mode: InteractionMode::Plan,
+            runtime_mode: RuntimeMode::FullAccess,
+            text_part_id: None,
+            reasoning_part_id: None,
+            text_redactor: Default::default(),
+            reasoning_redactor: Default::default(),
+        };
+        assert!(host_approval(Some(&turn), false).is_err());
+        assert!(host_approval(Some(&turn), true).is_err());
+        turn.interaction_mode = InteractionMode::Default;
+        turn.runtime_mode = RuntimeMode::ApprovalRequired;
+        assert_eq!(host_approval(Some(&turn), false), Ok(true));
+        turn.runtime_mode = RuntimeMode::AutoAcceptEdits;
+        assert_eq!(host_approval(Some(&turn), false), Ok(false));
+        assert_eq!(host_approval(Some(&turn), true), Ok(true));
+        let modes = ["accept-edits", "plan", "default"].map(str::to_owned);
+        assert_eq!(
+            select_acp_mode(
+                &modes,
+                InteractionMode::Default,
+                RuntimeMode::ApprovalRequired
+            ),
+            Some("default")
+        );
+        assert_eq!(
+            select_acp_mode(
+                &modes,
+                InteractionMode::Default,
+                RuntimeMode::AutoAcceptEdits
+            ),
+            Some("accept-edits")
+        );
+        assert_eq!(
+            select_acp_mode(&modes, InteractionMode::Plan, RuntimeMode::FullAccess),
+            Some("plan")
+        );
+    }
+
+    #[test]
+    fn identifies_antigravity_executable_paths() {
+        for path in [
+            "/tools/Antigravity/adapter",
+            "/opt/bin/agy",
+            "C:\\tools\\AGY.EXE",
+        ] {
+            assert!(is_antigravity_path(path));
+        }
+        assert!(!is_antigravity_path("/tools/agp"));
+    }
+
     #[tokio::test]
     async fn acp_write_rejects_parent_components_after_missing_directory() {
         let project = tempfile::tempdir().unwrap();
@@ -2361,7 +2690,7 @@ mod tests {
         let thread = store
             .create_thread(
                 project_path.to_string(),
-                AgentProviderId::Antigravity,
+                AgentProviderId::Codex,
                 None,
                 None,
                 InteractionMode::Default,

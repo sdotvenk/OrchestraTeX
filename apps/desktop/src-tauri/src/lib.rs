@@ -252,7 +252,10 @@ pub fn run() {
             let proposals = app_handle.state::<commands::proposal_scratch::ProposalPreviews>();
             tauri::async_runtime::block_on(async {
                 tokio::join!(
-                    state.shutdown_all(),
+                    async {
+                        let _lifecycle = state.lifecycle.write().await;
+                        state.shutdown_all(app_handle).await;
+                    },
                     latex.shutdown(),
                     texpresso.shutdown(),
                     proposals.clear()

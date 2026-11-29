@@ -7,11 +7,20 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct AuditEntry {
+    pub parent: String,
+    pub tool: String,
+    pub message: AgentMessage,
+    pub result: Option<Result<serde_json::Value, String>>,
+}
+
 pub struct ThreadStore {
     root_dir: PathBuf,
     /// Per-project in-memory cache of threads keyed by `project_storage_key(project_path)`.
     /// Avoids full-file disk reads/writes on high-frequency streaming deltas.
     cache: Mutex<HashMap<String, Vec<AgentThread>>>,
+    disabled_threads: Mutex<HashMap<String, Vec<serde_json::Value>>>,
     io_lock: Mutex<()>,
 }
 
@@ -20,6 +29,7 @@ impl ThreadStore {
         Self {
             root_dir,
             cache: Mutex::new(HashMap::new()),
+            disabled_threads: Mutex::new(HashMap::new()),
             io_lock: Mutex::new(()),
         }
     }
@@ -27,6 +37,138 @@ impl ThreadStore {
     fn project_file(&self, project_path: &str) -> PathBuf {
         self.root_dir
             .join(format!("{}.json", project_storage_key(project_path)))
+    }
+
+    fn audit_root(&self, project: &str) -> PathBuf {
+        self.root_dir
+            .join("orchestration")
+            .join(project_storage_key(project))
+    }
+
+    pub(super) async fn begin_audit(
+        &self,
+        project: &str,
+        root: &str,
+        entry: &AuditEntry,
+    ) -> Result<Option<AuditEntry>, String> {
+        // The orchestration policy mutex serializes reservations for the project.
+        let dir = self.audit_root(project).join(project_storage_key(root));
+        for suffix in [".json", ".cancel.json"] {
+            let path = dir.join(format!("{}{suffix}", entry.message.id));
+            match tokio::fs::read(&path).await {
+                Ok(raw) => {
+                    return serde_json::from_slice(&raw)
+                        .map(Some)
+                        .map_err(|e| e.to_string())
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut files = tokio::fs::read_dir(dir).await.map_err(|e| e.to_string())?;
+        let mut work = 0;
+        let mut controls = 0;
+        while let Some(file) = files.next_entry().await.map_err(|e| e.to_string())? {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with(".cancel.json") {
+                controls += 1;
+            } else if name.ends_with(".json") {
+                work += 1;
+            }
+        }
+        if (entry.tool == "cancel" && controls >= 16)
+            || (entry.tool != "cancel" && work >= super::orchestration::MAX_ROOT_OPERATIONS)
+        {
+            return Err("This delegation tree has reached its lifetime operation limit.".into());
+        }
+        self.complete_audit(project, root, entry).await?;
+        Ok(None)
+    }
+
+    pub(super) async fn complete_audit(
+        &self,
+        project: &str,
+        root: &str,
+        entry: &AuditEntry,
+    ) -> Result<(), String> {
+        let _io = self.io_lock.lock().await;
+        let dir = self.audit_root(project).join(project_storage_key(root));
+        let suffix = if entry.tool == "cancel" {
+            ".cancel.json"
+        } else {
+            ".json"
+        };
+        let path = dir.join(format!("{}{suffix}", entry.message.id));
+        let temp = dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut value = serde_json::to_value(entry).map_err(|e| e.to_string())?;
+        super::orchestration_mcp::redact_values(&mut value);
+        let bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+        let written = async {
+            use tokio::io::AsyncWriteExt;
+            let mut file = tokio::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temp)
+                .await?;
+            file.write_all(&bytes).await?;
+            file.sync_all().await?;
+            drop(file);
+            tokio::fs::rename(&temp, path).await
+        }
+        .await;
+        if let Err(error) = written {
+            let _ = tokio::fs::remove_file(temp).await;
+            return Err(error.to_string());
+        }
+        let key = project_storage_key(project);
+        let mut cache = self.cache.lock().await;
+        if let Some(thread) = cache
+            .get_mut(&key)
+            .and_then(|threads| threads.iter_mut().find(|t| t.summary.id == entry.parent))
+        {
+            upsert_audit_message(thread, entry.message.clone());
+        }
+        Ok(())
+    }
+
+    async fn load_audits(&self, project: &str, threads: &mut [AgentThread]) -> Result<(), String> {
+        let mut roots = match tokio::fs::read_dir(self.audit_root(project)).await {
+            Ok(roots) => roots,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut entries = Vec::new();
+        while let Some(root) = roots.next_entry().await.map_err(|e| e.to_string())? {
+            if !root.file_type().await.map_err(|e| e.to_string())?.is_dir() {
+                continue;
+            }
+            let mut files = tokio::fs::read_dir(root.path())
+                .await
+                .map_err(|e| e.to_string())?;
+            while let Some(file) = files.next_entry().await.map_err(|e| e.to_string())? {
+                if !file.path().extension().is_some_and(|ext| ext == "json") {
+                    continue;
+                }
+                let raw = tokio::fs::read(file.path())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let entry =
+                    serde_json::from_slice::<AuditEntry>(&raw).map_err(|e| e.to_string())?;
+                entries.push(entry);
+            }
+        }
+        entries.sort_by_key(|entry| entry.message.created_at);
+        for mut entry in entries {
+            if let Some(thread) = threads.iter_mut().find(|t| t.summary.id == entry.parent) {
+                finish_abandoned_audit(&mut entry.message);
+                upsert_audit_message(thread, entry.message);
+            }
+        }
+        Ok(())
     }
 
     pub fn worktrees_dir(&self, project_path: &str) -> PathBuf {
@@ -65,9 +207,25 @@ impl ThreadStore {
         if raw.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let mut threads: Vec<AgentThread> = serde_json::from_str(&raw)
-            .map_err(|e| format!("Failed to parse thread store: {}", e))?;
+        let records: Vec<serde_json::Value> =
+            serde_json::from_str(&raw).map_err(|e| format!("Failed to parse thread store: {e}"))?;
+        let (disabled, visible): (Vec<_>, Vec<_>) = records.into_iter().partition(|record| {
+            record
+                .pointer("/summary/providerId")
+                .and_then(|provider| {
+                    serde_json::from_value::<AgentProviderId>(provider.clone()).ok()
+                })
+                .is_some_and(|provider| !provider.enabled())
+        });
+        self.disabled_threads
+            .lock()
+            .await
+            .insert(project_storage_key(project_path), disabled);
+        let mut threads: Vec<AgentThread> =
+            serde_json::from_value(serde_json::Value::Array(visible))
+                .map_err(|e| format!("Failed to parse thread store: {e}"))?;
         reset_abandoned_turns(&mut threads);
+        self.load_audits(project_path, &mut threads).await?;
         Ok(threads)
     }
 
@@ -100,8 +258,22 @@ impl ThreadStore {
         ));
         // Compact JSON serialization is significantly faster and smaller than pretty JSON
         // when threads contain long transcripts or image attachments.
-        let json = serde_json::to_vec(threads)
-            .map_err(|e| format!("Failed to serialize threads: {}", e))?;
+        let mut value = serde_json::to_value(threads)
+            .map_err(|e| format!("Failed to serialize threads: {e}"))?;
+        super::orchestration_mcp::redact_values(&mut value);
+        let serde_json::Value::Array(mut records) = value else {
+            return Err("Expected a thread record list.".into());
+        };
+        if let Some(disabled) = self
+            .disabled_threads
+            .lock()
+            .await
+            .get(&project_storage_key(project_path))
+        {
+            records.extend(disabled.iter().cloned());
+        }
+        let json = serde_json::to_vec(&records)
+            .map_err(|e| format!("Failed to serialize threads: {e}"))?;
         tokio::fs::write(&tmp, json)
             .await
             .map_err(|e| format!("Failed to write temp thread store: {}", e))?;
@@ -153,6 +325,49 @@ impl ThreadStore {
             .map(|entry| entry.summary.clone()))
     }
 
+    pub(super) async fn get_thread_status(
+        &self,
+        project: &str,
+        id: &str,
+    ) -> Result<Option<(ThreadSummary, Option<&'static str>)>, String> {
+        let mut cache = self.cache.lock().await;
+        let key = self.ensure_loaded_in_cache(project, &mut cache).await?;
+        Ok(cache
+            .get(&key)
+            .and_then(|threads| threads.iter().find(|t| t.summary.id == id))
+            .map(|thread| {
+                (
+                    thread.summary.clone(),
+                    thread
+                        .pending_interaction
+                        .as_ref()
+                        .map(super::orchestration::pending_kind),
+                )
+            }))
+    }
+
+    pub(super) async fn active_turn_id(
+        &self,
+        project: &str,
+        id: &str,
+    ) -> Result<Option<String>, String> {
+        let mut cache = self.cache.lock().await;
+        let key = self.ensure_loaded_in_cache(project, &mut cache).await?;
+        Ok(cache
+            .get(&key)
+            .and_then(|threads| {
+                threads.iter().find(|t| {
+                    t.summary.id == id && super::orchestration::is_active(&t.summary.status)
+                })
+            })
+            .and_then(|thread| {
+                thread.messages.iter().rev().find(|message| {
+                    message.role == "user" && message.display_label.as_deref() != Some("Steer")
+                })
+            })
+            .map(|message| message.id.clone()))
+    }
+
     pub async fn get_thread_model(&self, project_path: &str, thread_id: &str) -> Option<String> {
         let mut cache = self.cache.lock().await;
         let key = self
@@ -195,7 +410,10 @@ impl ThreadStore {
             }
             if let Ok(raw) = tokio::fs::read_to_string(&path).await {
                 if let Ok(threads) = serde_json::from_str::<Vec<AgentThread>>(&raw) {
-                    if let Some(found) = threads.into_iter().find(|t| t.summary.id == thread_id) {
+                    if let Some(found) = threads
+                        .into_iter()
+                        .find(|t| t.summary.id == thread_id && t.summary.provider_id.enabled())
+                    {
                         return Ok(Some(found));
                     }
                 }
@@ -205,6 +423,7 @@ impl ThreadStore {
     }
 
     pub async fn save_thread(&self, thread: AgentThread) -> Result<(), String> {
+        thread.summary.provider_id.require_enabled()?;
         let _guard = self.io_lock.lock().await;
         let project_path = thread.summary.project_path.clone();
         let snapshot = {
@@ -370,6 +589,33 @@ impl ThreadStore {
         title: Option<String>,
         parent: Option<&ThreadSummary>,
     ) -> Result<AgentThread, String> {
+        self.create_thread_with_status(
+            project_path,
+            provider_id,
+            model,
+            reasoning_effort,
+            interaction_mode,
+            runtime_mode,
+            title,
+            parent,
+            "idle",
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn create_thread_with_status(
+        &self,
+        project_path: String,
+        provider_id: AgentProviderId,
+        model: Option<String>,
+        reasoning_effort: Option<String>,
+        interaction_mode: InteractionMode,
+        runtime_mode: RuntimeMode,
+        title: Option<String>,
+        parent: Option<&ThreadSummary>,
+        status: &str,
+    ) -> Result<AgentThread, String> {
         let now = now_millis();
         let thread = AgentThread {
             full_access_approved: runtime_mode == RuntimeMode::FullAccess,
@@ -389,8 +635,8 @@ impl ThreadStore {
                 updated_at: now,
                 message_count: 0,
                 last_preview: None,
-                status: "idle".to_string(),
-                allow_agent_delegation: parent.is_none_or(|parent| parent.allow_agent_delegation),
+                status: status.into(),
+                allow_agent_delegation: false,
                 last_turn_cancelled: false,
                 queued_agent_turns: 0,
                 agent_delegation_supported: None,
@@ -425,10 +671,7 @@ impl ThreadStore {
             let threads = cache.entry(key).or_default();
             let mut claimed = Vec::new();
             for t in threads.iter_mut() {
-                if t.summary.archived
-                    || t.summary.status == "running"
-                    || t.summary.status == "waiting_input"
-                {
+                if t.summary.archived || super::orchestration::is_active(&t.summary.status) {
                     continue;
                 }
                 let Some(sched) = t.summary.schedule.as_mut() else {
@@ -555,14 +798,56 @@ impl ThreadStore {
     }
 }
 
+fn upsert_audit_message(thread: &mut AgentThread, message: AgentMessage) {
+    if let Some(current) = thread
+        .messages
+        .iter_mut()
+        .find(|existing| existing.id == message.id && existing.role == "tool")
+    {
+        *current = message;
+    } else {
+        let at = thread
+            .messages
+            .partition_point(|existing| existing.created_at <= message.created_at);
+        thread.messages.insert(at, message);
+    }
+    thread.summary.message_count = thread.messages.len();
+}
+
+fn finish_abandoned_audit(message: &mut AgentMessage) {
+    if message.role != "tool" || message.display_label.as_deref() != Some("Agent orchestration") {
+        return;
+    }
+    for part in &mut message.parts {
+        if let AgentPart::Tool {
+            tool,
+            status,
+            error,
+            orchestration_audit,
+            ..
+        } = part
+        {
+            if tool.starts_with("delegation.") {
+                *orchestration_audit = true;
+                if status == "running" {
+                    *status = "error".into();
+                    *error = Some("Interrupted. The operation outcome is unknown.".into());
+                    message.completed_at = Some(now_millis());
+                }
+            }
+        }
+    }
+}
+
 fn reset_abandoned_turns(threads: &mut [AgentThread]) {
     for thread in threads {
+        thread.messages.iter_mut().for_each(finish_abandoned_audit);
         thread.summary.queued_agent_turns = 0;
         if thread.summary.runtime_mode == RuntimeMode::FullAccess && !thread.full_access_approved {
             thread.summary.runtime_mode = RuntimeMode::ApprovalRequired;
             thread.summary.provider_session_id = None;
         }
-        if matches!(thread.summary.status.as_str(), "running" | "waiting_input") {
+        if super::orchestration::is_active(&thread.summary.status) {
             thread.summary.status = "error".into();
             thread.pending_interaction = None;
         }
@@ -595,6 +880,104 @@ pub fn project_storage_key(project_path: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn disabled_provider_threads_remain_in_storage_without_resuming_or_scheduling() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path().into());
+        let project = "/paper";
+        let enabled = store
+            .create_thread(
+                project.into(),
+                AgentProviderId::Claude,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::ApprovalRequired,
+                None,
+            )
+            .await
+            .unwrap();
+        let mut legacy = serde_json::to_value(&enabled).unwrap();
+        legacy["summary"]["id"] = serde_json::json!("legacy-acp");
+        legacy["summary"]["providerId"] = serde_json::json!("custom-acp");
+        legacy["summary"]["status"] = serde_json::json!("running");
+        legacy["summary"]["schedule"] = serde_json::json!({"runAt":0,"prompt":"Review citations"});
+        legacy["legacyField"] = serde_json::json!("must survive intact");
+        let path = store.project_file(project);
+        tokio::fs::write(
+            &path,
+            serde_json::to_vec(&[serde_json::to_value(&enabled).unwrap(), legacy.clone()]).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let store = ThreadStore::new(dir.path().into());
+        assert_eq!(store.list_threads(project).await.unwrap().len(), 1);
+        assert!(store
+            .get_thread(project, "legacy-acp")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .claim_due_schedules(project, 1)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .create_thread(
+                project.into(),
+                AgentProviderId::Antigravity,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::ApprovalRequired,
+                None
+            )
+            .await
+            .is_err());
+        store
+            .mutate_thread(project, &enabled.summary.id, |thread| {
+                thread.summary.pinned = true
+            })
+            .await
+            .unwrap();
+        let saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&tokio::fs::read(path).await.unwrap()).unwrap();
+        assert!(saved.contains(&legacy));
+    }
+
+    #[tokio::test]
+    async fn new_legacy_and_scheduled_threads_require_delegation_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path().into());
+        let thread = store
+            .create_thread(
+                "/paper".into(),
+                AgentProviderId::Codex,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::ApprovalRequired,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!thread.summary.allow_agent_delegation);
+        let mut legacy = serde_json::to_value(&thread.summary).unwrap();
+        let fields = legacy.as_object_mut().unwrap();
+        fields.remove("delegationOptIn");
+        fields.insert("allowAgentDelegation".into(), serde_json::json!(true));
+        fields.insert(
+            "schedule".into(),
+            serde_json::json!({
+                "prompt": "Review citations", "runAt": 10
+            }),
+        );
+        let migrated = serde_json::from_value::<ThreadSummary>(legacy).unwrap();
+        assert!(!migrated.allow_agent_delegation);
+        assert!(migrated.schedule.is_some());
+    }
 
     #[tokio::test]
     async fn loading_a_legacy_full_access_thread_requires_reapproval() {

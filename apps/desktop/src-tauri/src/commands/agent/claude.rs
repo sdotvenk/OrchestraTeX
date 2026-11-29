@@ -74,6 +74,8 @@ pub struct ClaudeSessionHandle {
     pending_rpc: Arc<Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>,
     session_config: Arc<Mutex<ClaudeSessionConfig>>,
     pending_turns: Arc<Mutex<VecDeque<PendingClaudeTurn>>>,
+    delegation_configured: Arc<std::sync::atomic::AtomicBool>,
+    reader: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 impl ClaudeSessionHandle {
@@ -124,17 +126,6 @@ impl ClaudeSessionHandle {
         Ok(())
     }
 
-    pub async fn interrupt(&self) -> Result<(), String> {
-        let req = json!({
-            "type": "control_request",
-            "request_id": format!("int_{}", uuid::Uuid::new_v4()),
-            "request": {
-                "subtype": "interrupt"
-            }
-        });
-        self.write_json(&req)
-    }
-
     pub async fn is_compatible_with(&self, summary: &super::types::ThreadSummary) -> bool {
         let current = self.session_config.lock().await.clone();
         current == ClaudeSessionConfig::from_summary(summary)
@@ -155,6 +146,39 @@ impl ClaudeSessionHandle {
                 Err("Timed out waiting for Claude to confirm settings update".to_string())
             }
         }
+    }
+
+    pub(super) async fn configure_delegation(
+        &self,
+        registration: Option<super::orchestration_mcp::Registration>,
+    ) -> bool {
+        let enabled = registration.is_some();
+        if !enabled
+            && !self
+                .delegation_configured
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return false;
+        }
+        let servers = registration
+            .map(|registration| registration.claude_config()["mcpServers"].clone())
+            .unwrap_or_else(|| json!({}));
+        let id = format!("mcp_{}", uuid::Uuid::new_v4());
+        let result = self
+            .send_control_rpc(
+                id.clone(),
+                &json!({
+                    "type": "control_request",
+                    "request_id": id,
+                    "request": {"subtype": "mcp_set_servers", "servers": servers}
+                }),
+            )
+            .await;
+        if result.is_ok() {
+            self.delegation_configured
+                .store(enabled, std::sync::atomic::Ordering::Release);
+        }
+        enabled && result.is_ok()
     }
 
     pub async fn set_model(&self, model: &str) -> Result<(), String> {
@@ -199,21 +223,19 @@ impl ClaudeSessionHandle {
         Ok(())
     }
 
-    pub async fn send_compact(&self) -> Result<(), String> {
-        self.send_turn("/compact", &[], None, None).await
-    }
-
     pub async fn respond_interaction(
         &self,
         interaction_id: &str,
         response: &InteractionResponse,
         runtime_mode: RuntimeMode,
     ) -> Result<(), String> {
-        let pending = {
-            let mut guard = self.pending_controls.lock().await;
-            guard.remove(interaction_id)
-        }
-        .ok_or_else(|| format!("Pending interaction '{}' not found", interaction_id))?;
+        let pending = self
+            .pending_controls
+            .lock()
+            .await
+            .get(interaction_id)
+            .cloned()
+            .ok_or_else(|| format!("Pending interaction '{}' not found", interaction_id))?;
 
         let response_payload = match (&pending.interaction, response) {
             (
@@ -247,16 +269,8 @@ impl ClaudeSessionHandle {
                 InteractionResponse::PlanDecision { approved, feedback },
             ) => {
                 if *approved {
-                    let next_mode =
-                        map_claude_permission_mode(InteractionMode::Default, runtime_mode);
-                    let _ = self.write_json(&json!({
-                        "type": "control_request",
-                        "request_id": format!("pm_{}", uuid::Uuid::new_v4()),
-                        "request": {
-                            "subtype": "set_permission_mode",
-                            "mode": next_mode,
-                        }
-                    }));
+                    self.set_permission_mode(InteractionMode::Default, runtime_mode)
+                        .await?;
                     json!({
                         "behavior": "allow",
                         "updatedInput": pending.original_input,
@@ -307,12 +321,18 @@ impl ClaudeSessionHandle {
                 "response": response_payload,
             }
         });
-        self.write_json(&control_resp)
+        self.write_json(&control_resp)?;
+        self.pending_controls.lock().await.remove(interaction_id);
+        Ok(())
     }
 
     pub async fn kill(&self) {
         if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.kill().await;
+            super::binary::kill_process_tree(&mut child).await;
+        }
+        if let Some(reader) = self.reader.lock().await.take() {
+            reader.abort();
+            let _ = reader.await;
         }
     }
 
@@ -347,6 +367,7 @@ pub async fn probe_claude(
         return ProviderStatus {
             id: AgentProviderId::Claude,
             name: AgentProviderId::Claude.display_name().to_string(),
+
             transport: "cli-stream".to_string(),
             installed: false,
             binary_path: None,
@@ -506,6 +527,7 @@ pub async fn probe_claude(
     ProviderStatus {
         id: AgentProviderId::Claude,
         name: AgentProviderId::Claude.display_name().to_string(),
+
         transport: "cli-stream".to_string(),
         installed: true,
         binary_path: Some(bin_path),
@@ -748,28 +770,10 @@ pub async fn spawn_claude_session(
         args.push(thread.summary.id.clone());
     }
 
-    let registration = app
-        .state::<super::AgentManagerState>()
-        .orchestration
-        .mcp
-        .register(&app, &thread.summary)
-        .await
-        .ok();
-    super::orchestration::update_support(&app, &store, &thread.summary, registration.is_some())
-        .await;
-    if let Some(config) = &registration {
-        args.extend([
-            "--mcp-config".to_string(),
-            config.claude_config().to_string(),
-        ]);
-    }
     let mut cmd =
         spawn_cli_command(&bin_path, &args, thread.summary.effective_workspace_path()).await;
-    if let Some(config) = &registration {
-        let (name, token) = config.claude_env();
-        cmd.env(name, token);
-        super::orchestration_mcp::bypass_proxy(&mut cmd);
-    }
+    super::orchestration_mcp::bypass_proxy(&mut cmd);
+    super::binary::isolate_process_group(&mut cmd);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -831,6 +835,8 @@ pub async fn spawn_claude_session(
         pending_rpc: pending_rpc.clone(),
         session_config,
         pending_turns: pending_turns.clone(),
+        delegation_configured: Default::default(),
+        reader: Default::default(),
     };
 
     // Stderr logger
@@ -865,7 +871,7 @@ pub async fn spawn_claude_session(
     let sessions_out = sessions_map.clone();
     let child_id = child_arc.clone();
 
-    tokio::spawn(async move {
+    let reader = tokio::spawn(async move {
         let mut reader = BufReader::new(stdout).lines();
         let mut active_message_id: Option<String> = None;
         let mut active_blocks: HashMap<usize, ActiveStreamBlock> = HashMap::new();
@@ -1020,13 +1026,13 @@ pub async fn spawn_claude_session(
                                 "text" => {
                                     let pid =
                                         format!("txt_{}_{}_{}", msg_id, current_step_key, idx);
+                                    let mut redactor =
+                                        super::orchestration_mcp::StreamRedactor::default();
                                     let part = AgentPart::Text {
                                         id: pid.clone(),
-                                        text: cb
-                                            .get("text")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("")
-                                            .to_string(),
+                                        text: redactor.push(
+                                            cb.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                                        ),
                                     };
                                     streamed_parts.record(&current_step_key, "text", &pid);
                                     active_blocks.insert(
@@ -1038,6 +1044,7 @@ pub async fn spawn_claude_session(
                                             tool_call_id: None,
                                             json_buf: String::new(),
                                             parent_tool_call_id: parent_tool_use_id.clone(),
+                                            redactor,
                                         },
                                     );
                                     let _ = app_out.emit_to(
@@ -1053,13 +1060,15 @@ pub async fn spawn_claude_session(
                                 "thinking" => {
                                     let pid =
                                         format!("thk_{}_{}_{}", msg_id, current_step_key, idx);
+                                    let mut redactor =
+                                        super::orchestration_mcp::StreamRedactor::default();
                                     let part = AgentPart::Reasoning {
                                         id: pid.clone(),
-                                        text: cb
-                                            .get("thinking")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("")
-                                            .to_string(),
+                                        text: redactor.push(
+                                            cb.get("thinking")
+                                                .and_then(|v| v.as_str())
+                                                .unwrap_or(""),
+                                        ),
                                     };
                                     streamed_parts.record(&current_step_key, "reasoning", &pid);
                                     active_blocks.insert(
@@ -1071,6 +1080,7 @@ pub async fn spawn_claude_session(
                                             tool_call_id: None,
                                             json_buf: String::new(),
                                             parent_tool_call_id: parent_tool_use_id.clone(),
+                                            redactor,
                                         },
                                     );
                                     let _ = app_out.emit_to(
@@ -1113,6 +1123,7 @@ pub async fn spawn_claude_session(
                                         file_path: None,
                                         diff: None,
                                         parent_tool_call_id: parent_tool_use_id.clone(),
+                                        orchestration_audit: false,
                                     };
                                     active_blocks.insert(
                                         idx,
@@ -1123,6 +1134,7 @@ pub async fn spawn_claude_session(
                                             tool_call_id: Some(call_id),
                                             json_buf: String::new(),
                                             parent_tool_call_id: parent_tool_use_id.clone(),
+                                            redactor: Default::default(),
                                         },
                                     );
                                     let _ = app_out.emit_to(
@@ -1152,6 +1164,11 @@ pub async fn spawn_claude_session(
                                         if let Some(txt) =
                                             delta_obj.get("text").and_then(|v| v.as_str())
                                         {
+                                            let filtered = block.redactor.push(txt);
+                                            if filtered.is_empty() {
+                                                continue;
+                                            }
+                                            let txt = filtered.as_str();
                                             let part_id = block.part_id.clone();
                                             let _ = store_out
                                                 .mutate_thread_memory(
@@ -1181,6 +1198,11 @@ pub async fn spawn_claude_session(
                                         if let Some(txt) =
                                             delta_obj.get("thinking").and_then(|v| v.as_str())
                                         {
+                                            let filtered = block.redactor.push(txt);
+                                            if filtered.is_empty() {
+                                                continue;
+                                            }
+                                            let txt = filtered.as_str();
                                             let part_id = block.part_id.clone();
                                             let _ = store_out
                                                 .mutate_thread_memory(
@@ -1224,11 +1246,37 @@ pub async fn spawn_claude_session(
                         "content_block_stop" => {
                             let idx =
                                 ev.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                            if let Some(block) = active_blocks.remove(&idx) {
+                            if let Some(mut block) = active_blocks.remove(&idx) {
+                                let tail = block.redactor.finish();
+                                if !tail.is_empty() {
+                                    let _ = store_out
+                                        .mutate_thread_memory(&project_path, &thread_id, |t| {
+                                            ThreadStore::append_delta_in_thread(
+                                                t,
+                                                &msg_id,
+                                                &block.part_id,
+                                                &block.kind,
+                                                &tail,
+                                            );
+                                        })
+                                        .await;
+                                    let _ = app_out.emit_to(
+                                        "main",
+                                        "agent-event",
+                                        AgentStreamEvent::PartDelta {
+                                            thread_id: thread_id.clone(),
+                                            message_id: msg_id.clone(),
+                                            part_id: block.part_id.clone(),
+                                            part_type: block.kind.clone(),
+                                            delta: tail,
+                                        },
+                                    );
+                                }
                                 if block.kind == "tool" && !block.json_buf.is_empty() {
-                                    if let Ok(parsed_input) =
+                                    if let Ok(mut parsed_input) =
                                         serde_json::from_str::<Value>(&block.json_buf)
                                     {
+                                        super::orchestration_mcp::redact_values(&mut parsed_input);
                                         let tool_name = block
                                             .tool_name
                                             .clone()
@@ -1270,6 +1318,7 @@ pub async fn spawn_claude_session(
                                             file_path,
                                             diff: None,
                                             parent_tool_call_id: block.parent_tool_call_id,
+                                            orchestration_audit: false,
                                         };
                                         let _ = store_out
                                             .mutate_thread(&project_path, &thread_id, |t| {
@@ -1419,6 +1468,7 @@ pub async fn spawn_claude_session(
                                             file_path,
                                             diff: None,
                                             parent_tool_call_id: parent_tool_use_id.clone(),
+                                            orchestration_audit: false,
                                         });
                                     }
                                     _ => {}
@@ -1546,6 +1596,7 @@ pub async fn spawn_claude_session(
                                         error: if is_err { Some(out_text) } else { None },
                                         file_path: file_path.clone(),
                                         diff: None,
+                                        orchestration_audit: false,
                                         parent_tool_call_id: val
                                             .get("parent_tool_use_id")
                                             .and_then(|v| v.as_str())
@@ -1851,6 +1902,7 @@ pub async fn spawn_claude_session(
         }
     });
 
+    *handle.reader.lock().await = Some(reader);
     Ok(handle)
 }
 
@@ -1901,6 +1953,7 @@ struct ActiveStreamBlock {
     tool_call_id: Option<String>,
     json_buf: String,
     parent_tool_call_id: Option<String>,
+    redactor: super::orchestration_mcp::StreamRedactor,
 }
 
 async fn ensure_active_assistant_message(

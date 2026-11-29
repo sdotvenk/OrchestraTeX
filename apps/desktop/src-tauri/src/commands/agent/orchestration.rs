@@ -1,4 +1,6 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -10,25 +12,29 @@ use super::delegation::{self, ChildStatus, DelegateTask};
 use super::store::ThreadStore;
 use super::types::{
     now_millis, AgentMessage, AgentPart, AgentProviderId, AgentStreamEvent, AgentThread,
-    PendingInteraction, ThreadLineageKind, ThreadSummary,
+    PendingInteraction, ThreadLineageKind, ThreadSummary, ENABLED_PROVIDERS,
 };
-use super::{agent_interrupt_turn, agent_steer_turn, AgentManagerState};
+use super::{steer_turn, stop_turn, AgentManagerState};
 
 const MAX_DEPTH: usize = 3;
 const MAX_CHILDREN: usize = 8;
 const MAX_CONCURRENT: usize = 4;
+const MAX_DESCENDANTS: usize = 16;
+pub(super) const MAX_ROOT_OPERATIONS: usize = 64;
 const MAX_QUEUED: usize = 4;
 const MAX_CALLS_PER_MINUTE: usize = 60;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(super) const MAX_WAIT: Duration = Duration::from_secs(25);
 const CONCURRENCY_LIMIT: &str = "A project can run up to 4 delegated children at once.";
+pub(super) const ANTIGRAVITY_UNAVAILABLE: &str = "Not available for Antigravity";
 const CHILD_UNAVAILABLE: &str = "Child thread is unavailable to this parent.";
 
 #[derive(Default)]
 pub(super) struct OrchestrationState {
     pub(super) mcp: super::orchestration_mcp::McpServer,
     pub(super) policy: Mutex<()>,
+    pub(super) provider_approval: Mutex<()>,
     queues: Mutex<HashMap<(String, String), ChildQueue>>,
     context_requests: Mutex<HashMap<String, (String, oneshot::Sender<String>)>>,
 }
@@ -53,6 +59,8 @@ impl From<&ThreadSummary> for SessionScope {
 pub(super) struct Session {
     pub scope: SessionScope,
     calls: Mutex<VecDeque<Instant>>,
+    current: AtomicBool,
+    wait: Mutex<()>,
 }
 
 impl Session {
@@ -60,7 +68,23 @@ impl Session {
         Self {
             scope,
             calls: Mutex::new(VecDeque::new()),
+            current: AtomicBool::new(true),
+            wait: Mutex::new(()),
         }
+    }
+
+    pub fn revoke(&self) {
+        self.current.store(false, Ordering::Release);
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.current.load(Ordering::Acquire)
+    }
+
+    pub fn require_current(&self) -> Result<(), String> {
+        self.is_current()
+            .then_some(())
+            .ok_or_else(|| "Delegation session was revoked.".into())
     }
 
     async fn check_rate(&self, now: Instant) -> Result<(), String> {
@@ -89,7 +113,7 @@ impl Session {
 enum Call {
     Delegate {
         provider: AgentProviderId,
-        model: String,
+        model: Option<String>,
         effort: Option<String>,
         task: String,
         title: Option<String>,
@@ -157,12 +181,13 @@ pub(super) const TOOLS: [(&str, &str, &str); 7] = [
 
 pub(super) fn tool_list() -> Value {
     json!(TOOLS.map(|(name, description, _)| {
-        let (properties, required) = match name {
+        let (mut properties, mut required) = match name {
             "delegate" => (json!({
-                "provider": {"type":"string","enum":["claude","codex","antigravity","custom-acp"]},
-                "model": {"type":"string"}, "effort": {"type":"string"},
+                "provider": {"type":"string","enum":ENABLED_PROVIDERS},
+                "model": {"type":"string","description":"Omit to inherit the same provider's model."},
+                "effort": {"type":"string","description":"Omit to inherit the same provider's reasoning effort."},
                 "task": {"type":"string"}, "title": {"type":"string"}
-            }), json!(["provider","model","task"])),
+            }), json!(["provider","task"])),
             "send_message" | "steer" => (json!({
                 "child_id": {"type":"string"}, "message": {"type":"string"}
             }), json!(["child_id","message"])),
@@ -172,14 +197,68 @@ pub(super) fn tool_list() -> Value {
             "status" => (json!({"child_id":{"type":"string"}}), json!([])),
             _ => (json!({"child_id":{"type":"string"}}), json!(["child_id"])),
         };
+        if is_mutating(name) {
+            properties["operation_id"] = json!({
+                "type":"string",
+                "description":"A UUID for this operation. Reuse it when retrying the same operation."
+            });
+            required.as_array_mut().expect("JSON schema required list").push(json!("operation_id"));
+        }
         json!({"name":name,"description":description,"inputSchema":{
             "type":"object","properties":properties,"required":required,"additionalProperties":false
         }})
     }))
 }
 
+fn is_mutating(name: &str) -> bool {
+    matches!(name, "delegate" | "send_message" | "steer" | "cancel")
+}
+
 pub(super) fn is_active(status: &str) -> bool {
-    matches!(status, "running" | "retry" | "waiting_input")
+    matches!(status, "starting" | "running" | "retry" | "waiting_input")
+}
+
+pub(super) fn subtree(threads: &[ThreadSummary], root: &str) -> Vec<ThreadSummary> {
+    let mut found = vec![root.to_owned()];
+    let mut next = 0;
+    while next < found.len() {
+        for child in threads
+            .iter()
+            .filter(|thread| {
+                thread.lineage_kind == Some(ThreadLineageKind::Delegate)
+                    && thread.parent_thread_id.as_deref() == Some(found[next].as_str())
+            })
+            .collect::<Vec<_>>()
+        {
+            if !found.contains(&child.id) {
+                found.push(child.id.clone());
+            }
+        }
+        next += 1;
+    }
+    threads
+        .iter()
+        .filter(|thread| found.contains(&thread.id))
+        .cloned()
+        .collect()
+}
+
+pub(super) fn lineage_root<'a>(threads: &'a [ThreadSummary], thread: &'a ThreadSummary) -> &'a str {
+    let mut current = thread;
+    for _ in 0..MAX_DEPTH {
+        if current.lineage_kind != Some(ThreadLineageKind::Delegate) {
+            break;
+        }
+        let Some(parent) = current
+            .parent_thread_id
+            .as_deref()
+            .and_then(|id| find_thread(threads, &thread.project_path, id))
+        else {
+            break;
+        };
+        current = parent;
+    }
+    &current.id
 }
 
 fn find_thread<'a>(
@@ -201,7 +280,8 @@ fn distance(
 ) -> Option<usize> {
     let mut current = target;
     for depth in 1..=MAX_DEPTH {
-        if current.project_path != project
+        if current.archived
+            || current.project_path != project
             || current.lineage_kind != Some(ThreadLineageKind::Delegate)
         {
             return None;
@@ -225,6 +305,9 @@ fn validate_ancestry(threads: &[ThreadSummary], thread: &ThreadSummary) -> Resul
             .as_deref()
             .and_then(|id| find_thread(threads, &thread.project_path, id))
             .ok_or(CHILD_UNAVAILABLE)?;
+        if parent.archived {
+            return Err(CHILD_UNAVAILABLE.into());
+        }
         delegation::validate_child_settings(parent, current)?;
         current = parent;
     }
@@ -252,14 +335,29 @@ pub(super) fn validate_spawn(
             "A parent can have up to {MAX_CHILDREN} delegated children."
         ));
     }
+    let root = lineage_root(threads, parent);
+    if subtree(threads, root).len() > MAX_DESCENDANTS {
+        return Err(format!(
+            "A delegation tree can have up to {MAX_DESCENDANTS} descendants."
+        ));
+    }
     check_concurrent(threads, &parent.project_path)
 }
 
 fn check_concurrent(threads: &[ThreadSummary], project: &str) -> Result<(), String> {
+    check_capacity(threads, project, None)
+}
+
+fn check_capacity(
+    threads: &[ThreadSummary],
+    project: &str,
+    reservation: Option<&str>,
+) -> Result<(), String> {
     if threads
         .iter()
         .filter(|child| {
             child.project_path == project
+                && reservation != Some(child.id.as_str())
                 && child.lineage_kind == Some(ThreadLineageKind::Delegate)
                 && is_active(&child.status)
         })
@@ -274,11 +372,16 @@ fn check_concurrent(threads: &[ThreadSummary], project: &str) -> Result<(), Stri
 pub(super) async fn validate_dispatch(
     store: &ThreadStore,
     thread: &ThreadSummary,
+    reserved: bool,
 ) -> Result<(), String> {
     if thread.lineage_kind == Some(ThreadLineageKind::Delegate) {
         let threads = store.list_threads(&thread.project_path).await?;
         validate_ancestry(&threads, thread)?;
-        check_concurrent(&threads, &thread.project_path)?;
+        check_capacity(
+            &threads,
+            &thread.project_path,
+            reserved.then_some(thread.id.as_str()),
+        )?;
     }
     store.workspace_root(&thread.project_path, thread)?;
     Ok(())
@@ -307,6 +410,7 @@ pub(super) fn authorize_parent(
     let parent = find_thread(threads, &scope.project, &scope.parent)
         .filter(|t| t.provider_id == scope.provider && !t.archived)
         .ok_or("Delegation session is unavailable.")?;
+    parent.provider_id.require_enabled()?;
     if !parent.allow_agent_delegation {
         return Err("Let agents delegate is turned off for this thread.".into());
     }
@@ -329,6 +433,89 @@ fn authorize_child<'a>(
     Ok(child)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DispatchClaim<'a> {
+    Reserved {
+        session: Option<&'a Session>,
+        parent: &'a str,
+    },
+    Steered(&'a Session),
+}
+
+impl DispatchClaim<'_> {
+    pub fn reserved(self) -> bool {
+        matches!(self, Self::Reserved { .. })
+    }
+
+    pub async fn validate(
+        self,
+        app: &AppHandle,
+        store: &ThreadStore,
+        child: &ThreadSummary,
+    ) -> Result<(), String> {
+        if let Self::Reserved { parent, .. } = self {
+            if child.status != "starting" || child.parent_thread_id.as_deref() != Some(parent) {
+                return Err(CHILD_UNAVAILABLE.into());
+            }
+        }
+        self.validate_session(app, store, child).await
+    }
+
+    pub async fn validate_session(
+        self,
+        app: &AppHandle,
+        store: &ThreadStore,
+        child: &ThreadSummary,
+    ) -> Result<(), String> {
+        let session = match self {
+            Self::Reserved { session, .. } => session,
+            Self::Steered(session) => Some(session),
+        };
+        if let Some(session) = session {
+            let threads = project_threads(app, store, session, true).await?;
+            authorize_child(&threads, &session.scope, &child.id)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct ControlAuthorization<'a> {
+    pub session: &'a Session,
+    expected_turn: String,
+}
+
+impl<'a> ControlAuthorization<'a> {
+    async fn capture(
+        store: &ThreadStore,
+        session: &'a Session,
+        child: &ThreadSummary,
+    ) -> Result<Self, String> {
+        let expected_turn = store
+            .active_turn_id(&child.project_path, &child.id)
+            .await?
+            .ok_or("The child has no active turn.")?;
+        Ok(Self {
+            session,
+            expected_turn,
+        })
+    }
+
+    pub async fn validate(
+        &self,
+        app: &AppHandle,
+        store: &ThreadStore,
+        child: &ThreadSummary,
+    ) -> Result<(), String> {
+        let threads = project_threads(app, store, self.session, true).await?;
+        authorize_child(&threads, &self.session.scope, &child.id)?;
+        let current = store.active_turn_id(&child.project_path, &child.id).await?;
+        if current.as_deref() != Some(self.expected_turn.as_str()) {
+            return Err("The child's active turn has changed.".into());
+        }
+        Ok(())
+    }
+}
+
 fn text_arg(text: String) -> Result<String, String> {
     if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
         return Err("Enter a nonempty task or message of at most 16 KiB.".into());
@@ -345,7 +532,7 @@ fn identifier(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_./:@".contains(&c))
 }
 
-fn pending_kind(pending: &PendingInteraction) -> &'static str {
+pub(super) fn pending_kind(pending: &PendingInteraction) -> &'static str {
     match pending {
         PendingInteraction::Question { .. } => "question",
         PendingInteraction::Approval { .. } => "approval",
@@ -358,8 +545,8 @@ async fn child_status(
     state: &OrchestrationState,
     child: &ThreadSummary,
 ) -> Result<Value, String> {
-    let thread = store
-        .get_thread(&child.project_path, &child.id)
+    let (summary, pending) = store
+        .get_thread_status(&child.project_path, &child.id)
         .await?
         .ok_or(CHILD_UNAVAILABLE)?;
     let queues = state.queues.lock().await;
@@ -367,9 +554,9 @@ async fn child_status(
         .get(&(child.project_path.clone(), child.id.clone()))
         .map_or(0, |queue| queue.turns.len());
     Ok(json!({
-        "child_id": child.id, "title": thread.summary.title, "provider": thread.summary.provider_id,
-        "state": ChildStatus::from(&thread.summary), "last_activity_ms": thread.summary.updated_at,
-        "pending": thread.pending_interaction.as_ref().map(pending_kind), "queued_turns": queued
+        "child_id": child.id, "title": summary.title, "provider": summary.provider_id,
+        "state": ChildStatus::from(&summary), "last_activity_ms": summary.updated_at,
+        "pending": pending, "queued_turns": queued
     }))
 }
 
@@ -422,7 +609,7 @@ fn latest_result(thread: &AgentThread) -> Result<Value, String> {
 #[derive(Clone)]
 struct QueuedTurn {
     id: String,
-    scope: SessionScope,
+    session: Arc<Session>,
     message: String,
 }
 
@@ -434,6 +621,7 @@ struct ChildQueue {
 impl OrchestrationState {
     pub async fn clear_queues(&self) {
         self.queues.lock().await.clear();
+        self.context_requests.lock().await.clear();
     }
 
     async fn clear_queue(&self, key: &(String, String)) -> bool {
@@ -499,20 +687,21 @@ async fn publish_queue(
     state: &OrchestrationState,
     key: &(String, String),
 ) {
+    if crate::commands::fs::require_open_project(&app.state(), &key.0).is_err() {
+        return;
+    }
     let queues = state.queues.lock().await;
     let count = queues.get(key).map_or(0, |queue| queue.turns.len());
-    if let Ok(Some(updated)) = store
-        .mutate_thread(&key.0, &key.1, |thread| {
+    let _ = store
+        .mutate_thread_memory(&key.0, &key.1, |thread| {
             thread.summary.queued_agent_turns = count;
         })
-        .await
-    {
+        .await;
+    if let Ok(Some(thread)) = store.get_thread_summary(&key.0, &key.1).await {
         let _ = app.emit_to(
             "main",
             "agent-event",
-            AgentStreamEvent::ThreadUpdated {
-                thread: updated.summary,
-            },
+            AgentStreamEvent::ThreadUpdated { thread },
         );
     }
 }
@@ -538,15 +727,20 @@ pub(super) async fn cancel_queue(
 async fn send_child(
     app: &AppHandle,
     store: &ThreadStore,
-    scope: &SessionScope,
+    session: &Arc<Session>,
     child: &ThreadSummary,
     message: String,
 ) -> Result<Value, String> {
     let state = app.state::<AgentManagerState>();
+    let _lifecycle = state.lifecycle.read().await;
+    let _policy = state.orchestration.policy.lock().await;
+    let threads = project_threads(app, store, session, true).await?;
+    let scope = &session.scope;
+    authorize_child(&threads, scope, &child.id)?;
     let key = (scope.project.clone(), child.id.clone());
     let pending = QueuedTurn {
         id: uuid::Uuid::new_v4().to_string(),
-        scope: scope.clone(),
+        session: session.clone(),
         message,
     };
     let worker = state.orchestration.enqueue(&key, pending).await?;
@@ -563,14 +757,14 @@ async fn run_queue(app: &AppHandle, store: &ThreadStore, key: (String, String), 
     let state = app.state::<AgentManagerState>();
     while let Some(turn) = state.orchestration.queue_head(&key, &worker).await {
         let resolution = async {
-            let threads = project_threads(app, store, &turn.scope, false).await?;
-            let child = authorize_child(&threads, &turn.scope, &key.1)?;
+            let threads = project_threads(app, store, &turn.session, false).await?;
+            let child = authorize_child(&threads, &turn.session.scope, &key.1)?;
             if is_active(&child.status) || check_concurrent(&threads, &key.0).is_err() {
                 return Ok(false);
             }
             let result = super::dispatch_queued_child(
                 app,
-                &turn.scope,
+                &turn.session,
                 &key.1,
                 &turn.id,
                 turn.message.clone(),
@@ -592,12 +786,6 @@ async fn run_queue(app: &AppHandle, store: &ThreadStore, key: (String, String), 
             return;
         }
         publish_queue(app, store, &state.orchestration, &key).await;
-        if let Err(error) = resolution {
-            let audit = Audit::pending("send_message", &json!({"child_id": key.1}));
-            let _ = audit
-                .record(app, store, &turn.scope, Some(&Err(error)))
-                .await;
-        }
     }
 }
 
@@ -605,11 +793,12 @@ async fn run_queue(app: &AppHandle, store: &ThreadStore, key: (String, String), 
 pub(super) async fn validate_queued(
     app: &AppHandle,
     store: &ThreadStore,
-    scope: &SessionScope,
+    session: &Session,
     thread: &str,
     id: &str,
 ) -> Result<(), String> {
-    let threads = project_threads(app, store, scope, false).await?;
+    let threads = project_threads(app, store, session, false).await?;
+    let scope = &session.scope;
     authorize_child(&threads, scope, thread)?;
     let state = app.state::<AgentManagerState>();
     if state
@@ -630,9 +819,11 @@ pub(super) async fn validate_queued(
 async fn project_threads(
     app: &AppHandle,
     store: &ThreadStore,
-    scope: &SessionScope,
+    session: &Session,
     active: bool,
 ) -> Result<Vec<ThreadSummary>, String> {
+    session.require_current()?;
+    let scope = &session.scope;
     crate::commands::fs::require_open_project(&app.state(), &scope.project)?;
     let threads = store.list_threads(&scope.project).await?;
     authorize_parent(&threads, scope, active)?;
@@ -642,15 +833,20 @@ async fn project_threads(
 async fn wait_for_child(
     app: &AppHandle,
     store: &ThreadStore,
-    scope: &SessionScope,
+    session: &Session,
     id: &str,
     timeout_ms: Option<u64>,
 ) -> Result<Value, String> {
+    let _wait = session
+        .wait
+        .try_lock()
+        .map_err(|_| "This parent already has a wait in progress.")?;
+    let scope = &session.scope;
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(15_000)).min(MAX_WAIT);
     let deadline = tokio::time::Instant::now() + timeout;
     let state = app.state::<AgentManagerState>();
     loop {
-        let threads = project_threads(app, store, scope, true).await?;
+        let threads = project_threads(app, store, session, true).await?;
         let child = authorize_child(&threads, scope, id)?;
         let status = child_status(store, &state.orchestration, child).await?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -682,10 +878,11 @@ fn require_steerable(child: &ThreadSummary) -> Result<(), String> {
 async fn dispatch(
     app: &AppHandle,
     store: &ThreadStore,
-    scope: &SessionScope,
+    session: &Arc<Session>,
     call: Call,
 ) -> Result<Value, String> {
-    let threads = project_threads(app, store, scope, true).await?;
+    let threads = project_threads(app, store, session, true).await?;
+    let scope = &session.scope;
     let state = app.state::<AgentManagerState>();
     match call {
         Call::Delegate {
@@ -695,9 +892,18 @@ async fn dispatch(
             task,
             title,
         } => {
-            if !identifier(&model) || effort.as_ref().is_some_and(|effort| !identifier(effort)) {
+            provider.require_enabled()?;
+            if model.as_deref().is_some_and(|model| !identifier(model))
+                || effort.as_deref().is_some_and(|effort| !identifier(effort))
+            {
                 return Err("Use a valid provider model and effort identifier.".into());
             }
+            let parent = find_thread(&threads, &scope.project, &scope.parent)
+                .ok_or("Parent thread is unavailable.")?;
+            let same_provider = (provider == parent.provider_id).then_some(parent);
+            let model = model.or_else(|| same_provider.and_then(|parent| parent.model.clone()));
+            let effort =
+                effort.or_else(|| same_provider.and_then(|parent| parent.reasoning_effort.clone()));
             let task = text_arg(task)?;
             let title = title
                 .as_deref()
@@ -711,13 +917,13 @@ async fn dispatch(
             let brief = format!("{context}{task}");
             let child = delegation::delegate_as_agent(
                 app,
-                scope,
+                session,
                 DelegateTask {
                     project_path: scope.project.clone(),
                     parent_thread_id: scope.parent.clone(),
                     provider_id: provider,
                     brief,
-                    model: Some(model),
+                    model,
                     reasoning_effort: effort,
                     interaction_mode: None,
                     runtime_mode: None,
@@ -763,15 +969,16 @@ async fn dispatch(
         Call::Wait {
             child_id,
             timeout_ms,
-        } => wait_for_child(app, store, scope, &child_id, timeout_ms).await,
+        } => wait_for_child(app, store, session, &child_id, timeout_ms).await,
         Call::SendMessage { child_id, message } => {
             let child = authorize_child(&threads, scope, &child_id)?;
-            send_child(app, store, scope, child, text_arg(message)?).await
+            send_child(app, store, session, child, text_arg(message)?).await
         }
         Call::Steer { child_id, message } => {
             let child = authorize_child(&threads, scope, &child_id)?;
             require_steerable(child)?;
-            agent_steer_turn(
+            let authorization = ControlAuthorization::capture(store, session, child).await?;
+            steer_turn(
                 app.clone(),
                 state,
                 scope.project.clone(),
@@ -780,14 +987,22 @@ async fn dispatch(
                 None,
                 None,
                 Some("Steer".into()),
+                Some(&authorization),
             )
             .await?;
             Ok(json!({"child_id":child_id,"steered":true}))
         }
         Call::Cancel { child_id } => {
-            authorize_child(&threads, scope, &child_id)?;
-            agent_interrupt_turn(app.clone(), state, scope.project.clone(), child_id.clone())
-                .await?;
+            let child = authorize_child(&threads, scope, &child_id)?;
+            let authorization = ControlAuthorization::capture(store, session, child).await?;
+            stop_turn(
+                app.clone(),
+                state,
+                scope.project.clone(),
+                child_id.clone(),
+                Some(&authorization),
+            )
+            .await?;
             Ok(json!({"child_id":child_id,"cancelled":true}))
         }
     }
@@ -802,7 +1017,7 @@ struct Audit {
 }
 
 impl Audit {
-    fn pending(name: &str, arguments: &Value) -> Self {
+    fn pending(id: String, name: &str, arguments: &Value) -> Self {
         let tool = TOOLS.iter().find(|(tool, _, _)| *tool == name);
         // Keep task bodies and results in their child history. Never copy credentials into cards.
         let mut input = serde_json::Map::new();
@@ -831,7 +1046,7 @@ impl Audit {
             }
         }
         Self {
-            id: uuid::Uuid::new_v4().to_string(),
+            id,
             created_at: now_millis(),
             tool: tool.map_or("orchestration", |tool| tool.0).into(),
             title: tool.map_or("Agent orchestration", |tool| tool.2),
@@ -876,103 +1091,132 @@ impl Audit {
             file_path: None,
             diff: None,
             parent_tool_call_id: None,
+            orchestration_audit: true,
         }
     }
 
-    async fn persist(
+    fn entry(
         &self,
-        store: &ThreadStore,
         scope: &SessionScope,
         result: Option<&Result<Value, String>>,
-    ) -> Result<(AgentStreamEvent, ThreadSummary), String> {
-        let part = self.part(result);
-        let message = AgentMessage {
-            id: self.id.clone(),
-            role: "tool".into(),
-            created_at: self.created_at,
-            completed_at: result.map(|_| now_millis()),
-            provider_id: Some(scope.provider),
-            model: None,
-            parts: vec![part.clone()],
-            changed_files: Vec::new(),
-            error: None,
-            display_text: None,
-            display_label: Some("Agent orchestration".into()),
-        };
-        let mut added = false;
-        let updated = store
-            .mutate_thread(&scope.project, &scope.parent, |thread| {
-                if let Some(entry) = thread.messages.iter_mut().find(|m| m.id == self.id) {
-                    *entry = message.clone();
-                } else {
-                    added = true;
-                    ThreadStore::append_message_to_thread(thread, message.clone());
-                }
-            })
-            .await?
-            .ok_or("Delegation session is unavailable.")?;
-        let event = if added {
-            AgentStreamEvent::MessageAdded {
-                thread_id: scope.parent.clone(),
-                message,
-            }
-        } else {
-            AgentStreamEvent::PartUpdated {
-                thread_id: scope.parent.clone(),
-                message_id: self.id.clone(),
-                part,
-            }
-        };
-        Ok((event, updated.summary))
+    ) -> super::store::AuditEntry {
+        super::store::AuditEntry {
+            parent: scope.parent.clone(),
+            tool: self.tool.clone(),
+            message: AgentMessage {
+                id: self.id.clone(),
+                role: "tool".into(),
+                created_at: self.created_at,
+                completed_at: result.map(|_| now_millis()),
+                provider_id: Some(scope.provider),
+                model: None,
+                parts: vec![self.part(result)],
+                changed_files: Vec::new(),
+                error: None,
+                display_text: None,
+                display_label: Some("Agent orchestration".into()),
+            },
+            result: result.cloned(),
+        }
     }
+}
 
-    async fn record(
-        &self,
-        app: &AppHandle,
-        store: &ThreadStore,
-        scope: &SessionScope,
-        result: Option<&Result<Value, String>>,
-    ) -> Result<(), String> {
-        let (event, thread) = self.persist(store, scope, result).await?;
-        let _ = app.emit_to("main", "agent-event", event);
-        let _ = app.emit_to(
-            "main",
-            "agent-event",
-            AgentStreamEvent::ThreadUpdated { thread },
-        );
-        Ok(())
-    }
+fn publish_audit(app: &AppHandle, parent: &str, message: AgentMessage, pending: bool) {
+    let event = if pending {
+        AgentStreamEvent::MessageAdded {
+            thread_id: parent.into(),
+            message,
+        }
+    } else {
+        let message_id = message.id;
+        let Some(part) = message.parts.into_iter().next() else {
+            return;
+        };
+        AgentStreamEvent::PartUpdated {
+            thread_id: parent.into(),
+            message_id,
+            part,
+        }
+    };
+    let _ = app.emit_to("main", "agent-event", event);
 }
 
 pub(super) async fn call(
     app: &AppHandle,
-    session: &Session,
+    session: &Arc<Session>,
     name: &str,
-    args: Value,
+    mut args: Value,
 ) -> Result<Value, String> {
     let state = app.state::<AgentManagerState>();
     let store = state.get_store(app).await?;
-    crate::commands::fs::require_open_project(&app.state(), &session.scope.project)?;
-    // Authenticate before the timeline write. A failed call is still visible to its owner.
-    let parent = store
-        .get_thread(&session.scope.project, &session.scope.parent)
-        .await?;
-    if !parent.is_some_and(|t| {
-        t.summary.provider_id == session.scope.provider && is_active(&t.summary.status)
-    }) {
-        return Err("Delegation tools require an active parent turn.".into());
-    }
-    let audit = Audit::pending(name, &args);
-    // Over-limit calls fail before a disk write, so a local client cannot flood the transcript.
+    let scope = &session.scope;
+    project_threads(app, &store, session, true).await?;
     session.check_rate(Instant::now()).await?;
-    audit.record(app, &store, &session.scope, None).await?;
-    let result = match serde_json::from_value(json!({"name":name,"arguments":args})) {
-        Ok(request) => dispatch(app, &store, &session.scope, request).await,
-        Err(_) => Err("Invalid orchestration tool or arguments.".into()),
+    let operation = if is_mutating(name) {
+        Some(
+            args.as_object_mut()
+                .and_then(|args| args.remove("operation_id"))
+                .and_then(|id| uuid::Uuid::parse_str(id.as_str()?).ok())
+                .ok_or("A UUID operation_id is required for this tool.")?
+                .to_string(),
+        )
+    } else {
+        None
     };
-    audit
-        .record(app, &store, &session.scope, Some(&result))
-        .await?;
+    let request = serde_json::from_value(json!({"name":name,"arguments":args}))
+        .map_err(|_| "Invalid orchestration tool or arguments.")?;
+    let Some(operation) = operation else {
+        return dispatch(app, &store, session, request).await;
+    };
+    let audit = Audit::pending(operation, name, &args);
+    let pending = audit.entry(scope, None);
+    let root = {
+        let _lifecycle = state.lifecycle.read().await;
+        let _policy = state.orchestration.policy.lock().await;
+        let threads = project_threads(app, &store, session, true).await?;
+        let parent = find_thread(&threads, &scope.project, &scope.parent)
+            .ok_or("Delegation session is unavailable.")?;
+        let root = lineage_root(&threads, parent).to_owned();
+        match store.begin_audit(&scope.project, &root, &pending).await? {
+            Some(prior) => {
+                if prior.parent != scope.parent || prior.tool != name {
+                    return Err("This operation ID is already in use.".into());
+                }
+                return prior.result.unwrap_or_else(|| Err(
+                    "This operation is still running or its outcome is unknown. Check the child status before retrying.".into()
+                ));
+            }
+            None => publish_audit(app, &scope.parent, pending.message, true),
+        }
+        root
+    };
+    let result = dispatch(app, &store, session, request).await;
+    let entry = audit.entry(scope, Some(&result));
+    let message = if store
+        .complete_audit(&scope.project, &root, &entry)
+        .await
+        .is_ok()
+    {
+        entry.message
+    } else {
+        let unknown = Err("The operation finished, but its recorded outcome is unknown.".into());
+        let message = audit.entry(scope, Some(&unknown)).message;
+        let _ = store
+            .mutate_thread_memory(&scope.project, &scope.parent, |thread| {
+                if let Some(previous) = thread
+                    .messages
+                    .iter_mut()
+                    .find(|previous| previous.id == message.id && previous.role == "tool")
+                {
+                    *previous = message.clone();
+                }
+            })
+            .await;
+        message
+    };
+    if crate::commands::fs::require_open_project(&app.state(), &scope.project).is_ok() {
+        publish_audit(app, &scope.parent, message, false);
+    }
     result
 }
 
@@ -1032,7 +1276,7 @@ pub(super) async fn update_support(
     thread: &ThreadSummary,
     supported: bool,
 ) {
-    if thread.agent_delegation_supported == Some(supported) {
+    if !thread.allow_agent_delegation || thread.agent_delegation_supported == Some(supported) {
         return;
     }
     if let Ok(Some(updated)) = store
@@ -1077,12 +1321,32 @@ mod tests {
             .summary
     }
 
+    #[test]
+    fn provider_schema_advertises_only_enabled_targets() {
+        let delegate = tool_list()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "delegate")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            delegate["inputSchema"]["properties"]["provider"]["enum"],
+            json!(["claude", "codex"])
+        );
+        assert!(AgentProviderId::Claude.require_enabled().is_ok());
+        assert!(AgentProviderId::Codex.require_enabled().is_ok());
+        assert!(AgentProviderId::Antigravity.require_enabled().is_err());
+        assert!(AgentProviderId::CustomAcp.require_enabled().is_err());
+    }
+
     #[tokio::test]
     async fn authorization_is_local_to_delegation_edges_and_project() {
         let sandbox = tempfile::tempdir().unwrap();
         let store = ThreadStore::new(sandbox.path().into());
         let mut root = thread(&store, "/demo", None).await;
         root.status = "running".into();
+        root.allow_agent_delegation = true;
         let child = thread(&store, "/demo", Some(&root)).await;
         let grandchild = thread(&store, "/demo", Some(&child)).await;
         let other = thread(&store, "/demo", None).await;
@@ -1168,6 +1432,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reservations_count_before_child_launch_and_subtree_cleanup_excludes_forks() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(sandbox.path().into());
+        let root = thread(&store, "/demo", None).await;
+        let other_root = thread(&store, "/demo", None).await;
+        let mut threads = vec![root.clone(), other_root];
+        for _ in 0..MAX_CONCURRENT {
+            assert!(validate_spawn(&threads, &root).is_ok());
+            let mut child = thread(&store, "/demo", Some(&root)).await;
+            child.status = "starting".into();
+            threads.push(child);
+        }
+        assert_eq!(
+            validate_spawn(&threads, &root).unwrap_err(),
+            CONCURRENCY_LIMIT
+        );
+        let reserved = threads.last().unwrap();
+        assert!(check_capacity(&threads, "/demo", Some(&reserved.id)).is_ok());
+        let grandchild = thread(&store, "/demo", Some(reserved)).await;
+        threads.push(grandchild.clone());
+        let mut fork = thread(&store, "/demo", Some(&root)).await;
+        fork.lineage_kind = Some(ThreadLineageKind::Fork);
+        threads.push(fork.clone());
+        let stopped = subtree(&threads, &root.id);
+        assert_eq!(stopped.len(), MAX_CONCURRENT + 2);
+        assert!(stopped.iter().any(|thread| thread.id == grandchild.id));
+        assert!(!stopped.iter().any(|thread| thread.id == fork.id));
+    }
+
+    #[tokio::test]
+    async fn enforces_tree_cap_and_ancestor_plan_on_interaction_changes() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(sandbox.path().into());
+        let mut root = thread(&store, "/demo", None).await;
+        root.interaction_mode = InteractionMode::Plan;
+        store
+            .mutate_thread("/demo", &root.id, |thread| {
+                thread.summary.interaction_mode = InteractionMode::Plan;
+            })
+            .await
+            .unwrap();
+        let mut child = thread(&store, "/demo", Some(&root)).await;
+        child.interaction_mode = InteractionMode::Plan;
+        store
+            .mutate_thread("/demo", &child.id, |thread| {
+                thread.summary.interaction_mode = InteractionMode::Plan;
+            })
+            .await
+            .unwrap();
+        assert!(validate_update(&store, &child).await.is_ok());
+        let mut exits_plan = child.clone();
+        exits_plan.interaction_mode = InteractionMode::Default;
+        assert!(validate_update(&store, &exits_plan).await.is_err());
+        exits_plan.provider_id = AgentProviderId::Antigravity;
+        assert_eq!(
+            validate_update(&store, &exits_plan).await.unwrap_err(),
+            "This agent provider is disabled."
+        );
+
+        let mut threads = vec![root, child.clone()];
+        let mut branch_parent = child.clone();
+        for index in 1..MAX_DESCENDANTS {
+            let parent = if index < MAX_CHILDREN {
+                &child
+            } else {
+                &branch_parent
+            };
+            let mut descendant = thread(&store, "/demo", Some(parent)).await;
+            descendant.interaction_mode = InteractionMode::Plan;
+            if index == 1 {
+                branch_parent = descendant.clone();
+            }
+            threads.push(descendant);
+        }
+        assert!(validate_spawn(&threads, &child)
+            .unwrap_err()
+            .contains("descendants"));
+    }
+
+    #[tokio::test]
+    async fn turn_identity_changes_on_replacement_and_is_cleared_on_stop() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(sandbox.path().into());
+        let child = thread(&store, "/demo", None).await;
+        let message = |id: &str, label: Option<&str>| AgentMessage {
+            id: id.into(),
+            role: "user".into(),
+            created_at: 0,
+            completed_at: Some(0),
+            provider_id: None,
+            model: None,
+            parts: Vec::new(),
+            changed_files: Vec::new(),
+            error: None,
+            display_text: None,
+            display_label: label.map(str::to_owned),
+        };
+        store
+            .mutate_thread("/demo", &child.id, |thread| {
+                thread.summary.status = "running".into();
+                thread.messages.extend([
+                    message("original", None),
+                    message("mid-turn", Some("Steer")),
+                ]);
+            })
+            .await
+            .unwrap();
+        let session = Session::new(SessionScope::from(&child));
+        let captured = ControlAuthorization::capture(&store, &session, &child)
+            .await
+            .unwrap();
+        assert_eq!(captured.expected_turn, "original");
+        store
+            .mutate_thread("/demo", &child.id, |thread| {
+                thread.messages.push(message("replacement", None));
+            })
+            .await
+            .unwrap();
+        assert_ne!(
+            store.active_turn_id("/demo", &child.id).await.unwrap(),
+            Some(captured.expected_turn)
+        );
+        session.revoke();
+        assert!(session.require_current().is_err());
+        store
+            .mutate_thread("/demo", &child.id, |thread| {
+                thread.summary.status = "idle".into();
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.active_turn_id("/demo", &child.id).await.unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn send_steer_wait_and_cancel_respect_child_state_and_queue_generation() {
         let sandbox = tempfile::tempdir().unwrap();
         let store = ThreadStore::new(sandbox.path().into());
@@ -1178,7 +1579,7 @@ mod tests {
         let key = (scope.project.clone(), child.id.clone());
         let send = |id: usize| QueuedTurn {
             id: id.to_string(),
-            scope: scope.clone(),
+            session: Arc::new(Session::new(scope.clone())),
             message: format!("task {id}"),
         };
         assert!(require_steerable(&child).is_err());
@@ -1227,48 +1628,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn audit_persists_one_card_and_updates_it_without_copying_results_or_credentials() {
+    async fn audit_deduplicates_effects_and_recovers_unknown_outcomes() {
         let sandbox = tempfile::tempdir().unwrap();
         let store = ThreadStore::new(sandbox.path().into());
         let parent = thread(&store, "/demo", None).await;
         let scope = SessionScope::from(&parent);
         let token = format!("otx_mcp_{}", "1".repeat(64));
         let audit = Audit::pending(
-            "read_result",
-            &json!({"child_id":"child","model":token,"task":"private task"}),
+            uuid::Uuid::new_v4().to_string(),
+            "delegate",
+            &json!({"model":token, "task":"private task"}),
         );
-        let (event, _) = audit.persist(&store, &scope, None).await.unwrap();
-        assert!(matches!(event, AgentStreamEvent::MessageAdded { .. }));
-        let (event, _) = audit
-            .persist(
-                &store,
-                &scope,
-                Some(&Ok(json!({
-                    "child_id":"child","state":"done","output":"private output"
-                }))),
-            )
+        let pending = audit.entry(&scope, None);
+        assert!(store
+            .begin_audit("/demo", &parent.id, &pending)
             .await
-            .unwrap();
-        assert!(matches!(event, AgentStreamEvent::PartUpdated { .. }));
+            .unwrap()
+            .is_none());
+        assert!(store
+            .begin_audit("/demo", &parent.id, &pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .is_none());
         let reloaded = ThreadStore::new(sandbox.path().into());
         let saved = reloaded
             .get_thread("/demo", &parent.id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(saved.messages.len(), 1);
-        let raw = serde_json::to_string(&saved.messages).unwrap();
-        assert!(raw.contains("delegation.read_result") && raw.contains("completed"));
-        for private in ["private task", "private output", token.as_str()] {
-            assert!(!raw.contains(private));
-        }
-        let failed = Audit::pending("steer", &json!({"child_id":"not-a-child"}));
-        let error = Err(CHILD_UNAVAILABLE.into());
-        let (event, _) = failed.persist(&store, &scope, Some(&error)).await.unwrap();
         assert!(
-            matches!(event, AgentStreamEvent::MessageAdded { message, .. }
-            if matches!(message.parts.first(), Some(AgentPart::Tool {status, ..}) if status == "error"))
+            matches!(saved.messages[0].parts.first(), Some(AgentPart::Tool { status, orchestration_audit: true, .. }) if status == "error")
         );
+
+        let outcome = Ok(json!({"child_id":"child","state":"done"}));
+        store
+            .complete_audit("/demo", &parent.id, &audit.entry(&scope, Some(&outcome)))
+            .await
+            .unwrap();
+        let prior = store
+            .begin_audit("/demo", &parent.id, &pending)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(prior.result, Some(outcome));
+        let raw = serde_json::to_string(&prior.message).unwrap();
+        assert!(raw.contains("delegation.delegate") && raw.contains("completed"));
+        assert!(!raw.contains("private task") && !raw.contains(&token));
+    }
+
+    #[tokio::test]
+    async fn root_budget_reserves_capacity_for_cancel() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(sandbox.path().into());
+        let root = thread(&store, "/demo", None).await;
+        let child = thread(&store, "/demo", Some(&root)).await;
+        let reserve = |name, scope: &ThreadSummary| {
+            Audit::pending(uuid::Uuid::new_v4().to_string(), name, &json!({}))
+                .entry(&SessionScope::from(scope), None)
+        };
+        for _ in 0..MAX_ROOT_OPERATIONS {
+            assert!(store
+                .begin_audit("/demo", &root.id, &reserve("send_message", &child))
+                .await
+                .unwrap()
+                .is_none());
+        }
+        assert!(store
+            .begin_audit("/demo", &root.id, &reserve("delegate", &root))
+            .await
+            .is_err());
+        assert!(store
+            .begin_audit("/demo", &root.id, &reserve("cancel", &root))
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]

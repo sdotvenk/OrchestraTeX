@@ -10,7 +10,23 @@ pub enum AgentProviderId {
     CustomAcp,
 }
 
+/// Controls provider availability across launch, discovery, persistence and usage.
+pub const ENABLED_PROVIDERS: &[AgentProviderId] =
+    &[AgentProviderId::Claude, AgentProviderId::Codex];
+
 impl AgentProviderId {
+    pub fn enabled(self) -> bool {
+        ENABLED_PROVIDERS.contains(&self)
+    }
+
+    pub fn require_enabled(self) -> Result<(), String> {
+        if self.enabled() {
+            Ok(())
+        } else {
+            Err("This agent provider is disabled.".into())
+        }
+    }
+
     pub fn display_name(&self) -> &'static str {
         match self {
             AgentProviderId::Claude => "Claude Code",
@@ -288,6 +304,8 @@ pub enum AgentPart {
         id: String,
         call_id: String,
         tool: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        orchestration_audit: bool,
         title: Option<String>,
         status: String, // "pending" | "running" | "completed" | "error"
         input: serde_json::Value,
@@ -382,7 +400,7 @@ pub struct ThreadSummary {
     pub message_count: usize,
     pub last_preview: Option<String>,
     pub status: String, // "idle" | "running" | "waiting_input" | "error"
-    #[serde(default = "allow_agent_delegation_by_default")]
+    #[serde(default, rename = "delegationOptIn")]
     pub allow_agent_delegation: bool,
     #[serde(default)]
     pub last_turn_cancelled: bool,
@@ -400,10 +418,6 @@ pub struct ThreadSummary {
     pub lineage_kind: Option<ThreadLineageKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ThreadSchedule>,
-}
-
-fn allow_agent_delegation_by_default() -> bool {
-    true
 }
 
 impl ThreadSummary {

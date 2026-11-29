@@ -33,6 +33,8 @@ struct PendingCodexServerRequest {
 }
 
 type PendingRpcMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+type CodexStreamFilters =
+    Arc<Mutex<HashMap<(String, String, String), super::orchestration_mcp::StreamRedactor>>>;
 type ActiveAssistantMsgs = Arc<Mutex<HashMap<String, (String, String, String)>>>;
 
 fn bind_review_turn<T>(
@@ -73,18 +75,28 @@ pub struct CodexClient {
     active_review_turns: Arc<Mutex<HashMap<String, super::ReviewTurn>>>,
     pending_server_requests: Arc<Mutex<HashMap<String, PendingCodexServerRequest>>>,
     rate_limit_cache: Arc<Mutex<HashMap<AgentProviderId, RateLimitsSnapshot>>>,
+    delegation_config: Option<Value>,
+    stream_filters: CodexStreamFilters,
+    reader: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 impl CodexClient {
-    pub async fn spawn(
+    pub(super) async fn spawn(
         app: AppHandle,
         store: Arc<ThreadStore>,
         rate_limit_cache: Arc<Mutex<HashMap<AgentProviderId, RateLimitsSnapshot>>>,
         binary_path: &str,
+        delegation: Option<super::orchestration_mcp::Registration>,
     ) -> Result<Self, String> {
         let args = vec!["app-server".to_string(), "--stdio".to_string()];
         let mut cmd = spawn_cli_command(binary_path, &args, "").await;
         super::orchestration_mcp::bypass_proxy(&mut cmd);
+        super::binary::isolate_process_group(&mut cmd);
+        if let Some(registration) = &delegation {
+            cmd.env(super::orchestration_mcp::TOKEN_ENV, registration.token());
+        } else {
+            cmd.env_remove(super::orchestration_mcp::TOKEN_ENV);
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -138,6 +150,9 @@ impl CodexClient {
             active_review_turns: Default::default(),
             pending_server_requests: pending_server_requests.clone(),
             rate_limit_cache: rate_limit_cache.clone(),
+            delegation_config: delegation.map(|registration| registration.codex_config()),
+            stream_filters: Default::default(),
+            reader: Default::default(),
         };
 
         if let Some(stderr) = stderr {
@@ -163,7 +178,7 @@ impl CodexClient {
         let app_out = app.clone();
         let store_out = store.clone();
         let client_for_reader = client.clone();
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = reader.next_line().await {
                 let trimmed = line.trim();
@@ -241,26 +256,26 @@ impl CodexClient {
             }
         });
 
-        // Initialize handshake
-        client
+        let initialized = client
             .rpc_call(
                 "initialize",
                 json!({
-                    "clientInfo": {
-                        "name": "orchestratex",
-                        "version": "0.1.3"
-                    },
-                    "capabilities": {
-                        "experimentalApi": true
-                    }
+                    "clientInfo": {"name": "orchestratex", "version": "0.1.3"},
+                    "capabilities": {"experimentalApi": true}
                 }),
             )
-            .await?;
-
-        client.send_notification("initialized", json!({}))?;
-        // Keep the child local until initialization succeeds. Discovery can be cancelled
-        // while the reader still holds a client clone.
+            .await
+            .and_then(|_| client.send_notification("initialized", json!({})));
+        if let Err(error) = initialized {
+            super::binary::kill_process_tree(&mut child).await;
+            reader.abort();
+            let _ = reader.await;
+            return Err(error);
+        }
+        // The probe can be cancelled while initialize is pending. Keep the
+        // child local until initialization succeeds so cancellation drops it.
         *child_arc.lock().await = Some(child);
+        *client.reader.lock().await = Some(reader);
         Ok(client)
     }
 
@@ -346,18 +361,8 @@ impl CodexClient {
         let sandbox_mode =
             map_codex_sandbox_mode(thread.summary.interaction_mode, thread.summary.runtime_mode);
 
-        let registration = app
-            .state::<super::AgentManagerState>()
-            .orchestration
-            .mcp
-            .register(app, &thread.summary)
-            .await
-            .ok();
-        super::orchestration::update_support(app, store, &thread.summary, registration.is_some())
-            .await;
-        let config = registration
-            .as_ref()
-            .map(|registration| registration.codex_config());
+        let config = self.delegation_config.as_ref();
+        super::orchestration::update_support(app, store, &thread.summary, config.is_some()).await;
 
         if let Some(ref codex_tid) = thread.summary.provider_session_id {
             let already_mapped = self.codex_to_local.lock().await.contains_key(codex_tid);
@@ -591,25 +596,15 @@ impl CodexClient {
 
     pub async fn fork_thread(
         &self,
-        app: &AppHandle,
         source_codex_tid: &str,
         forked: &super::types::ThreadSummary,
     ) -> Result<String, String> {
-        // Supply a fresh scope at fork time, before the server loads the copied session.
-        let config = app
-            .state::<super::AgentManagerState>()
-            .orchestration
-            .mcp
-            .register(app, forked)
-            .await?
-            .codex_config();
         let res = self
             .rpc_call(
                 "thread/fork",
                 json!({
                     "threadId": source_codex_tid,
                     "cwd": forked.effective_workspace_path(),
-                    "config": config,
                 }),
             )
             .await?;
@@ -677,7 +672,11 @@ impl CodexClient {
 
     pub async fn kill(&self) {
         if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.kill().await;
+            super::binary::kill_process_tree(&mut child).await;
+        }
+        if let Some(reader) = self.reader.lock().await.take() {
+            reader.abort();
+            let _ = reader.await;
         }
     }
 }
@@ -760,6 +759,7 @@ pub async fn probe_codex(
         return ProviderStatus {
             id: AgentProviderId::Codex,
             name: AgentProviderId::Codex.display_name().to_string(),
+
             transport: "app-server".to_string(),
             installed: false,
             binary_path: None,
@@ -811,6 +811,7 @@ pub async fn probe_codex(
                 return ProviderStatus {
                     id: AgentProviderId::Codex,
                     name: AgentProviderId::Codex.display_name().to_string(),
+
                     transport: "app-server".to_string(),
                     installed: true,
                     binary_path: Some(bin_path),
@@ -902,6 +903,7 @@ pub async fn probe_codex(
     ProviderStatus {
         id: AgentProviderId::Codex,
         name: AgentProviderId::Codex.display_name().to_string(),
+
         transport: "app-server".to_string(),
         installed: true,
         binary_path: Some(bin_path),
@@ -933,7 +935,7 @@ pub async fn ensure_codex_client(
             return Ok(existing.clone());
         }
     }
-    let spawned = CodexClient::spawn(app, store, rate_limit_cache, binary_path).await?;
+    let spawned = CodexClient::spawn(app, store, rate_limit_cache, binary_path, None).await?;
     *guard = Some(spawned.clone());
     Ok(spawned)
 }
@@ -1112,6 +1114,13 @@ async fn handle_codex_notification(
             }
         }
         "turn/completed" => {
+            if let Some(turn) = params.pointer("/turn/id").and_then(Value::as_str) {
+                client
+                    .stream_filters
+                    .lock()
+                    .await
+                    .retain(|(id, _, _), _| id != turn);
+            }
             let codex_tid = params
                 .get("threadId")
                 .and_then(|v| v.as_str())
@@ -1387,6 +1396,16 @@ async fn emit_codex_delta(
     else {
         return;
     };
+    let delta = client
+        .stream_filters
+        .lock()
+        .await
+        .entry((turn_id.to_owned(), item_id.to_owned(), part_type.to_owned()))
+        .or_default()
+        .push(delta);
+    if delta.is_empty() {
+        return;
+    }
     let msg_id = ensure_codex_assistant_msg(
         app,
         store,
@@ -1406,7 +1425,7 @@ async fn emit_codex_delta(
 
     let _ = store
         .mutate_thread_memory(&project_path, &local_tid, |t| {
-            ThreadStore::append_delta_in_thread(t, &msg_id, &part_id, part_type, delta);
+            ThreadStore::append_delta_in_thread(t, &msg_id, &part_id, part_type, &delta);
         })
         .await;
 
@@ -1418,7 +1437,7 @@ async fn emit_codex_delta(
             message_id: msg_id,
             part_id,
             part_type: part_type.to_string(),
-            delta: delta.to_string(),
+            delta,
         },
     );
 }
@@ -1961,6 +1980,7 @@ fn parse_codex_thread_item(item: &Value, completed: bool) -> Option<(AgentPart, 
                     file_path: None,
                     diff: None,
                     parent_tool_call_id: None,
+                    orchestration_audit: false,
                 },
                 changed_files,
             ))
@@ -2011,6 +2031,7 @@ fn parse_codex_thread_item(item: &Value, completed: bool) -> Option<(AgentPart, 
                         Some(diffs.join("\n"))
                     },
                     parent_tool_call_id: None,
+                    orchestration_audit: false,
                 },
                 changed_files,
             ))
@@ -2052,6 +2073,7 @@ fn parse_codex_thread_item(item: &Value, completed: bool) -> Option<(AgentPart, 
                     file_path: None,
                     diff: None,
                     parent_tool_call_id: None,
+                    orchestration_audit: false,
                 },
                 changed_files,
             ))
@@ -2072,6 +2094,7 @@ fn parse_codex_thread_item(item: &Value, completed: bool) -> Option<(AgentPart, 
                 file_path: None,
                 diff: None,
                 parent_tool_call_id: None,
+                orchestration_audit: false,
             },
             changed_files,
         )),
@@ -2092,6 +2115,7 @@ fn parse_codex_thread_item(item: &Value, completed: bool) -> Option<(AgentPart, 
                 file_path: None,
                 diff: None,
                 parent_tool_call_id: None,
+                orchestration_audit: false,
             },
             changed_files,
         )),

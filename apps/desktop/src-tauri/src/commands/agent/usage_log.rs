@@ -357,6 +357,9 @@ impl UsageLogStore {
             let Ok(entry) = serde_json::from_str::<UsageLogEntry>(trimmed) else {
                 continue;
             };
+            if !entry.provider.enabled() {
+                continue;
+            }
             if let Some(s) = start_ms {
                 if entry.timestamp_ms < s {
                     continue;
@@ -1019,6 +1022,39 @@ mod tests {
         assert_eq!(proj_a.total.threads_count, 1);
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn disabled_provider_usage_is_hidden_without_mutating_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.jsonl");
+        let row = |provider| UsageLogEntry {
+            timestamp_ms: 1,
+            project_path: "/paper".into(),
+            thread_id: "thread".into(),
+            provider,
+            model: None,
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: None,
+            dedup_key: None,
+        };
+        let original = [
+            AgentProviderId::Antigravity,
+            AgentProviderId::CustomAcp,
+            AgentProviderId::Codex,
+        ]
+        .map(|provider| serde_json::to_string(&row(provider)).unwrap())
+        .join("\n");
+        tokio::fs::write(&path, &original).await.unwrap();
+        let store = UsageLogStore::new(path.clone());
+        let result = store.query(None, None, Some("/paper")).await.unwrap();
+        assert_eq!(result.entry_count, 1);
+        assert_eq!(result.by_provider[0].provider, AgentProviderId::Codex);
+        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), original);
     }
 
     #[test]

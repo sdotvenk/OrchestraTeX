@@ -233,6 +233,39 @@ pub async fn spawn_cli_command(binary_path: &str, args: &[String], cwd: &str) ->
     cmd
 }
 
+pub(super) fn isolate_process_group(command: &mut TokioCommand) {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x0000_0200); // CREATE_NEW_PROCESS_GROUP
+}
+
+#[cfg(unix)]
+pub(super) fn kill_process_group(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: std::ffi::c_int, signal: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // All callers spawn the child in a new process group.
+    // A negative PID sends SIGKILL to that group, including its descendants.
+    unsafe { kill(-(pid as i32), 9) };
+}
+
+pub(super) async fn kill_process_tree(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        #[cfg(unix)]
+        kill_process_group(pid);
+        #[cfg(windows)]
+        {
+            let _ = command("taskkill.exe")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .output()
+                .await;
+        }
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
 pub fn decode_data_url(data_url: &str) -> Result<(String, Vec<u8>), String> {
     let rest = data_url
         .strip_prefix("data:")
@@ -367,5 +400,37 @@ mod tests {
         let (mime, bytes) = decode_data_url(&url).unwrap();
         assert_eq!(mime, "image/png");
         assert_eq!(bytes, raw);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod process_group_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    #[tokio::test]
+    async fn stop_closes_pipes_held_by_descendants_and_reaps_provider() {
+        let mut command = TokioCommand::new("/bin/sh");
+        command.args(["-c", "sleep 20 & echo ready; wait"]);
+        isolate_process_group(&mut command);
+        command
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut ready = String::new();
+        output.read_line(&mut ready).await.unwrap();
+        assert_eq!(ready.trim(), "ready");
+        kill_process_tree(&mut child).await;
+        assert!(child.try_wait().unwrap().is_some());
+        let mut remainder = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            output.read_to_end(&mut remainder),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(remainder.is_empty());
     }
 }

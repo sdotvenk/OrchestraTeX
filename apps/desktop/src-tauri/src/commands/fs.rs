@@ -283,6 +283,8 @@ pub async fn set_project_path(
             None => return Ok(None),
         },
     };
+    let agents = app.state::<super::agent::AgentManagerState>();
+    let _lifecycle = agents.lifecycle.write().await;
     let _write_guard = PROJECT_WRITES.lock().await;
     validate_project_root(&app, &root).await?;
     let root_text = root
@@ -306,6 +308,15 @@ pub async fn set_project_path(
                 && dunce::canonicalize(path).is_ok_and(|canonical| canonical == root)
         })
         .collect();
+    let switching = state
+        .lock()
+        .map_err(|e| e.to_string())?
+        .project_path
+        .as_deref()
+        != Some(root_text.as_str());
+    if switching {
+        agents.shutdown_all(&app).await;
+    }
     let changed = {
         let mut state = state.lock().map_err(|e| e.to_string())?;
         let changed = state.project_path.as_deref() != Some(root_text.as_str());
