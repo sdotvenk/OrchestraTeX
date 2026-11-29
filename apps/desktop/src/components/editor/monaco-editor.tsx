@@ -188,6 +188,7 @@ export const MonacoEditor = memo(function MonacoEditor({
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const focusEditor = useCallback(() => editorRef.current?.focus(), []);
   const dictation = useSystemDictation(focusEditor);
+  const dictationButtonRef = useRef<HTMLButtonElement>(null);
   const monacoRef = useRef<Monaco | null>(null);
   const isExternalUpdateRef = useRef(false);
   const contentRef = useRef(content);
@@ -766,6 +767,22 @@ export const MonacoEditor = memo(function MonacoEditor({
     };
   }, [comments, editorReady]);
 
+  const showDictation = dictation.available && !readOnly;
+  useEffect(() => {
+    const editor = editorRef.current;
+    const button = dictationButtonRef.current;
+    if (!showDictation || !editorReady || !editor || !button) return;
+
+    const positionButton = (layout: editor.EditorLayoutInfo) => {
+      const right = layout.width - layout.contentLeft - layout.contentWidth;
+      button.style.right = `${12 + right + layout.verticalScrollbarWidth}px`;
+      button.style.bottom = `${12 + layout.horizontalScrollbarHeight}px`;
+    };
+    positionButton(editor.getLayoutInfo());
+    const listener = editor.onDidLayoutChange(positionButton);
+    return () => listener.dispose();
+  }, [editorReady, showDictation]);
+
   const pendingEdits = attributedEdits?.filter((edit) => edit.status === "pending");
 
   return (
@@ -788,12 +805,13 @@ export const MonacoEditor = memo(function MonacoEditor({
         }
       }}
     >
-      {dictation.available && !readOnly && (
+      {showDictation && (
         <button
+          ref={dictationButtonRef}
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={dictation.start}
-          className="absolute bottom-3 right-36 z-10 size-7 rounded-[7px] border border-border bg-panel inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle"
+          className="absolute bottom-[22px] right-[22px] z-10 size-7 rounded-[7px] border border-border bg-panel inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle"
           title="Start dictation (Control-Shift-D)"
           aria-label="Start dictation"
         >

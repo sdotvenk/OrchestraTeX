@@ -6,7 +6,7 @@ import { motion, useReducedMotion } from "framer-motion";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useTheme } from "next-themes";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentDraftInjection } from "@/components/agent/agent-composer";
 import {
   ChatScoreDock,
@@ -1042,7 +1042,9 @@ export default function EditorPage() {
     startWidth: number;
     latestX: number;
   } | null>(null);
+  const previewPaneRef = useRef<HTMLDivElement>(null);
   const previewPanelRef = useRef<HTMLDivElement>(null);
+  const [mountedPdfProject, setMountedPdfProject] = useState<string | null>(null);
 
   const gitStatus = daemon.gitStatus;
 
@@ -1278,6 +1280,11 @@ export default function EditorPage() {
         );
   const minPreviewWidth = Math.min(MIN_PDF_WIDTH, maxPreviewWidth);
   const showLivePreviewEffective = showLivePreview && (!showRightPanel || canFitThreePanes);
+  useEffect(() => {
+    if (daemon.projectPath && (workspaceMode === "chat" ? showChatPdf : showLivePreviewEffective)) {
+      setMountedPdfProject(daemon.projectPath);
+    }
+  }, [daemon.projectPath, showChatPdf, showLivePreviewEffective, workspaceMode]);
   const maxDockedWidth = Math.max(0, writeRowWidth - MIN_WRITE_PANE_WIDTH - 16);
   const effectiveResizeRightWidth = showLivePreviewEffective
     ? threePaneAgentWidth
@@ -1629,18 +1636,12 @@ export default function EditorPage() {
         `${rightPanelWidthRef.current}px`,
       );
     } else {
-      livePreviewWidthRef.current = Math.min(
-        maxPreviewWidth,
-        Math.max(minPreviewWidth, drag.startWidth - delta),
-      );
-      document.documentElement.style.setProperty(
-        "--preview-panel-width",
-        `${livePreviewWidthRef.current}px`,
-      );
-      document.documentElement.style.setProperty(
-        "--preview-drag-scale",
-        String(livePreviewWidthRef.current / drag.startWidth),
-      );
+      const width = Math.min(maxPreviewWidth, Math.max(minPreviewWidth, drag.startWidth - delta));
+      if (width === livePreviewWidthRef.current) return;
+      livePreviewWidthRef.current = width;
+      const paneStyle = previewPaneRef.current?.style;
+      paneStyle?.setProperty("--preview-drag-width", `${width}px`);
+      paneStyle?.setProperty("--preview-drag-scale", String((width - 2) / (drag.startWidth - 2)));
     }
   }, [showLivePreviewEffective, maxDockedWidth, maxPreviewWidth, minPreviewWidth, maxSidebarWidth]);
 
@@ -1649,8 +1650,8 @@ export default function EditorPage() {
       if (event.button !== 0) return;
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
-      const actualPreviewWidth =
-        previewPanelRef.current?.getBoundingClientRect().width ?? livePreviewWidth;
+      const previewPanel = panel === "preview" ? previewPanelRef.current : null;
+      const actualPreviewWidth = previewPanel?.getBoundingClientRect().width ?? livePreviewWidth;
       const startWidth =
         panel === "sidebar"
           ? expandedSidebarWidth
@@ -1666,15 +1667,12 @@ export default function EditorPage() {
         "--right-panel-width",
         `${effectiveResizeRightWidth}px`,
       );
-      document.documentElement.style.setProperty(
-        "--preview-panel-width",
-        `${actualPreviewWidth}px`,
-      );
-      document.documentElement.style.setProperty("--preview-drag-scale", "1");
-      document.documentElement.style.setProperty(
-        "--preview-original-width",
-        `${previewPanelRef.current?.clientWidth ?? actualPreviewWidth}px`,
-      );
+      if (previewPanel) {
+        const paneStyle = previewPaneRef.current?.style;
+        paneStyle?.setProperty("--preview-drag-width", `${actualPreviewWidth}px`);
+        paneStyle?.setProperty("--preview-drag-scale", "1");
+        paneStyle?.setProperty("--preview-original-width", `${previewPanel.clientWidth}px`);
+      }
       setResizing(panel);
     },
     [expandedSidebarWidth, effectiveResizeRightWidth, livePreviewWidth],
@@ -1706,13 +1704,7 @@ export default function EditorPage() {
   useEffect(
     () => () => {
       if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
-      for (const name of [
-        "--sidebar-width",
-        "--right-panel-width",
-        "--preview-panel-width",
-        "--preview-drag-scale",
-        "--preview-original-width",
-      ])
+      for (const name of ["--sidebar-width", "--right-panel-width"])
         document.documentElement.style.removeProperty(name);
     },
     [],
@@ -5448,6 +5440,12 @@ export default function EditorPage() {
               !showUsageDashboard &&
               !showHomeWorkspace,
           );
+          const hasPdfPane = isWriteView || (isAgentsView && workspaceMode === "chat");
+          const isPdfOpen = isWriteView ? showLivePreviewEffective : showChatPdf;
+          const previewWidth = Math.min(
+            maxPreviewWidth,
+            isWriteView && showRightPanel && isPdfOpen ? threePanePdfWidth : livePreviewWidth,
+          );
           const isDockedVisible = isWriteView && showRightPanel;
           const isAgentVisible = isAgentsView || isDockedVisible;
           const isMainWorkspaceVisible = isWriteView || isAgentsView;
@@ -6151,97 +6149,79 @@ export default function EditorPage() {
                     </aside>
                   </div>
 
-                  {((isWriteView && showLivePreviewEffective) ||
-                    (isAgentsView && workspaceMode === "chat" && showChatPdf)) &&
-                    daemon.projectPath && (
-                      <>
-                        <div className="relative group w-1 flex-shrink-0 -mx-1">
-                          {/* biome-ignore lint/a11y/useSemanticElements: A focusable interactive splitter requires the separator role. */}
-                          <div
-                            role="separator"
-                            aria-label="Resize PDF preview"
-                            aria-orientation="vertical"
-                            aria-valuemin={minPreviewWidth}
-                            aria-valuemax={maxPreviewWidth}
-                            aria-valuenow={Math.min(
-                              maxPreviewWidth,
-                              Math.max(minPreviewWidth, livePreviewWidth),
-                            )}
-                            tabIndex={0}
-                            onKeyDown={(event) => {
-                              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                              event.preventDefault();
-                              setLivePreviewWidth((width) =>
-                                Math.min(
-                                  maxPreviewWidth,
-                                  Math.max(
-                                    minPreviewWidth,
-                                    Math.min(maxPreviewWidth, width) +
-                                      (event.key === "ArrowLeft" ? 10 : -10),
-                                  ),
-                                ),
-                              );
-                            }}
-                            onPointerDown={(event) => startResize("preview", event)}
-                            onPointerMove={handleResizeDrag}
-                            onPointerUp={endResize}
-                            onPointerCancel={endResize}
-                            onLostPointerCapture={endResize}
-                            className="absolute inset-y-0 -left-1 -right-1 cursor-col-resize z-10 touch-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-                          />
-                          <div
-                            className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
-                              resizing === "preview" ? "bg-accent" : "group-hover:bg-border-dark"
-                            }`}
-                          />
-                        </div>
+                  {hasPdfPane && daemon.projectPath && (
+                    <div
+                      ref={previewPaneRef}
+                      data-open={isPdfOpen}
+                      data-dragging={resizing === "preview"}
+                      inert={!isPdfOpen}
+                      aria-hidden={!isPdfOpen}
+                      style={
+                        {
+                          "--preview-width": `${previewWidth}px`,
+                          "--preview-splitter-space": `${PDF_SPLITTER_SPACE}px`,
+                        } as CSSProperties
+                      }
+                      className="pdf-pane relative -ml-2 h-full shrink-0 overflow-clip"
+                    >
+                      <div className="absolute inset-y-0 right-[var(--preview-current-width)] w-[var(--preview-splitter-space)] group">
+                        {/* biome-ignore lint/a11y/useSemanticElements: A focusable interactive splitter requires the separator role. */}
                         <div
-                          ref={previewPanelRef}
-                          style={{
-                            width:
-                              resizing === "preview"
-                                ? "var(--preview-panel-width)"
-                                : isWriteView && showRightPanel
-                                  ? threePanePdfWidth
-                                  : Math.min(livePreviewWidth, maxPreviewWidth),
-                            maxWidth: isWriteView
-                              ? `min(55%, max(0px, calc(100% - ${MIN_WRITE_PANE_WIDTH}px)))`
-                              : compactAgents
-                                ? "42%"
-                                : undefined,
+                          role="separator"
+                          aria-label="Resize PDF preview"
+                          aria-orientation="vertical"
+                          aria-valuemin={minPreviewWidth}
+                          aria-valuemax={maxPreviewWidth}
+                          aria-valuenow={previewWidth}
+                          tabIndex={0}
+                          onKeyDown={(event) => {
+                            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                            event.preventDefault();
+                            setLivePreviewWidth(
+                              Math.min(
+                                maxPreviewWidth,
+                                Math.max(
+                                  minPreviewWidth,
+                                  previewWidth + (event.key === "ArrowLeft" ? 10 : -10),
+                                ),
+                              ),
+                            );
                           }}
-                          className={`relative flex-shrink-0 min-w-0 max-w-[55%] h-full border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)] ${
-                            isWriteView ? "rounded-xl" : "rounded-[10px]"
+                          onPointerDown={(event) => startResize("preview", event)}
+                          onPointerMove={handleResizeDrag}
+                          onPointerUp={endResize}
+                          onPointerCancel={endResize}
+                          onLostPointerCapture={endResize}
+                          className="absolute inset-0 cursor-col-resize z-10 touch-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                        />
+                        <div
+                          className={`w-[2px] mx-auto h-full rounded-full transition-colors ${
+                            resizing === "preview" ? "bg-accent" : "group-hover:bg-border-dark"
                           }`}
+                        />
+                      </div>
+                      <div
+                        ref={previewPanelRef}
+                        className={`absolute inset-y-0 right-0 w-[var(--preview-current-width)] border border-border bg-stage overflow-hidden shadow-[var(--frame-shadow)] ${
+                          isWriteView ? "rounded-xl" : "rounded-[10px]"
+                        }`}
+                      >
+                        {isAgentsView &&
+                          workspaceMode === "chat" &&
+                          liveEnabled &&
+                          latexCompiler.compileStatus === "compiling" && (
+                            <span
+                              role="status"
+                              className="absolute z-10 rounded bg-panel px-2 py-1 text-xs text-muted"
+                            >
+                              Updating…
+                            </span>
+                          )}
+                        <div
+                          className="pdf-pane-content size-full"
+                          style={{ pointerEvents: resizing ? "none" : undefined }}
                         >
-                          {isAgentsView &&
-                            workspaceMode === "chat" &&
-                            liveEnabled &&
-                            latexCompiler.compileStatus === "compiling" && (
-                              <span
-                                role="status"
-                                className="absolute z-10 rounded bg-panel px-2 py-1 text-xs text-muted"
-                              >
-                                Updating…
-                              </span>
-                            )}
-                          <div
-                            style={
-                              resizing === "preview"
-                                ? {
-                                    width: "var(--preview-original-width)",
-                                    height: "100%",
-                                    transformOrigin: "top left",
-                                    transform: "scale(var(--preview-drag-scale))",
-                                    pointerEvents: "none",
-                                  }
-                                : {
-                                    width: "100%",
-                                    height: "100%",
-                                    pointerEvents: resizing ? "none" : undefined,
-                                  }
-                            }
-                          >
+                          {(isPdfOpen || mountedPdfProject === daemon.projectPath) && (
                             <LivePdfPreview
                               key={daemon.projectPath}
                               proposal={proposal}
@@ -6319,10 +6299,11 @@ export default function EditorPage() {
                                   : handleCloseLivePreview
                               }
                             />
-                          </div>
+                          )}
                         </div>
-                      </>
-                    )}
+                      </div>
+                    </div>
+                  )}
 
                   {isAgentsView && workspaceMode === "ide" && (
                     <div

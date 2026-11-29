@@ -746,6 +746,38 @@ kbd {
   opacity: 0;
 }
 
+/* Clip the fixed-width preview while its share of the workspace animates. */
+.pdf-pane {
+  --preview-current-width: var(--preview-width);
+  width: calc(var(--preview-current-width) + var(--preview-splitter-space));
+  transition:
+    width 160ms ease-out,
+    visibility 160ms;
+}
+
+.pdf-pane[data-open="false"] {
+  width: 0;
+  visibility: hidden;
+}
+
+.pdf-pane[data-dragging="true"] {
+  --preview-current-width: var(--preview-drag-width);
+  transition: none;
+}
+
+.pdf-pane[data-dragging="true"] .pdf-pane-content {
+  width: var(--preview-original-width);
+  transform: scale(var(--preview-drag-scale));
+  transform-origin: top left;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pdf-pane {
+    transition: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .modal-overlay,
   .modal-content,

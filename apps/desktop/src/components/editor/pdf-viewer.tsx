@@ -485,18 +485,22 @@ export const PdfViewer = memo(function PdfViewer({
     [pageBaseSize],
   );
 
-  // Recompute fit scale on resize when in fit-width / fit-page mode
+  // Fit the current viewport immediately when the document or fit mode changes.
+  // Coalesce container resizes so PDF.js only rasterizes the settled size.
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
-    if (fitMode === "width" || fitMode === "page") computeFitScale(fitMode);
+    if (!el || fitMode === "custom") return;
+    computeFitScale(fitMode);
+    let timer: ReturnType<typeof setTimeout>;
     const observer = new ResizeObserver(() => {
-      if (fitMode === "width" || fitMode === "page") {
-        computeFitScale(fitMode);
-      }
+      clearTimeout(timer);
+      timer = setTimeout(() => computeFitScale(fitMode), 80);
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+    };
   }, [computeFitScale, fitMode]);
 
   // Track currently visible page using IntersectionObserver
