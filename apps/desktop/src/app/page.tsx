@@ -560,7 +560,6 @@ export default function EditorPage() {
   const [showHomeWorkspace, setShowHomeWorkspace] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("ide");
   const [welcomeModeChoice, setWelcomeModeChoice] = useState(false);
-  const [inspectingChatThread, setInspectingChatThread] = useState(false);
   useEffect(() => {
     try {
       const saved =
@@ -572,12 +571,10 @@ export default function EditorPage() {
     } catch {
       /* Storage may be unavailable. */
     }
-    setInspectingChatThread(false);
   }, [daemon.projectPath]);
   const changeWorkspaceMode = useCallback(
     (mode: WorkspaceMode) => {
       setWorkspaceMode(mode);
-      setInspectingChatThread(false);
       setWelcomeModeChoice(false);
       try {
         localStorage.setItem("workspace-mode:last", mode);
@@ -757,52 +754,9 @@ export default function EditorPage() {
   const [agentUsageOpen, setAgentUsageOpen] = useState(false);
   const agent = useAgent({
     projectPath: daemon.projectPath,
-    workspaceMode,
     settings: agentSettings.settings,
     onOpenUsage: () => handleAgentUsageOpenChange(true),
   });
-  const modeThreads = useMemo(
-    () => agent.threads.filter((thread) => (thread.mode ?? "ide") === workspaceMode),
-    [agent.threads, workspaceMode],
-  );
-  const filteredAgent = useMemo(
-    () => ({
-      ...agent,
-      threads: modeThreads,
-      activeThread:
-        inspectingChatThread || (agent.activeThread?.summary.mode ?? "ide") === workspaceMode
-          ? agent.activeThread
-          : null,
-    }),
-    [agent, inspectingChatThread, modeThreads, workspaceMode],
-  );
-  const selectedModeThreads = useRef<Partial<Record<WorkspaceMode, string>>>({});
-  useEffect(() => {
-    void daemon.projectPath;
-    selectedModeThreads.current = {};
-  }, [daemon.projectPath]);
-  useEffect(() => {
-    if (inspectingChatThread || agent.loadingThreads) return;
-    const active = agent.activeThread;
-    if (active && !active.summary.archived && (active.summary.mode ?? "ide") === workspaceMode) {
-      selectedModeThreads.current[workspaceMode] = active.summary.id;
-      return;
-    }
-    const target =
-      modeThreads.find(
-        (thread) => !thread.archived && thread.id === selectedModeThreads.current[workspaceMode],
-      ) ?? modeThreads.find((thread) => !thread.archived);
-    if (target) void agent.loadThread(target.id);
-    else if (active) agent.clearActiveThread();
-  }, [
-    workspaceMode,
-    modeThreads,
-    agent.activeThread,
-    agent.loadingThreads,
-    agent.loadThread,
-    agent.clearActiveThread,
-    inspectingChatThread,
-  ]);
   const { ensureProviders } = agent;
   const handleAgentUsageOpenChange = useCallback(
     (open: boolean) => {
@@ -4413,7 +4367,7 @@ export default function EditorPage() {
 
   const commentDispatchingRef = useRef(false);
   const dispatchComments = async (items: ReviewComment[]) => {
-    const thread = filteredAgent.activeThread;
+    const thread = agent.activeThread;
     const projectPath = daemon.projectPath;
     if (
       !commentRegistry ||
@@ -4587,10 +4541,10 @@ export default function EditorPage() {
           onError={reportCommentError}
           onAddress={workspaceMode === "chat" ? (items) => void dispatchComments(items) : undefined}
           dispatchDisabled={
-            !filteredAgent.activeThread ||
+            !agent.activeThread ||
             agent.sending ||
-            filteredAgent.activeThread.summary.status === "running" ||
-            filteredAgent.activeThread.summary.status === "waiting_input"
+            agent.activeThread.summary.status === "running" ||
+            agent.activeThread.summary.status === "waiting_input"
           }
         />
       )}
@@ -4988,8 +4942,6 @@ export default function EditorPage() {
   const canPublish = topBar.project && !gitStatus?.remote && !isViewingWorktreeHistory;
   const publish = () => void handlePublishToGitHub();
   const openActivityThread = (thread: ThreadSummary) => {
-    const mode = thread.mode ?? "ide";
-    if (mode !== workspaceMode) changeWorkspaceMode(mode);
     void handleOpenOrchestrationThread(thread).catch(() => toast("Could not open thread", "error"));
   };
   const rankedThreads = [...projectThreads].sort((a, b) => {
@@ -5810,7 +5762,7 @@ export default function EditorPage() {
 
               {isAgentsView && workspaceMode === "chat" && showChatThreads && (
                 <ChatThreadList
-                  threads={modeThreads}
+                  threads={agent.threads}
                   activeId={agent.activeThread?.summary.id}
                   onNew={() => void agent.createThread()}
                   onSelect={(id) => {
@@ -5830,9 +5782,7 @@ export default function EditorPage() {
                   }
                 >
                   <OrchestrationSidebar
-                    threads={mergedOrchestrationThreads.filter(
-                      (thread) => (thread.mode ?? "ide") === workspaceMode,
-                    )}
+                    threads={mergedOrchestrationThreads}
                     activeThreadId={activeWorkspaceThread?.id}
                     activeProjectPath={daemon.projectPath}
                     prByThreadId={orchestration.pullRequests}
@@ -5900,31 +5850,6 @@ export default function EditorPage() {
                     )}
                   </div>
 
-                  {isWriteView &&
-                    workspaceMode === "ide" &&
-                    agent.threads.some((thread) => thread.mode === "chat" && !thread.archived) && (
-                      <details className="absolute top-2 right-2 z-30 rounded-lg border border-border bg-panel p-2 text-xs shadow-sm">
-                        <summary className="cursor-pointer">Open chat threads</summary>
-                        {agent.threads
-                          .filter((thread) => thread.mode === "chat" && !thread.archived)
-                          .map((thread) => (
-                            <div key={thread.id} className="flex items-center gap-2 py-1">
-                              <span className="max-w-40 truncate">{thread.title}</span>
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => {
-                                  setInspectingChatThread(true);
-                                  openDockedAgentPanel();
-                                  void agent.loadThread(thread.id);
-                                }}
-                              >
-                                Open
-                              </button>
-                            </div>
-                          ))}
-                      </details>
-                    )}
                   {/* Single persistent AgentPanel across Write (docked), Agents (full), and History (hidden) */}
                   <div
                     aria-hidden={!isAgentVisible}
@@ -6082,12 +6007,7 @@ export default function EditorPage() {
                           }}
                           scoreDock={chatScoreDock}
                           chatHasGit={(activeWorktreePath ? worktreeGitStatus : gitStatus)?.isRepo}
-                          onOpenIdeScoreThread={async (threadId) => {
-                            if (!(await agent.loadThread(threadId))) return;
-                            changeWorkspaceMode("ide");
-                            openDockedAgentPanel();
-                          }}
-                          agent={filteredAgent}
+                          agent={agent}
                           beforeChatMutation={(checkout) => {
                             if (
                               checkout === daemon.projectPath &&
@@ -6111,8 +6031,6 @@ export default function EditorPage() {
                             void daemon.refreshFiles();
                             void daemon.refreshGitStatus();
                           }}
-                          readOnly={inspectingChatThread}
-                          onCloseInspection={() => setInspectingChatThread(false)}
                           agentSettings={agentSettings.settings}
                           onUpdateAgentSettings={agentSettings.updateSettings}
                           onSetDefaultModel={agentSettings.setDefaultModel}

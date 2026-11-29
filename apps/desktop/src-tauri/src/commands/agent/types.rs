@@ -360,8 +360,6 @@ pub struct ScheduleRunResult {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
     pub id: String,
-    #[serde(default = "default_thread_mode")]
-    pub mode: String,
     pub project_path: String,
     pub title: String,
     pub provider_id: AgentProviderId,
@@ -385,10 +383,6 @@ pub struct ThreadSummary {
     pub parent_thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ThreadSchedule>,
-}
-
-fn default_thread_mode() -> String {
-    "ide".to_string()
 }
 
 impl ThreadSummary {

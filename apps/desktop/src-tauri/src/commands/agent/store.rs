@@ -354,7 +354,6 @@ impl ThreadStore {
             full_access_approved: runtime_mode == RuntimeMode::FullAccess,
             summary: ThreadSummary {
                 id: uuid::Uuid::new_v4().to_string(),
-                mode: parent.map_or_else(|| "ide".into(), |parent| parent.mode.clone()),
                 project_path,
                 title: title.unwrap_or_else(|| "New Chat".to_string()),
                 provider_id,
@@ -628,6 +627,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lists_legacy_ide_and_chat_threads_together_with_their_history() {
+        let dir = TempDir::new().unwrap();
+        let store = ThreadStore::new(dir.path().to_path_buf());
+        let project = "/tmp/shared-paper";
+        let parent = store
+            .create_thread(
+                project.into(),
+                AgentProviderId::Claude,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::ApprovalRequired,
+                Some("Parent".into()),
+            )
+            .await
+            .unwrap();
+        let child = store
+            .create_thread_with_parent(
+                project.into(),
+                AgentProviderId::Codex,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::ApprovalRequired,
+                Some("Child".into()),
+                Some(&parent.summary),
+            )
+            .await
+            .unwrap();
+        let child = store
+            .mutate_thread(project, &child.summary.id, |thread| {
+                ThreadStore::append_message_to_thread(
+                    thread,
+                    serde_json::from_value(serde_json::json!({
+                        "id": "legacy-turn", "role": "user", "createdAt": 1000, "changedFiles": [],
+                        "parts": [{"id": "legacy-text", "type": "text", "text": "Check citations"}]
+                    }))
+                    .unwrap(),
+                );
+            })
+            .await
+            .unwrap()
+            .unwrap();
+
+        let expected_parent = serde_json::to_value(&parent).unwrap();
+        let expected_child = serde_json::to_value(&child).unwrap();
+        let mut legacy = [expected_parent.clone(), expected_child.clone()];
+        legacy[0]["summary"]["mode"] = serde_json::json!("ide");
+        legacy[1]["summary"]["mode"] = serde_json::json!("chat");
+        tokio::fs::write(
+            store.project_file(project),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let migrated = ThreadStore::new(dir.path().to_path_buf());
+        let listed = migrated.list_threads(project).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|thread| thread.id == parent.summary.id));
+        assert!(listed.iter().any(|thread| {
+            thread.id == child.summary.id
+                && thread.parent_thread_id.as_deref() == Some(parent.summary.id.as_str())
+        }));
+        let loaded = migrated
+            .get_thread(project, &child.summary.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), expected_child);
+
+        migrated.save_thread(loaded).await.unwrap();
+        let persisted: Vec<serde_json::Value> = serde_json::from_slice(
+            &tokio::fs::read(migrated.project_file(project))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted.len(), 2);
+        assert!(persisted.contains(&expected_parent));
+        assert!(persisted.contains(&expected_child));
+    }
+
+    #[tokio::test]
     async fn thread_store_crud_roundtrip() {
         let dir = TempDir::new().unwrap();
         let store = ThreadStore::new(dir.path().to_path_buf());
@@ -782,7 +865,6 @@ mod tests {
         assert_eq!(parent.summary.parent_thread_id, None);
         assert_eq!(parent.summary.schedule, None);
 
-        parent.summary.mode = "chat".into();
         let storage = store.worktrees_dir(project);
         let checkout = storage.join(&parent.summary.id);
         std::fs::create_dir_all(&checkout).unwrap();
@@ -808,7 +890,6 @@ mod tests {
             Some(parent.summary.id.as_str())
         );
 
-        assert_eq!(child.summary.mode, "chat");
         assert_eq!(child.summary.workspace_path, parent.summary.workspace_path);
         assert_eq!(
             child.summary.workspace_branch,

@@ -18,7 +18,6 @@ import type {
   RuntimeMode,
   SlashCommandInfo,
   ThreadSummary,
-  WorkspaceMode,
 } from "./types";
 import {
   type AgentState,
@@ -54,7 +53,6 @@ export interface UseAgentOptions {
   projectPath: string | null;
   settings: AgentSettings;
   onOpenUsage?: () => void;
-  workspaceMode?: WorkspaceMode;
 }
 
 export interface CreateThreadOptions {
@@ -112,16 +110,9 @@ export function resolvePreferredEffort(
   return supported[0] ?? undefined;
 }
 
-export function useAgent({
-  projectPath,
-  settings,
-  onOpenUsage,
-  workspaceMode = "ide",
-}: UseAgentOptions) {
+export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions) {
   const [state, setState] = useState<AgentState>(createInitialAgentState);
 
-  const workspaceModeRef = useRef(workspaceMode);
-  workspaceModeRef.current = workspaceMode;
   const clearActiveThread = useCallback(
     () => setState((prev) => ({ ...prev, activeThread: null })),
     [],
@@ -422,7 +413,6 @@ export function useAgent({
           interactionMode: opts?.interactionMode ?? settingsRef.current.defaultInteractionMode,
           runtimeMode: opts?.runtimeMode ?? settingsRef.current.defaultRuntimeMode,
           title: opts?.title,
-          mode: workspaceModeRef.current,
         }),
       );
       setState((prev) => ({
@@ -721,11 +711,7 @@ export function useAgent({
             : stateRef.current.activeThread;
       }
 
-      if (
-        !thread ||
-        thread.summary.projectPath !== targetProject ||
-        (!opts?.targetThreadId && (thread.summary.mode ?? "ide") !== workspaceModeRef.current)
-      ) {
+      if (!thread || thread.summary.projectPath !== targetProject) {
         if (opts?.requireIdle) throw new Error("The selected thread is no longer available");
         thread = await createThread();
       }

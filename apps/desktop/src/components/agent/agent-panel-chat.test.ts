@@ -42,7 +42,6 @@ const provider: ProviderStatus = {
 function makeSummary(id: string, parentThreadId?: string | null): ThreadSummary {
   return {
     id,
-    mode: "chat",
     projectPath: "/project",
     title: `Thread ${id}`,
     providerId: "claude",

@@ -65,14 +65,11 @@ interface AgentPanelProps {
   onOpenAgentSettings: () => void;
   onOpenWorkspace?: () => void;
   onApproveInteraction?: (threadId: string, interactionId: string) => void;
-  readOnly?: boolean;
-  onCloseInspection?: () => void;
   mode?: "docked" | "workspace";
   threePane?: boolean;
   chatMode?: boolean;
   score?: React.ComponentProps<typeof ChatScore>["score"];
   scoreDock?: HTMLDivElement | null;
-  onOpenIdeScoreThread?: (threadId: string) => Promise<void>;
   onSwitchToPdf?: () => void;
   onDockInWrite?: () => void;
   latestBuildLogExcerpt?: string | null;
@@ -104,14 +101,11 @@ export const AgentPanel = memo(function AgentPanel({
   onOpenAgentSettings,
   onOpenWorkspace,
   onApproveInteraction,
-  readOnly = false,
-  onCloseInspection,
   mode = "docked",
   threePane = false,
   chatMode = false,
   score,
   scoreDock,
-  onOpenIdeScoreThread,
   onSwitchToPdf,
   onDockInWrite,
   latestBuildLogExcerpt = null,
@@ -139,7 +133,7 @@ export const AgentPanel = memo(function AgentPanel({
   const projectFiles = useMemo(() => flattenFileNodes(files, projectPath), [files, projectPath]);
 
   const activeThread = agent.activeThread;
-  const contextControl = projectPath && !readOnly && (
+  const contextControl = projectPath && (
     <ProjectContext key={projectPath} projectPath={projectPath} thread={activeThread} />
   );
   const activeThreadId = activeThread?.summary.id ?? null;
@@ -165,11 +159,6 @@ export const AgentPanel = memo(function AgentPanel({
       return;
     }
     try {
-      const summary = score?.threads.find((thread) => thread.id === mark.threadId);
-      if ((summary?.mode ?? "ide") === "ide" && onOpenIdeScoreThread) {
-        await onOpenIdeScoreThread(mark.threadId);
-        return;
-      }
       const thread =
         mark.threadId === activeThreadId ? activeThread : await agent.loadThread(mark.threadId);
       if (!thread) return;
@@ -359,27 +348,7 @@ export const AgentPanel = memo(function AgentPanel({
 
   return (
     <div className="h-full w-full flex flex-col bg-panel min-h-0 min-w-0">
-      {readOnly && (
-        <>
-          <div className="flex items-center justify-between border-b border-border p-3 text-xs">
-            <span>Inspecting chat thread</span>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onCloseInspection}>
-              Close
-            </button>
-          </div>
-          <MessageTimeline
-            thread={activeThread}
-            turnErrors={activeThread ? agent.turnErrors[activeThread.summary.id] : undefined}
-            projectPath={projectPath}
-            projectFiles={projectFiles}
-            activeFile={activeFile}
-            onFileClick={onFileClick}
-            onQuickPrompt={() => {}}
-            onRespondInteraction={async () => {}}
-          />
-        </>
-      )}
-      <div className={readOnly ? "hidden" : "h-full min-h-0 flex flex-col"}>
+      <div className="h-full min-h-0 flex flex-col">
         {mode === "docked" && !threePane ? (
           <>
             <div className="h-9 bg-[var(--tab-strip-bg)] border-b border-border flex items-center shrink-0 min-w-0">
@@ -594,7 +563,6 @@ export const AgentPanel = memo(function AgentPanel({
         )}
 
         {chatMode &&
-          !readOnly &&
           score &&
           scoreDock &&
           createPortal(
@@ -613,7 +581,7 @@ export const AgentPanel = memo(function AgentPanel({
             scoreDock,
           )}
 
-        {chatMode && activeThread && view === "chat" && !readOnly && (
+        {chatMode && activeThread && view === "chat" && (
           <div className="@container flex min-w-0 items-center border-b border-border px-3 shrink-0">
             <div className="flex min-w-0 overflow-x-auto" role="tablist" aria-label="Thread views">
               {(Object.keys(CHAT_TABS) as ChatTab[]).map((tab) => (
@@ -712,7 +680,7 @@ export const AgentPanel = memo(function AgentPanel({
           />
         ) : (
           <>
-            {chatMode && activeThread && !readOnly && beforeChatMutation && onChatFilesChanged && (
+            {chatMode && activeThread && beforeChatMutation && onChatFilesChanged && (
               <ChatTurnDiff
                 key={selectedTab?.markId ?? activeThread.summary.id}
                 thread={activeThread}
@@ -726,7 +694,7 @@ export const AgentPanel = memo(function AgentPanel({
                 onCancelPreview={onCancelPreview}
               />
             )}
-            {chatMode && activeThread && !readOnly && chatTab === "subagents" ? (
+            {chatMode && activeThread && chatTab === "subagents" ? (
               <div className="flex-1 min-h-0 overflow-auto p-4">
                 {agent.threads
                   .filter(
@@ -754,7 +722,6 @@ export const AgentPanel = memo(function AgentPanel({
             ) : !(
                 chatMode &&
                 activeThread &&
-                !readOnly &&
                 chatTab === "diff" &&
                 beforeChatMutation &&
                 onChatFilesChanged
@@ -807,7 +774,7 @@ export const AgentPanel = memo(function AgentPanel({
                   </div>
                 )}
                 <AgentComposer
-                  key={chatMode ? (activeThread?.summary.id ?? "new") : "ide"}
+                  key={activeThread?.summary.id ?? "new"}
                   compact={mode === "docked"}
                   chatMode={chatMode}
                   activeFile={activeFile ? toRelativeProjectPath(activeFile, projectPath) : null}

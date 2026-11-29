@@ -684,14 +684,13 @@ pub async fn agent_create_thread(
     interaction_mode: Option<InteractionMode>,
     runtime_mode: Option<RuntimeMode>,
     title: Option<String>,
-    mode: Option<String>,
 ) -> Result<AgentThread, String> {
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     if runtime_mode == Some(RuntimeMode::FullAccess) {
         confirm_full_access(&app, &project_path).await?;
     }
     let store = state.get_store(&app).await?;
-    let mut thread = store
+    let thread = store
         .create_thread(
             project_path,
             provider_id,
@@ -702,10 +701,6 @@ pub async fn agent_create_thread(
             title,
         )
         .await?;
-    if mode.as_deref() == Some("chat") {
-        thread.summary.mode = "chat".to_string();
-        store.save_thread(thread.clone()).await?;
-    }
     let _ = app.emit_to(
         "main",
         "agent-event",
@@ -1015,7 +1010,6 @@ pub async fn agent_fork_thread(
         full_access_approved: source.full_access_approved,
         summary: ThreadSummary {
             id: new_id.clone(),
-            mode: source.summary.mode.clone(),
             project_path: source.summary.project_path.clone(),
             title: format!("{} (Fork)", source.summary.title),
             provider_id: source.summary.provider_id,

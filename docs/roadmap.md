@@ -35,11 +35,8 @@ Conclusions:
 ### Two modes, one project
 
 - A **top-level IDE / Chat toggle**. New users **choose on first launch**; switching is one click.
-- Both modes share the same project files, checkpoints, comments and memory.
-- **Threads are separate per mode.** IDE-mode threads (the current agent panel) are not mixed into
-  the Chat-mode thread list, but Chat-mode threads can be opened from IDE mode to inspect their
-  work and edit by hand. Use case: a few turns with an agent go badly, so the user switches to IDE
-  and fixes it themselves.
+- Both modes share the same project files, threads, subthreads, history, checkpoints, comments and
+  memory. Switching modes changes the layout and keeps the selected thread open.
 
 ### IDE mode
 
@@ -227,7 +224,7 @@ WebView via rendered output. Findings from the Neon re-check of `0deac93`.
 
 | # | Task | Model |
 |---|---|---|
-| M | Top-level IDE/Chat toggle, first-launch choice, per-project state, separate thread lists with cross-mode inspection | sol |
+| M | Top-level IDE/Chat toggle, first-launch choice, per-project state, a shared thread list | sol |
 | H0 | **Complete.** Seeded drafts met the compile-time budget on the synthetic article and exceeded it on PhoENICS. Proceed with H1 without new installer dependencies, defer H2 and skip H3 for this wave. Edit-to-visible timing remains an H1 acceptance check. [Spike results](live-preview-spike.md) | sol |
 | H1 | **Implemented.** Seeded drafts and full idle builds, cancellable draft processes, offscreen PDF rendering, and artifact-scoped SyncTeX. On PhoENICS, three warm drafts took 2.52–2.73 s from watcher notification to paint (2.64–2.79 s from file write). Full previews took 8.11–8.54 s from notification, including idle time. PhoENICS remains above the <1 s draft target. | sol |
 | H2 | Section rebuilds | sol |
