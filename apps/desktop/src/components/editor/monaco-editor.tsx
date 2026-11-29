@@ -789,19 +789,10 @@ export const MonacoEditor = memo(function MonacoEditor({
     <div
       className={`relative flex flex-col ${className}`}
       onKeyDownCapture={(event) => {
-        if (
-          !readOnly &&
-          dictation.available &&
-          !event.nativeEvent.isComposing &&
-          event.ctrlKey &&
-          event.shiftKey &&
-          !event.metaKey &&
-          !event.altKey &&
-          event.key.toLowerCase() === "d"
-        ) {
+        if (!readOnly && !event.nativeEvent.isComposing && dictation.matchesShortcut(event)) {
           event.preventDefault();
           event.stopPropagation();
-          dictation.start();
+          if (!event.repeat) void dictation.toggle();
         }
       }}
     >
@@ -810,10 +801,12 @@ export const MonacoEditor = memo(function MonacoEditor({
           ref={dictationButtonRef}
           type="button"
           onMouseDown={(event) => event.preventDefault()}
-          onClick={dictation.start}
-          className="absolute bottom-[22px] right-[22px] z-10 size-7 rounded-[7px] border border-border bg-panel inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle"
-          title="Start dictation (Control-Shift-D)"
-          aria-label="Start dictation"
+          onClick={() => void dictation.toggle()}
+          className="absolute bottom-[22px] right-[22px] z-10 size-7 rounded-[7px] border border-border bg-panel inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle aria-pressed:bg-accent-soft aria-pressed:text-accent"
+          title={dictation.title}
+          aria-label={dictation.label}
+          aria-pressed={dictation.active}
+          aria-keyshortcuts={dictation.shortcut}
         >
           <Microphone className="size-4" aria-hidden="true" />
         </button>

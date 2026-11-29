@@ -1,8 +1,8 @@
 use tauri::AppHandle;
 
-/// Ask the focused native responder to start macOS system dictation.
+/// Ask the focused native responder to toggle macOS system dictation.
 #[tauri::command]
-pub async fn start_dictation(app: AppHandle) -> Result<(), String> {
+pub async fn toggle_dictation(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -19,7 +19,7 @@ pub async fn start_dictation(app: AppHandle) -> Result<(), String> {
         if rx.await.map_err(|_| "Dictation request was cancelled")? {
             Ok(())
         } else {
-            Err("macOS could not start dictation for this input. Check System Settings → Keyboard → Dictation.".into())
+            Err("macOS could not toggle dictation for this input. Check System Settings → Keyboard → Dictation.".into())
         }
     }
     #[cfg(not(target_os = "macos"))]

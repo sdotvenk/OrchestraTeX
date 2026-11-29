@@ -499,9 +499,9 @@ export function AgentComposer({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
-    if (dictation.available && e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
+    if (projectPath && dictation.matchesShortcut(e)) {
       e.preventDefault();
-      dictation.start();
+      if (!e.repeat) void dictation.toggle();
       return;
     }
     if (popoverState) {
@@ -1126,10 +1126,13 @@ export function AgentComposer({
               <button
                 type="button"
                 disabled={!projectPath}
-                onClick={dictation.start}
-                className="size-7 rounded-[7px] inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors shrink-0"
-                title="Start dictation (Control-Shift-D)"
-                aria-label="Start dictation"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void dictation.toggle()}
+                className="size-7 rounded-[7px] inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors shrink-0 aria-pressed:bg-accent-soft aria-pressed:text-accent"
+                title={dictation.title}
+                aria-label={dictation.label}
+                aria-pressed={dictation.active}
+                aria-keyshortcuts={dictation.shortcut}
               >
                 <Microphone className="size-4" aria-hidden="true" />
               </button>
