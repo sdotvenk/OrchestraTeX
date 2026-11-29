@@ -112,8 +112,13 @@ static NSMutableDictionary<NSString *, OXArtifactPreview *> *previews;
     webView.navigationDelegate = self;
     webView.UIDelegate = self;
     webView.allowsLinkPreview = NO;
-    if (@available(macOS 13.3, *)) {
+    // Runtime checks instead of @available: Rust links with -nodefaultlibs, so the
+    // compiler-rt helper (__isPlatformVersionAtLeast) behind @available is missing.
+    if ([webView respondsToSelector:@selector(setInspectable:)]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
         webView.inspectable = NO;
+#pragma clang diagnostic pop
     }
     [webView unregisterDraggedTypes];
 
@@ -166,8 +171,11 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     BOOL allow = _context && action.targetFrame.isMainFrame
         && [action.request.HTTPMethod isEqualToString:@"GET"]
         && ox_artifact_rust_navigation(_context, action.request.URL.absoluteString.UTF8String);
-    if (@available(macOS 11.3, *)) {
+    if ([action respondsToSelector:@selector(shouldPerformDownload)]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
         allow = allow && !action.shouldPerformDownload;
+#pragma clang diagnostic pop
     }
     decisionHandler(allow ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
