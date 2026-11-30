@@ -1,4 +1,4 @@
-import type { AgentMessage } from "./types";
+import type { AgentMessage, AgentProviderId, AttachmentInput } from "./types";
 
 /** Carry only the latest exchange through the selected message, with bounded text. */
 export function buildThreadSeed(messages: AgentMessage[], throughId: string): string {
@@ -64,4 +64,36 @@ export async function summarizeThreadSeed(
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+export interface ThreadHandoff {
+  providerId: AgentProviderId;
+  attachments: { id: string; input: AttachmentInput }[];
+  summarize: () => Promise<string>;
+}
+
+/** Offer snapshots from user messages through the chosen point in the conversation. */
+export function threadHandoffAttachments(messages: AgentMessage[], throughId: string) {
+  const end = messages.findIndex((message) => message.id === throughId);
+  if (end < 0) return [];
+  return messages.slice(0, end + 1).flatMap((message) => {
+    if (message.role !== "user") return [];
+    return message.parts.flatMap((part) => {
+      if (part.type !== "image" && part.type !== "document") return [];
+      if (!part.url.startsWith(`data:${part.mime};base64,`)) return [];
+      return [
+        {
+          id: `${message.id}:${part.id}`,
+          input: { filename: part.filename || "Image", mime: part.mime, dataUrl: part.url },
+        },
+      ];
+    });
+  });
+}
+
+export function selectedHandoffAttachments(
+  candidates: ThreadHandoff["attachments"],
+  selected: ReadonlySet<string>,
+) {
+  return candidates.filter(({ id }) => selected.has(id)).map(({ input }) => input);
 }

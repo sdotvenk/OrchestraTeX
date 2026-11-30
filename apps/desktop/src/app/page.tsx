@@ -73,7 +73,14 @@ import { formatProviderDisplayName } from "@/lib/agent/model-display";
 import type { ScoreMark } from "@/lib/agent/score";
 import { getThreadFamily } from "@/lib/agent/thread-lineage";
 import type { MessageSearchHit, MessageSearchTarget } from "@/lib/agent/thread-search";
-import type { AgentProviderId, AgentThread, ThreadSummary, WorkspaceMode } from "@/lib/agent/types";
+import type { ThreadHandoff } from "@/lib/agent/thread-seed";
+import type {
+  AgentProviderId,
+  AgentThread,
+  AttachmentInput,
+  ThreadSummary,
+  WorkspaceMode,
+} from "@/lib/agent/types";
 import { computeDateRange, queryUsageLog } from "@/lib/agent/usage-dashboard";
 import { useAgentEdits } from "@/lib/agent/use-agent-edits";
 import { useOrchestration } from "@/lib/agent/use-orchestration";
@@ -643,6 +650,7 @@ export default function EditorPage() {
   const [newThreadRequest, setNewThreadRequest] = useState<{
     project: string;
     onCreated?: () => void;
+    handoff?: ThreadHandoff;
   } | null>(null);
   const [mergePreview, setMergePreview] = useState<{
     dir: string;
@@ -3575,9 +3583,21 @@ export default function EditorPage() {
     await orchestration.refreshThreads();
   };
 
+  const currentPdf = latexCompiler.displayedArtifact ?? latexCompiler.previewArtifact;
+  const captureCurrentPdf = useCallback(async () => {
+    if (!currentPdf || currentPdf.projectPath !== currentProjectRef.current) {
+      throw new Error("Compile the current project to attach its PDF.");
+    }
+    return invoke<AttachmentInput>("latex_capture_pdf_attachment", {
+      projectPath: currentPdf.projectPath,
+      pdfPath: currentPdf.path,
+    });
+  }, [currentPdf]);
+
   const openNewThread = useCallback(
-    (onCreated?: () => void) => {
-      if (daemon.projectPath) setNewThreadRequest({ project: daemon.projectPath, onCreated });
+    (onCreated?: () => void, handoff?: ThreadHandoff) => {
+      if (daemon.projectPath)
+        setNewThreadRequest({ project: daemon.projectPath, onCreated, handoff });
     },
     [daemon.projectPath],
   );
@@ -5371,9 +5391,26 @@ export default function EditorPage() {
         <NewThreadDialog
           projectPath={newThreadRequest.project}
           onClose={() => setNewThreadRequest(null)}
-          onCreate={async (separateCopy) => {
-            const created = await agent.createThread({ separateCopy });
-            if (created) newThreadRequest.onCreated?.();
+          handoff={newThreadRequest.handoff}
+          onCreate={async (separateCopy, attachments) => {
+            const { project, handoff, onCreated } = newThreadRequest;
+            const text = await handoff?.summarize();
+            if (currentProjectRef.current !== project) return;
+            const created = await agent.createThread({
+              separateCopy,
+              providerId: handoff?.providerId,
+            });
+            if (!created || currentProjectRef.current !== project) return;
+            if (text || attachments.length > 0) {
+              setAgentDraftInjection({
+                id: Date.now(),
+                text: text ?? "",
+                attachments,
+                threadId: created.summary.id,
+                projectPath: project,
+              });
+            }
+            onCreated?.();
             setNewThreadRequest(null);
           }}
         />
@@ -6181,6 +6218,11 @@ export default function EditorPage() {
                       <AgentErrorBoundary onReset={handleResetAgentBoundary}>
                         <AgentPanel
                           onNewThread={openNewThread}
+                          captureCurrentPdf={
+                            currentPdf && currentPdf.projectPath === daemon.projectPath
+                              ? captureCurrentPdf
+                              : undefined
+                          }
                           onPreviewPdf={(dir, threadId, checkpointId) =>
                             void previewProposal(dir, threadId, checkpointId)
                           }

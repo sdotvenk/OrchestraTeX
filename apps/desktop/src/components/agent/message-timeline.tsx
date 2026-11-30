@@ -714,6 +714,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 const images = msg.parts.filter(
                   (p): p is Extract<AgentPart, { type: "image" }> => p.type === "image",
                 );
+                const documents = msg.parts.filter((part) => part.type === "document");
                 const textParts = msg.parts.filter(
                   (p): p is Extract<AgentPart, { type: "text" }> => p.type === "text",
                 );
@@ -747,6 +748,20 @@ export const MessageTimeline = memo(function MessageTimeline({
                               height={80}
                               className="h-20 w-auto rounded-lg border border-border object-contain bg-panel"
                             />
+                          ))}
+                        </div>
+                      )}
+
+                      {documents.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {documents.map((document) => (
+                            <span
+                              key={document.id}
+                              title={document.filename}
+                              className="inline-flex h-7 max-w-full items-center rounded-lg border border-border bg-subtle px-2 font-mono text-xs"
+                            >
+                              <span className="truncate">{document.filename}</span>
+                            </span>
                           ))}
                         </div>
                       )}

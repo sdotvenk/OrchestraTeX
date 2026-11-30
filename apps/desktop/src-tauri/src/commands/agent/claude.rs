@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use super::binary::{decode_data_url, find_cli_binary, spawn_cli_command};
+use super::binary::{find_cli_binary, spawn_cli_command};
 use super::store::ThreadStore;
 use super::types::{
     now_millis, AccountInfo, AgentMessage, AgentPart, AgentProviderId, AgentStreamEvent,
@@ -88,20 +88,24 @@ impl ClaudeSessionHandle {
     ) -> Result<(), String> {
         let mut content_blocks: Vec<Value> = Vec::new();
         for att in attachments {
-            if let Some(ref data_url) = att.data_url {
-                if let Ok((mime, _)) = decode_data_url(data_url) {
-                    if let Some((_, b64)) = data_url.split_once(',') {
-                        content_blocks.push(json!({
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": mime,
-                                "data": b64.trim(),
-                            }
-                        }));
-                    }
-                }
+            if super::is_text_attachment(&att.mime) {
+                content_blocks
+                    .push(json!({ "type": "text", "text": super::attachment_text(att)? }));
+                continue;
             }
+            let (_, b64) = att
+                .data_url
+                .as_deref()
+                .and_then(|url| url.split_once(','))
+                .ok_or("Attachment missing data")?;
+            content_blocks.push(json!({
+                "type": if att.mime == "application/pdf" { "document" } else { "image" },
+                "source": {
+                    "type": "base64",
+                    "media_type": att.mime,
+                    "data": b64,
+                }
+            }));
         }
         if !text.trim().is_empty() || content_blocks.is_empty() {
             content_blocks.push(json!({

@@ -184,6 +184,7 @@ pub fn run() {
             commands::latex::latex_compile,
             commands::latex::latex_stop_compilation,
             commands::latex::latex_set_preview_artifact,
+            commands::latex::latex_capture_pdf_attachment,
             commands::latex::profile::latex_get_build_profile,
             commands::latex::profile::latex_save_build_profile,
             commands::latex::latex_clean_aux_files,

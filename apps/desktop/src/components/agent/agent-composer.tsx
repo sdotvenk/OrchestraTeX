@@ -5,6 +5,7 @@ import {
   ArrowBendUpRight,
   ArrowUp,
   CaretDown,
+  FilePdf,
   FileText,
   Microphone,
   Plus,
@@ -43,7 +44,13 @@ import type {
 import { BUILTIN_SLASH_COMMANDS } from "@/lib/agent/use-agent";
 import { useSystemDictation } from "@/lib/dictation/use-system-dictation";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
-import { attachmentLimitError } from "./attachment-limits";
+import {
+  attachmentAccept,
+  attachmentInputSize,
+  attachmentLimitError,
+  attachmentMime,
+  supportsAttachment,
+} from "./attachment-limits";
 import { CheckoutChip, CheckoutChoice } from "./checkout-choice";
 import { ProviderIcon } from "./icons";
 import { fileToAttachmentInput, flattenFileNodes } from "./utils";
@@ -56,6 +63,9 @@ interface LocalAttachment {
 export interface AgentDraftInjection {
   id: number;
   text: string;
+  attachments?: AttachmentInput[];
+  threadId?: string;
+  projectPath?: string;
   contextChip?: {
     label: string;
     snippet: string;
@@ -64,6 +74,7 @@ export interface AgentDraftInjection {
 
 interface AgentComposerProps {
   projectPath: string | null;
+  captureCurrentPdf?: () => Promise<AttachmentInput>;
   files: FileNode[];
   activeFile?: string | null;
   chatMode?: boolean;
@@ -151,6 +162,7 @@ const RUNTIME_OPTIONS: readonly {
 
 export function AgentComposer({
   projectPath,
+  captureCurrentPdf,
   files,
   activeFile,
   chatMode = false,
@@ -206,7 +218,8 @@ export function AgentComposer({
   const [lightboxImage, setLightboxImage] = useState<LocalAttachment | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
-  const pendingAttachmentCount = useRef(0);
+  const [readingAttachments, setReadingAttachments] = useState(false);
+  const readingAttachmentsRef = useRef(false);
   const [activePopoverIdx, setActivePopoverIdx] = useState(0);
   const [dismissedPopoverKey, setDismissedPopoverKey] = useState<string | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<"model" | "options" | null>(null);
@@ -260,7 +273,19 @@ export function AgentComposer({
 
   // Inject external selection as a connected context chip (or plain draft)
   useEffect(() => {
-    if (!draftInjection) return;
+    if (
+      !draftInjection ||
+      (draftInjection.threadId && draftInjection.threadId !== activeThread?.summary.id) ||
+      (draftInjection.projectPath && draftInjection.projectPath !== projectPath)
+    )
+      return;
+    if (draftInjection.attachments?.length) {
+      const carried = draftInjection.attachments.map((input) => ({
+        id: crypto.randomUUID(),
+        input,
+      }));
+      setAttachments((previous) => [...previous, ...carried]);
+    }
     if (draftInjection.contextChip) {
       setContextChip(draftInjection.contextChip);
     } else if (draftInjection.text.trim()) {
@@ -274,7 +299,13 @@ export function AgentComposer({
       adjustTextareaHeight();
       textareaRef.current?.focus();
     });
-  }, [adjustTextareaHeight, draftInjection, onDraftConsumed]);
+  }, [
+    activeThread?.summary.id,
+    adjustTextareaHeight,
+    draftInjection,
+    onDraftConsumed,
+    projectPath,
+  ]);
 
   const currentProviderId =
     activeThread?.summary.providerId ?? activeProviderStatus?.id ?? defaultProvider;
@@ -418,33 +449,61 @@ export function AgentComposer({
     }
   };
 
-  const handleAddFiles = useCallback(
-    async (fileList: FileList | File[]) => {
-      const imgs = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
-      if (imgs.length === 0) return;
-      const error = attachmentLimitError(attachments.length + pendingAttachmentCount.current, imgs);
-      if (error) {
-        setAttachmentError(error);
-        return;
-      }
-      pendingAttachmentCount.current += imgs.length;
+  const readAttachments = useCallback(
+    async (read: () => Promise<AttachmentInput[]>) => {
+      if (!projectPath || readingAttachmentsRef.current) return;
+      readingAttachmentsRef.current = true;
+      setReadingAttachments(true);
       setAttachmentError(null);
       try {
-        const converted = await Promise.all(imgs.map((f) => fileToAttachmentInput(f)));
-        setAttachments((prev) => [
-          ...prev,
-          ...converted.map((input, idx) => ({
-            id: `att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
-            input,
-          })),
-        ]);
+        const inputs = await read();
+        const added = inputs.map((input) => ({ id: crypto.randomUUID(), input }));
+        setAttachments((previous) => [...previous, ...added]);
       } catch (error) {
-        setAttachmentError(`Could not attach file: ${String(error)}`);
+        setAttachmentError(String(error));
       } finally {
-        pendingAttachmentCount.current -= imgs.length;
+        readingAttachmentsRef.current = false;
+        setReadingAttachments(false);
       }
     },
-    [attachments.length],
+    [projectPath],
+  );
+
+  const attachmentBytes = attachments.reduce(
+    (sum, { input }) => sum + attachmentInputSize(input),
+    0,
+  );
+  const checkAttachmentLimits = useCallback(
+    (files: readonly { size: number; mime?: string }[]) => {
+      const error = attachmentLimitError(attachments.length, files, attachmentBytes);
+      if (error) throw new Error(error);
+    },
+    [attachmentBytes, attachments.length],
+  );
+
+  const handleAddFiles = useCallback(
+    async (fileList: FileList | File[], fromPicker = false) => {
+      const files = Array.from(fileList).map((file) => ({
+        file,
+        mime: attachmentMime(file),
+        size: file.size,
+      }));
+      await readAttachments(async () => {
+        if (files.some(({ mime }) => !fromPicker && !mime.startsWith("image/"))) {
+          throw new Error("Use Attach files to choose documents.");
+        }
+        if (files.some(({ mime }) => !supportsAttachment(currentProviderId, mime))) {
+          throw new Error(
+            files.some(({ mime }) => mime === "application/pdf")
+              ? "PDF attachments require Claude Code."
+              : "Choose a Markdown, TeX, plain text, PNG, JPEG, GIF, or WebP file.",
+          );
+        }
+        checkAttachmentLimits(files);
+        return Promise.all(files.map(({ file, mime }) => fileToAttachmentInput(file, mime)));
+      });
+    },
+    [checkAttachmentLimits, currentProviderId, readAttachments],
   );
 
   const handlePaste = useCallback(
@@ -468,7 +527,25 @@ export function AgentComposer({
 
   const handleSubmit = useCallback(
     async (mode: "auto" | "steer" | "queue" = "auto") => {
-      if (delegatingRef.current) return;
+      if (delegatingRef.current || readingAttachmentsRef.current) return;
+      const attachmentProvider = destination?.providerId ?? currentProviderId;
+      if (attachments.some(({ input }) => !supportsAttachment(attachmentProvider, input.mime))) {
+        setAttachmentError(
+          "PDF attachments require Claude Code. Remove the PDF or switch providers.",
+        );
+        return;
+      }
+      const limit = attachmentLimitError(
+        0,
+        attachments.map(({ input }) => ({
+          mime: input.mime,
+          size: attachmentInputSize(input),
+        })),
+      );
+      if (limit) {
+        setAttachmentError(limit);
+        return;
+      }
       const trimmed = text.trim();
       const activeChip = selectedLineRange ?? contextChip;
       const hasBuildLog = Boolean(includeBuildLog && latestBuildLogExcerpt?.trim());
@@ -587,6 +664,7 @@ export function AgentComposer({
       adjustTextareaHeight,
       attachments,
       contextChip,
+      currentProviderId,
       destination,
       isRunning,
       onDelegateMessage,
@@ -667,6 +745,7 @@ export function AgentComposer({
   const canSend =
     Boolean(projectPath) &&
     !sendingDelegation &&
+    !readingAttachments &&
     (!figureKind || text.trim().length > 0) &&
     (text.trim().length > 0 ||
       attachments.length > 0 ||
@@ -1044,7 +1123,7 @@ export function AgentComposer({
                   ? q.displayLabel
                     ? `${q.displayLabel}: ${q.displayText}`
                     : q.displayText
-                  : q.content || `${q.attachments.length} image(s)`}
+                  : q.content || `${q.attachments.length} attachment(s)`}
               </span>
               <div className="ml-auto flex items-center gap-2.5 shrink-0">
                 <button
@@ -1105,7 +1184,11 @@ export function AgentComposer({
         }`}
       >
         {/* Connected Context Chip, Build Log Chip & Image Attachments */}
-        {(selectedLineRange || contextChip || latestBuildLogExcerpt || attachments.length > 0) && (
+        {(selectedLineRange ||
+          contextChip ||
+          latestBuildLogExcerpt ||
+          captureCurrentPdf ||
+          attachments.length > 0) && (
           <div className="pb-2 flex flex-wrap items-center gap-1.5">
             {(selectedLineRange ?? contextChip) && (
               <span
@@ -1150,37 +1233,58 @@ export function AgentComposer({
               </button>
             )}
 
+            {captureCurrentPdf && supportsAttachment(currentProviderId, "application/pdf") && (
+              <button
+                type="button"
+                disabled={readingAttachments}
+                onClick={() =>
+                  void readAttachments(async () => {
+                    checkAttachmentLimits([{ size: 0 }]);
+                    const input = await captureCurrentPdf();
+                    checkAttachmentLimits([{ size: attachmentInputSize(input), mime: input.mime }]);
+                    return [input];
+                  })
+                }
+                className="btn-ghost inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs disabled:opacity-40"
+              >
+                <FilePdf className="size-4" aria-hidden="true" />
+                Include current PDF
+              </button>
+            )}
+
             {attachments.map((att) => (
               <div
                 key={att.id}
-                className="relative group rounded-lg border border-border bg-subtle p-0.5"
+                className="inline-flex h-7 max-w-full items-center gap-1 rounded-lg border border-border bg-subtle px-1.5 text-xs"
               >
-                <button
-                  type="button"
-                  onClick={() => setLightboxImage(att)}
-                  className="block size-11 rounded-md overflow-hidden bg-panel"
-                  title={att.input.filename}
-                >
-                  {att.input.dataUrl && (
+                {att.input.mime.startsWith("image/") && att.input.dataUrl ? (
+                  <button type="button" onClick={() => setLightboxImage(att)} className="shrink-0">
                     <Image
                       unoptimized
                       src={att.input.dataUrl}
                       alt={att.input.filename}
-                      width={44}
-                      height={44}
-                      className="w-full h-full object-cover"
+                      width={20}
+                      height={20}
+                      className="size-5 rounded object-cover"
                     />
-                  )}
-                </button>
+                  </button>
+                ) : (
+                  <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate font-mono" title={att.input.filename}>
+                  {att.input.filename}
+                </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    setAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                  }
-                  className="absolute -top-1.5 -right-1.5 size-4 rounded-full bg-foreground-strong text-panel flex items-center justify-center"
+                  disabled={readingAttachments}
+                  onClick={() => {
+                    setAttachments((prev) => prev.filter((item) => item.id !== att.id));
+                    setAttachmentError(null);
+                  }}
+                  className="btn-ghost inline-flex size-5 shrink-0 items-center justify-center rounded"
                   aria-label={`Remove ${att.input.filename}`}
                 >
-                  <X className="size-2.5" aria-hidden="true" />
+                  <X className="size-3" aria-hidden="true" />
                 </button>
               </div>
             ))}
@@ -1356,12 +1460,12 @@ export function AgentComposer({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept={attachmentAccept(currentProviderId)}
               multiple
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) {
-                  void handleAddFiles(e.target.files);
+                  void handleAddFiles(e.target.files, true);
                 }
                 e.target.value = "";
               }}
@@ -1369,11 +1473,11 @@ export function AgentComposer({
 
             <button
               type="button"
-              disabled={!projectPath}
+              disabled={!projectPath || readingAttachments}
               onClick={() => fileInputRef.current?.click()}
               className="size-7 rounded-[7px] inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors shrink-0"
-              title="Attach image (or paste / drop)"
-              aria-label="Attach image"
+              title="Attach files"
+              aria-label="Attach files"
             >
               <Plus className="size-4" aria-hidden="true" />
             </button>

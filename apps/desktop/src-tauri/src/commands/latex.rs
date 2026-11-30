@@ -1130,6 +1130,17 @@ pub async fn latex_compile(
         .await
         .is_ok_and(|m| m.is_file());
     if exit_code == Some(0) && pdf_exists && sidecar_exists {
+        let attachment_pdf = {
+            let (project, pdf) = (project.clone(), pdf.clone());
+            tokio::task::spawn_blocking(move || {
+                live::read_attachment_pdf(&project, &pdf)
+                    .ok()
+                    .map(Into::into)
+            })
+            .await
+            .ok()
+            .flatten()
+        };
         // Publish only with the matching sidecar and after a final generation/project check.
         let process = state.process.lock().await;
         if state.generation.load(Ordering::SeqCst) != my_gen
@@ -1147,6 +1158,7 @@ pub async fn latex_compile(
         artifacts.project(&project).publish(
             output,
             pdf.clone(),
+            attachment_pdf,
             work_dir.to_path_buf(),
             structure.source_hashes,
             seed_key,
@@ -1221,6 +1233,44 @@ pub async fn latex_set_preview_artifact(
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn latex_capture_pdf_attachment(
+    state: State<'_, LaTeXCompilationState>,
+    agent: State<'_, super::agent::AgentManagerState>,
+    project_state: State<'_, std::sync::Mutex<super::fs::ProjectState>>,
+    project_path: String,
+    pdf_path: String,
+) -> Result<super::agent::types::AttachmentInput, String> {
+    let _lifecycle = agent.lifecycle.read().await;
+    let project = PathBuf::from(super::fs::require_open_project(
+        &project_state,
+        &project_path,
+    )?);
+    let pdf = PathBuf::from(pdf_path);
+    let bytes = state
+        .artifacts
+        .lock()
+        .await
+        .attachment_pdf(&project, &pdf)?;
+    tokio::task::spawn_blocking(move || {
+        let filename = pdf
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Current.pdf");
+        Ok(super::agent::types::AttachmentInput {
+            data_url: Some(format!(
+                "data:application/pdf;base64,{}",
+                super::agent::binary::encode_base64(&bytes),
+            )),
+            file_path: None,
+            mime: "application/pdf".into(),
+            filename: filename.into(),
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 impl LaTeXCompilationState {

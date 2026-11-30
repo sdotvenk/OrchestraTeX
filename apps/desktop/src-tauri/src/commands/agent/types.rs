@@ -316,6 +316,13 @@ pub enum AgentPart {
         parent_tool_call_id: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
+    Document {
+        id: String,
+        url: String,
+        mime: String,
+        filename: String,
+    },
+    #[serde(rename_all = "camelCase")]
     Image {
         id: String,
         url: String,
@@ -330,7 +337,7 @@ impl AgentPart {
             AgentPart::Text { id, .. } => id,
             AgentPart::Reasoning { id, .. } => id,
             AgentPart::Tool { id, .. } => id,
-            AgentPart::Image { id, .. } => id,
+            AgentPart::Image { id, .. } | AgentPart::Document { id, .. } => id,
         }
     }
 }

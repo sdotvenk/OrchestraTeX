@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::collections::{hash_map::DefaultHasher, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(crate) const BUILD_DIR_PREFIX: &str = ".orchestratex-build-";
 
@@ -26,6 +27,7 @@ pub(super) struct SeedKey {
 struct BuildArtifact {
     output: JobDirectory,
     pdf: PathBuf,
+    attachment_pdf: Option<Arc<[u8]>>,
     full: bool,
     source_dir: PathBuf,
     source_hashes: HashMap<PathBuf, u64>,
@@ -54,6 +56,16 @@ impl BuildArtifacts {
             .builds
             .iter()
             .find(|build| build.pdf == pdf)
+    }
+
+    pub fn attachment_pdf(&self, project: &Path, pdf: &Path) -> Result<Arc<[u8]>, String> {
+        self.artifact(project, pdf)
+            .ok_or("This PDF build is no longer available. Compile the document again.")?
+            .attachment_pdf
+            .clone()
+            .ok_or_else(|| {
+                "This PDF could not be captured within the 20 MB attachment limit.".into()
+            })
     }
 
     pub fn source_dir(&self, project: &Path, pdf: &Path) -> Option<&Path> {
@@ -100,6 +112,7 @@ impl ProjectArtifacts {
         &mut self,
         output: JobDirectory,
         pdf: PathBuf,
+        attachment_pdf: Option<Arc<[u8]>>,
         source_dir: PathBuf,
         source_hashes: HashMap<PathBuf, u64>,
         seed: Option<SeedKey>,
@@ -108,6 +121,7 @@ impl ProjectArtifacts {
         self.builds.push_back(BuildArtifact {
             output,
             pdf,
+            attachment_pdf,
             full,
             source_dir,
             source_hashes,
@@ -141,6 +155,59 @@ impl ProjectArtifacts {
             index += 1;
             keep
         });
+    }
+}
+
+pub(super) fn read_attachment_pdf(project: &Path, pdf: &Path) -> Result<Vec<u8>, String> {
+    let relative = pdf
+        .strip_prefix(project)
+        .map_err(|_| "PDF is outside the project.")?;
+    crate::commands::fs::read_bounded_project_file(
+        project,
+        relative,
+        crate::commands::agent::MAX_ATTACHMENT_SIZE as u64,
+    )
+    .map_err(|error| format!("Could not attach this PDF build: {error}"))
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn built_pdf_identity_survives_rebuilds_and_disk_rewrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dunce::canonicalize(dir.path()).unwrap();
+        let mut artifacts = BuildArtifacts::default();
+        let mut paths = Vec::new();
+        for bytes in [b"%PDF-1.5 first", b"%PDF-1.5 newer"] {
+            let output = JobDirectory::create(&project).await.unwrap();
+            let pdf = output.path().join("paper.pdf");
+            tokio::fs::write(&pdf, bytes).await.unwrap();
+            artifacts.project(&project).publish(
+                output,
+                pdf.clone(),
+                Some(read_attachment_pdf(&project, &pdf).unwrap().into()),
+                project.clone(),
+                HashMap::new(),
+                None,
+                true,
+            );
+            paths.push(pdf);
+        }
+        let first = &paths[0];
+        assert!(artifacts
+            .attachment_pdf(&project.join("other"), first)
+            .is_err());
+        tokio::fs::write(first, b"%PDF-1.5 other").await.unwrap();
+        assert_eq!(
+            &*artifacts.attachment_pdf(&project, first).unwrap(),
+            b"%PDF-1.5 first"
+        );
+        assert_eq!(
+            &*artifacts.attachment_pdf(&project, &paths[1]).unwrap(),
+            b"%PDF-1.5 newer"
+        );
     }
 }
 

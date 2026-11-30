@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { buildThreadLineage } from "./thread-lineage";
-import { buildThreadSeed, summarizeThreadSeed } from "./thread-seed";
-import type { AgentMessage, ThreadSummary } from "./types";
+import {
+  buildThreadSeed,
+  selectedHandoffAttachments,
+  summarizeThreadSeed,
+  threadHandoffAttachments,
+} from "./thread-seed";
+import type { AgentMessage, AgentPart, ThreadSummary } from "./types";
 
 const thread = (id: string, parentThreadId?: string): ThreadSummary => ({
   id,
@@ -60,6 +65,33 @@ describe("Chat workspace", () => {
     expect(seed).not.toContain("old");
     expect(seed.length).toBeLessThan(1300);
   });
+  it("carries only checked attachment snapshots from user messages up to the handoff", () => {
+    const document = (filename: string, url = "data:text/plain;base64,QQ=="): AgentPart => ({
+      id: "same-part-id",
+      type: "document",
+      url,
+      mime: "text/plain",
+      filename,
+    });
+    const candidates = threadHandoffAttachments(
+      [
+        { ...message("first", "user", ""), parts: [document("first.txt")] },
+        { ...message("reply", "assistant", ""), parts: [document("assistant.txt")] },
+        {
+          ...message("second", "user", ""),
+          parts: [document("link.txt", "/paper/link.txt"), document("second.txt")],
+        },
+        { ...message("later", "user", ""), parts: [document("later.txt")] },
+      ],
+      "second",
+    );
+    expect(candidates.map(({ input }) => input.filename)).toEqual(["first.txt", "second.txt"]);
+    expect(selectedHandoffAttachments(candidates, new Set())).toEqual([]);
+    expect(selectedHandoffAttachments(candidates, new Set(["second:same-part-id"]))).toEqual([
+      { filename: "second.txt", mime: "text/plain", dataUrl: "data:text/plain;base64,QQ==" },
+    ]);
+  });
+
   it("falls back when summarization fails or times out", async () => {
     const messages = [message("1", "user", "question")];
     const fallback = buildThreadSeed(messages, "1");

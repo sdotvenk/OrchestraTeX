@@ -216,6 +216,13 @@ export type AgentPart =
       parentToolCallId?: string | null;
     }
   | {
+      type: "document";
+      id: string;
+      url: string;
+      mime: string;
+      filename: string;
+    }
+  | {
       type: "image";
       id: string;
       url: string;

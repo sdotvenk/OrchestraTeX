@@ -1370,7 +1370,7 @@ pub(crate) async fn capture_turn_checkpoint(
     }
 }
 
-const MAX_ATTACHMENT_SIZE: usize = 20 * 1024 * 1024;
+pub(crate) const MAX_ATTACHMENT_SIZE: usize = 20 * 1024 * 1024;
 
 pub(crate) async fn thread_workspace(
     app: &AppHandle,
@@ -1385,9 +1385,50 @@ pub(crate) async fn thread_workspace(
     store.workspace_root(project, &thread.summary)
 }
 
+fn attachment_size_limit(provider: AgentProviderId, mime: &str) -> Result<usize, String> {
+    provider.require_enabled()?;
+    match mime {
+        "text/plain" | "text/markdown" | "application/x-tex" => Ok(256 * 1024),
+        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" => {
+            Ok(MAX_ATTACHMENT_SIZE)
+        }
+        "application/pdf" if provider == AgentProviderId::Claude => Ok(MAX_ATTACHMENT_SIZE),
+        "application/pdf" => Err("PDF attachments require Claude Code.".into()),
+        _ => Err("Attach a Markdown, TeX, plain text, PDF, PNG, JPEG, GIF, or WebP file.".into()),
+    }
+}
+
+fn attachment_parts(attachments: &[AttachmentInput]) -> Vec<AgentPart> {
+    attachments
+        .iter()
+        .filter_map(|attachment| {
+            let url = attachment.data_url.clone()?;
+            let id = uuid::Uuid::new_v4().to_string();
+            let mime = attachment.mime.clone();
+            let filename = attachment.filename.clone();
+            Some(if mime.starts_with("image/") {
+                AgentPart::Image {
+                    id,
+                    url,
+                    mime,
+                    filename: Some(filename),
+                }
+            } else {
+                AgentPart::Document {
+                    id,
+                    url,
+                    mime,
+                    filename,
+                }
+            })
+        })
+        .collect()
+}
+
 async fn resolve_attachments(
     project: &std::sync::Mutex<super::fs::ProjectState>,
     project_path: &str,
+    provider: AgentProviderId,
     attachments: Vec<AttachmentInput>,
 ) -> Result<Vec<AttachmentInput>, String> {
     if attachments.len() > 10 {
@@ -1402,40 +1443,79 @@ async fn resolve_attachments(
         std::path::PathBuf::new()
     };
     tokio::task::spawn_blocking(move || {
+        let mut total_bytes = 0;
         attachments
             .into_iter()
             .map(|mut attachment| {
-                if let Some(path) = attachment.file_path.take() {
-                    let bytes = super::fs::read_project_attachment(
+                let limit = attachment_size_limit(provider, &attachment.mime)?;
+                let name = if attachment.filename.chars().any(char::is_control) {
+                    "Attachment"
+                } else {
+                    &attachment.filename
+                };
+                let bytes = if let Some(path) = attachment.file_path.take() {
+                    super::fs::read_project_attachment(
                         &project,
                         std::path::Path::new(&path),
-                        MAX_ATTACHMENT_SIZE as u64,
-                    )?;
-                    attachment.data_url = Some(format!(
-                        "data:{};base64,{}",
-                        attachment.mime,
-                        binary::encode_base64(&bytes)
-                    ));
+                        limit as u64,
+                    )
+                    .map_err(|error| format!("Could not attach {name}: {error}"))?
                 } else {
                     let data = attachment
                         .data_url
                         .as_deref()
                         .ok_or("Attachment missing data")?;
-                    // Bound the encoded input before allocating the decoded payload.
-                    if data.len() > ((MAX_ATTACHMENT_SIZE + 2) / 3) * 4 + 1024 {
-                        return Err("Attachment exceeds 20 MB".into());
+                    if data.len() > limit.div_ceil(3) * 4 + 1024 {
+                        return Err(format!("{name} exceeds the {limit}-byte limit."));
                     }
-                    let (_, bytes) = binary::decode_data_url(data)?;
-                    if bytes.len() > MAX_ATTACHMENT_SIZE {
-                        return Err("Attachment exceeds 20 MB".into());
+                    let (mime, bytes) = binary::decode_data_url(data)?;
+                    if mime != attachment.mime {
+                        return Err(format!("{name} has a mismatched file type."));
                     }
+                    bytes
+                };
+                if bytes.len() > limit {
+                    return Err(format!("{name} exceeds the {limit}-byte limit."));
                 }
+                if attachment.mime == "application/pdf" && !bytes.starts_with(b"%PDF-") {
+                    return Err(format!("{name} is not a PDF."));
+                }
+                if is_text_attachment(&attachment.mime) && std::str::from_utf8(&bytes).is_err() {
+                    return Err(format!("{name} must be UTF-8 text."));
+                }
+                total_bytes += bytes.len();
+                if total_bytes > MAX_ATTACHMENT_SIZE {
+                    return Err("Attachments must total 20 MB or less.".into());
+                }
+                attachment.data_url = Some(format!(
+                    "data:{};base64,{}",
+                    attachment.mime,
+                    binary::encode_base64(&bytes),
+                ));
                 Ok(attachment)
             })
             .collect()
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn is_text_attachment(mime: &str) -> bool {
+    matches!(mime, "text/plain" | "text/markdown" | "application/x-tex")
+}
+
+fn attachment_text(attachment: &AttachmentInput) -> Result<String, String> {
+    let (_, bytes) = binary::decode_data_url(
+        attachment
+            .data_url
+            .as_deref()
+            .ok_or("Attachment missing data")?,
+    )?;
+    let text = String::from_utf8(bytes).map_err(|_| "Attachment must be UTF-8 text")?;
+    Ok(format!(
+        "Attached file: {}\n\n{}",
+        attachment.filename, text
+    ))
 }
 
 fn normalize_optional_text(value: Option<String>) -> Option<String> {
@@ -1545,23 +1625,24 @@ async fn dispatch_message_in_thread(
 ) -> Result<(), String> {
     super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
-    let atts =
-        resolve_attachments(&app.state(), &project_path, attachments.unwrap_or_default()).await?;
+    let provider = store
+        .get_thread(&project_path, &thread_id)
+        .await?
+        .ok_or("Thread not found")?
+        .summary
+        .provider_id;
+    let atts = resolve_attachments(
+        &app.state(),
+        &project_path,
+        provider,
+        attachments.unwrap_or_default(),
+    )
+    .await?;
     let configs = load_provider_settings(&app).await?;
     let display_text = normalize_optional_text(display_text);
     let display_label = normalize_optional_text(display_label);
 
-    let mut user_parts: Vec<AgentPart> = Vec::new();
-    for (idx, att) in atts.iter().enumerate() {
-        if let Some(ref url) = att.data_url {
-            user_parts.push(AgentPart::Image {
-                id: format!("img_{}", idx),
-                url: url.clone(),
-                mime: att.mime.clone(),
-                filename: Some(att.filename.clone()),
-            });
-        }
-    }
+    let mut user_parts = attachment_parts(&atts);
     if !content.is_empty() {
         user_parts.push(AgentPart::Text {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1608,6 +1689,9 @@ async fn dispatch_message_in_thread(
             .get_thread(&project_path, &thread_id)
             .await?
             .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
+        for attachment in &atts {
+            attachment_size_limit(current.summary.provider_id, &attachment.mime)?;
+        }
         if current.summary.archived {
             return Err("Open an active thread before sending a message.".into());
         }
@@ -1982,8 +2066,13 @@ async fn steer_turn(
     if !matches!(thread.summary.status.as_str(), "running" | "retry") {
         return Err("There is no working turn to steer.".into());
     }
-    let atts =
-        resolve_attachments(&app.state(), &project_path, attachments.unwrap_or_default()).await?;
+    let atts = resolve_attachments(
+        &app.state(),
+        &project_path,
+        thread.summary.provider_id,
+        attachments.unwrap_or_default(),
+    )
+    .await?;
     let display_text = normalize_optional_text(display_text);
     let display_label = normalize_optional_text(display_label);
 
@@ -2003,6 +2092,13 @@ async fn steer_turn(
             .ok_or("No active Codex connection")?;
         client.steer_turn(&app, &thread, &content, &atts).await?;
 
+        let mut parts = attachment_parts(&atts);
+        if !content.is_empty() {
+            parts.push(AgentPart::Text {
+                id: uuid::Uuid::new_v4().to_string(),
+                text: content.clone(),
+            });
+        }
         let user_msg = AgentMessage {
             id: uuid::Uuid::new_v4().to_string(),
             role: "user".to_string(),
@@ -2010,10 +2106,7 @@ async fn steer_turn(
             completed_at: Some(now_millis()),
             provider_id: None,
             model: None,
-            parts: vec![AgentPart::Text {
-                id: uuid::Uuid::new_v4().to_string(),
-                text: content.clone(),
-            }],
+            parts,
             changed_files: Vec::new(),
             error: None,
             display_text,
@@ -2853,6 +2946,62 @@ mod attachment_limit_tests {
     }
 
     #[tokio::test]
+    async fn document_capabilities_and_validation_match_the_dispatch_provider() {
+        let attachment = |mime: &str, bytes: &[u8]| AttachmentInput {
+            data_url: Some(format!(
+                "data:{mime};base64,{}",
+                binary::encode_base64(bytes)
+            )),
+            file_path: None,
+            mime: mime.into(),
+            filename: "paper".into(),
+        };
+        for provider in [AgentProviderId::Claude, AgentProviderId::Codex] {
+            let markdown = attachment("text/markdown", b"# Study");
+            let tex = attachment("application/x-tex", b"\\section{Study}");
+            let inputs =
+                resolve_attachments(&Default::default(), ".", provider, vec![markdown, tex])
+                    .await
+                    .unwrap();
+            assert!(attachment_text(&inputs[0]).unwrap().ends_with("# Study"));
+            assert!(matches!(
+                attachment_parts(&inputs)[0],
+                AgentPart::Document { .. }
+            ));
+        }
+        for (provider, bytes) in [
+            (AgentProviderId::Codex, b"%PDF-1.5".as_slice()),
+            (AgentProviderId::Antigravity, b"%PDF-1.5".as_slice()),
+            (AgentProviderId::Claude, b"invalid".as_slice()),
+        ] {
+            assert!(resolve_attachments(
+                &Default::default(),
+                ".",
+                provider,
+                vec![attachment("application/pdf", bytes)]
+            )
+            .await
+            .is_err());
+        }
+        assert!(resolve_attachments(
+            &Default::default(),
+            ".",
+            AgentProviderId::Claude,
+            vec![attachment("application/pdf", b"%PDF-1.5")]
+        )
+        .await
+        .is_ok());
+        assert!(resolve_attachments(
+            &Default::default(),
+            ".",
+            AgentProviderId::Claude,
+            vec![attachment("text/plain", &[255])]
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
     async fn rejects_too_many_attachments() {
         let attachment = AttachmentInput {
             data_url: Some("data:text/plain;base64,YQ==".into()),
@@ -2860,11 +3009,14 @@ mod attachment_limit_tests {
             mime: "text/plain".into(),
             filename: "a.txt".into(),
         };
-        assert!(
-            resolve_attachments(&Default::default(), ".", vec![attachment; 11])
-                .await
-                .is_err()
-        );
+        assert!(resolve_attachments(
+            &Default::default(),
+            ".",
+            AgentProviderId::Claude,
+            vec![attachment; 11]
+        )
+        .await
+        .is_err());
     }
 }
 

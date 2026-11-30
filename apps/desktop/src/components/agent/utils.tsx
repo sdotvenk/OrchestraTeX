@@ -83,7 +83,7 @@ export function toRelativeProjectPath(filePath: string, projectRoot?: string | n
   return norm;
 }
 
-export async function fileToAttachmentInput(file: File): Promise<AttachmentInput> {
+export async function fileToAttachmentInput(file: File, mime: string): Promise<AttachmentInput> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -94,12 +94,12 @@ export async function fileToAttachmentInput(file: File): Promise<AttachmentInput
       }
     };
     reader.onerror = () => reject(reader.error ?? new Error("FileReader error"));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(file.slice(0, file.size, mime));
   });
 
   return {
     dataUrl,
-    mime: file.type || "image/png",
+    mime,
     filename: file.name || `image-${Date.now()}.png`,
   };
 }

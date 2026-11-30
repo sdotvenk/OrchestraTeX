@@ -453,7 +453,7 @@ impl CodexClient {
         review_turn: Option<super::ReviewTurn>,
     ) -> Result<(), String> {
         let codex_tid = self.ensure_thread(app, store, thread).await?;
-        let input = build_codex_user_input(app, text, attachments).await;
+        let input = build_codex_user_input(app, text, attachments).await?;
 
         let approval_policy = map_codex_approval_policy(thread.summary.runtime_mode);
         let sandbox_policy = map_codex_sandbox_policy(
@@ -563,7 +563,7 @@ impl CodexClient {
             .get(codex_tid)
             .cloned()
             .ok_or_else(|| "No active Codex turn to steer".to_string())?;
-        let input = build_codex_user_input(app, text, attachments).await;
+        let input = build_codex_user_input(app, text, attachments).await?;
         self.rpc_call(
             "turn/steer",
             json!({
@@ -685,10 +685,13 @@ async fn build_codex_user_input(
     app: &AppHandle,
     text: &str,
     attachments: &[AttachmentInput],
-) -> Vec<Value> {
+) -> Result<Vec<Value>, String> {
     let mut items = Vec::new();
     for att in attachments {
-        if let Ok((disk_path, _, _)) = persist_attachment_to_disk(app, att).await {
+        if super::is_text_attachment(&att.mime) {
+            items.push(json!({ "type": "text", "text": super::attachment_text(att)? }));
+        } else {
+            let (disk_path, _, _) = persist_attachment_to_disk(app, att).await?;
             items.push(json!({
                 "type": "localImage",
                 "path": disk_path,
@@ -701,7 +704,7 @@ async fn build_codex_user_input(
             "text": text,
         }));
     }
-    items
+    Ok(items)
 }
 
 fn map_codex_approval_policy(runtime_mode: RuntimeMode) -> &'static str {

@@ -8,7 +8,6 @@ import {
   GitFork,
   Plus,
   SidebarSimple,
-  SpinnerGap,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
@@ -18,7 +17,11 @@ import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/m
 import { type ScoreMark, scoreTurnId } from "@/lib/agent/score";
 import { getThreadFamily } from "@/lib/agent/thread-lineage";
 import type { MessageSearchTarget } from "@/lib/agent/thread-search";
-import { summarizeThreadSeed } from "@/lib/agent/thread-seed";
+import {
+  summarizeThreadSeed,
+  type ThreadHandoff,
+  threadHandoffAttachments,
+} from "@/lib/agent/thread-seed";
 import type {
   AgentProviderId,
   AgentSettings,
@@ -59,6 +62,7 @@ interface AgentPanelProps {
   onSetDefaultModel: (providerId: AgentProviderId, modelId: string) => void;
   onSetDefaultEffort: (providerId: AgentProviderId, effort: string) => void;
   projectPath: string | null;
+  captureCurrentPdf?: () => Promise<AttachmentInput>;
   files: FileNode[];
   activeFile?: string | null;
   usageOpen: boolean;
@@ -75,7 +79,7 @@ interface AgentPanelProps {
   chatMode?: boolean;
   messageSearchTarget?: MessageSearchTarget | null;
   lineageThreads: ThreadSummary[];
-  onNewThread: (onCreated?: () => void) => void;
+  onNewThread: (onCreated?: () => void, handoff?: ThreadHandoff) => void;
   onOpenDelegate?: (onCreated: () => void) => void;
   score?: React.ComponentProps<typeof ChatScore>["score"];
   scoreDock?: HTMLDivElement | null;
@@ -99,6 +103,7 @@ export const AgentPanel = memo(function AgentPanel({
   onSetDefaultModel,
   onSetDefaultEffort,
   projectPath,
+  captureCurrentPdf,
   files,
   activeFile,
   usageOpen,
@@ -140,8 +145,6 @@ export const AgentPanel = memo(function AgentPanel({
     markId?: string;
   } | null>(null);
   const [scoreError, setScoreError] = useState<string | null>(null);
-  const [threadSeed, setThreadSeed] = useState<AgentDraftInjection | null>(null);
-  const [summarizing, setSummarizing] = useState(false);
 
   const projectFiles = useMemo(() => flattenFileNodes(files, projectPath), [files, projectPath]);
 
@@ -780,45 +783,27 @@ export const AgentPanel = memo(function AgentPanel({
                   onQuickPrompt={handleQuickPrompt}
                   onRespondInteraction={handleRespondInteraction}
                   onStartFromMessage={
-                    chatMode && activeThread
+                    chatMode && activeThread?.summary.projectPath === projectPath
                       ? (id) => {
-                          if (summarizing) return;
-                          setSummarizing(true);
                           const source = activeThread;
-                          void (async () => {
-                            try {
-                              const seed = await summarizeThreadSeed(
-                                source.messages,
-                                id,
-                                (prompt) =>
-                                  agent.runOneShotPrompt(prompt, {
-                                    providerId: source.summary.providerId,
-                                    model: source.summary.model ?? undefined,
-                                  }),
-                              );
-                              onNewThread(() => {
-                                if (seed) setThreadSeed({ id: Date.now(), text: seed });
-                              });
-                            } finally {
-                              setSummarizing(false);
-                            }
-                          })();
+                          onNewThread(undefined, {
+                            providerId: source.summary.providerId,
+                            attachments: threadHandoffAttachments(source.messages, id),
+                            summarize: () =>
+                              summarizeThreadSeed(source.messages, id, (prompt) =>
+                                agent.runOneShotPrompt(prompt, {
+                                  providerId: source.summary.providerId,
+                                  model: source.summary.model ?? undefined,
+                                }),
+                              ),
+                          });
                         }
                       : undefined
                   }
                 />
 
-                {summarizing && (
-                  <div
-                    role="status"
-                    className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
-                  >
-                    <SpinnerGap className="size-3 animate-spin" aria-hidden="true" /> Preparing
-                    thread summary…
-                  </div>
-                )}
                 <AgentComposer
-                  key={activeThread?.summary.id ?? "new"}
+                  key={`${projectPath}:${activeThread?.summary.id ?? "new"}`}
                   compact={mode === "docked"}
                   chatMode={chatMode}
                   activeFile={activeFile ? toRelativeProjectPath(activeFile, projectPath) : null}
@@ -836,8 +821,9 @@ export const AgentPanel = memo(function AgentPanel({
                   defaultEffortByProvider={agentSettings.defaultEffortByProvider}
                   defaultInteractionMode={agentSettings.defaultInteractionMode}
                   defaultRuntimeMode={agentSettings.defaultRuntimeMode}
-                  draftInjection={threadSeed ?? draftInjection}
-                  onDraftConsumed={threadSeed ? () => setThreadSeed(null) : onDraftConsumed}
+                  draftInjection={draftInjection}
+                  onDraftConsumed={onDraftConsumed}
+                  captureCurrentPdf={captureCurrentPdf}
                   onAgentInteraction={() => void agent.ensureProviders()}
                   onDelegateMessage={agent.delegateMessage}
                   onSendMessage={handleSend}
