@@ -1,6 +1,6 @@
 {
   "name": "orchestratex",
-  "version": "0.1.3",
+  "version": "0.2.1",
   "private": true,
   "description": "OrchestraTeX — Local-first multi-provider AI agent & live LaTeX workspace",
   "author": "LMMs Lab",
