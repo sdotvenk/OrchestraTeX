@@ -1,10 +1,14 @@
 import type { ThreadSummary } from "./types";
 
 /** Flatten visible threads in parent-first order, including orphans and malformed cycles. */
-export function buildThreadLineage(threads: ThreadSummary[], collapsed: Set<string> = new Set()) {
-  const visible = threads.filter((thread) => !thread.archived);
+export function buildThreadLineage<T extends ThreadSummary>(
+  threads: T[],
+  collapsed: Set<string> = new Set(),
+  includeArchived = false,
+) {
+  const visible = threads.filter((thread) => includeArchived || !thread.archived);
   const ids = new Set(visible.map((thread) => thread.id));
-  const children = new Map<string, ThreadSummary[]>();
+  const children = new Map<string, T[]>();
   for (const thread of visible) {
     if (thread.parentThreadId && ids.has(thread.parentThreadId)) {
       const siblings = children.get(thread.parentThreadId) ?? [];
@@ -12,9 +16,9 @@ export function buildThreadLineage(threads: ThreadSummary[], collapsed: Set<stri
       children.set(thread.parentThreadId, siblings);
     }
   }
-  const result: { thread: ThreadSummary; depth: number; hasChildren: boolean }[] = [];
+  const result: { thread: T; depth: number; hasChildren: boolean }[] = [];
   const visited = new Set<string>();
-  const visit = (thread: ThreadSummary, depth: number) => {
+  const visit = (thread: T, depth: number) => {
     if (visited.has(thread.id)) return;
     visited.add(thread.id);
     const descendants = children.get(thread.id) ?? [];

@@ -69,6 +69,7 @@ import { type AttributedEdit, projectRelativePath } from "@/lib/agent/edit-attri
 import { formatProviderDisplayName } from "@/lib/agent/model-display";
 import type { ScoreMark } from "@/lib/agent/score";
 import { getThreadFamily } from "@/lib/agent/thread-lineage";
+import type { MessageSearchHit, MessageSearchTarget } from "@/lib/agent/thread-search";
 import type { AgentProviderId, AgentThread, ThreadSummary, WorkspaceMode } from "@/lib/agent/types";
 import { computeDateRange, queryUsageLog } from "@/lib/agent/usage-dashboard";
 import { useAgentEdits } from "@/lib/agent/use-agent-edits";
@@ -760,6 +761,24 @@ export default function EditorPage() {
     onOpenUsage: () => handleAgentUsageOpenChange(true),
   });
   const { ensureProviders } = agent;
+  const [messageSearchTarget, setMessageSearchTarget] = useState<MessageSearchTarget | null>(null);
+  const openMatchingMessage = async (hit: MessageSearchHit) => {
+    const projectPath = daemon.projectPath;
+    if (!projectPath) return;
+    try {
+      const thread = await agent.loadThread(hit.threadId, projectPath);
+      if (!thread) return;
+      if (!thread.messages.some((message) => message.id === hit.messageId)) {
+        toast("That message is no longer available.", "error");
+        return;
+      }
+      setMessageSearchTarget({ projectPath, threadId: hit.threadId, messageId: hit.messageId });
+      if (compactAgents && workspaceMode === "chat") setCompactChatPane(null);
+      if (compactAgents && workspaceMode === "ide") setCompactIdePane(null);
+    } catch {
+      toast("Couldn’t open the matching message.", "error");
+    }
+  };
   const [delegateRequest, setDelegateRequest] = useState<{
     parent: ThreadSummary;
     onCreated?: () => void;
@@ -4050,6 +4069,17 @@ export default function EditorPage() {
       }
       if (target?.closest('[role="dialog"], [role="menu"], [role="listbox"]')) return;
 
+      if (isMod && !e.shiftKey && !e.altKey && (key === "k" || key === "f")) {
+        const rail = target?.closest("[data-thread-rail]");
+        const search = rail?.querySelector<HTMLInputElement>("[data-thread-search]");
+        if (search) {
+          e.preventDefault();
+          search.focus();
+          search.select();
+          return;
+        }
+      }
+
       if (isMod && !e.shiftKey && key === "k") {
         e.preventDefault();
         openPalette();
@@ -5811,10 +5841,14 @@ export default function EditorPage() {
 
               {isAgentsView && workspaceMode === "chat" && showChatThreads && (
                 <ChatThreadList
+                  key={daemon.projectPath}
+                  projectPath={daemon.projectPath}
+                  onSelectMessage={(hit) => void openMatchingMessage(hit)}
                   threads={agent.threads}
                   activeId={agent.activeThread?.summary.id}
                   onNew={() => void agent.createThread()}
                   onSelect={(id) => {
+                    setMessageSearchTarget(null);
                     if (compactAgents) setCompactChatPane(null);
                     void agent.loadThread(id);
                   }}
@@ -5831,15 +5865,18 @@ export default function EditorPage() {
                   }
                 >
                   <OrchestrationSidebar
+                    key={daemon.projectPath}
+                    onSelectMessage={(hit) => void openMatchingMessage(hit)}
                     threads={mergedOrchestrationThreads}
                     activeThreadId={activeWorkspaceThread?.id}
                     activeProjectPath={daemon.projectPath}
                     prByThreadId={orchestration.pullRequests}
-                    onOpenThread={(thread) =>
+                    onOpenThread={(thread) => {
+                      setMessageSearchTarget(null);
                       void handleOpenOrchestrationThread(thread).catch((error: unknown) =>
                         toast(String(error), "error"),
-                      )
-                    }
+                      );
+                    }}
                     onNewThread={() =>
                       void agent
                         .createThread()
@@ -6053,6 +6090,7 @@ export default function EditorPage() {
                           onCancelPreview={() => {
                             void closeProposal();
                           }}
+                          messageSearchTarget={messageSearchTarget}
                           chatMode={workspaceMode === "chat"}
                           lineageThreads={mergedOrchestrationThreads}
                           onOpenDelegate={

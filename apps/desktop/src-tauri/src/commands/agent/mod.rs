@@ -836,6 +836,21 @@ pub async fn agent_list_threads(
 }
 
 #[tauri::command]
+pub async fn agent_search_messages(
+    app: AppHandle,
+    state: State<'_, AgentManagerState>,
+    project_path: String,
+    query: String,
+    include_archived: bool,
+) -> Result<store::MessageSearchResults, String> {
+    let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
+    let store = state.get_store(&app).await?;
+    store
+        .search_messages(&project_path, &query, include_archived)
+        .await
+}
+
+#[tauri::command]
 pub async fn agent_load_thread(
     app: AppHandle,
     state: State<'_, AgentManagerState>,

@@ -17,6 +17,7 @@ import { createPortal } from "react-dom";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
 import { type ScoreMark, scoreTurnId } from "@/lib/agent/score";
 import { getThreadFamily } from "@/lib/agent/thread-lineage";
+import type { MessageSearchTarget } from "@/lib/agent/thread-search";
 import { summarizeThreadSeed } from "@/lib/agent/thread-seed";
 import type {
   AgentProviderId,
@@ -72,6 +73,7 @@ interface AgentPanelProps {
   mode?: "docked" | "workspace";
   threePane?: boolean;
   chatMode?: boolean;
+  messageSearchTarget?: MessageSearchTarget | null;
   lineageThreads: ThreadSummary[];
   onOpenDelegate?: (onCreated: () => void) => void;
   score?: React.ComponentProps<typeof ChatScore>["score"];
@@ -109,6 +111,7 @@ export const AgentPanel = memo(function AgentPanel({
   onApproveInteraction,
   mode = "docked",
   threePane = false,
+  messageSearchTarget,
   chatMode = false,
   lineageThreads,
   onOpenDelegate,
@@ -154,6 +157,17 @@ export const AgentPanel = memo(function AgentPanel({
   const selectedTab = tabSelection?.threadId === activeThreadId ? tabSelection : null;
   const chatTab = selectedTab?.tab ?? "conversation";
   const setChatTab = (tab: ChatTab) => setTabSelection({ tab, threadId: activeThreadId });
+  const matchingMessage =
+    messageSearchTarget &&
+    messageSearchTarget.projectPath === projectPath &&
+    messageSearchTarget.threadId === activeThreadId
+      ? messageSearchTarget
+      : null;
+  useEffect(() => {
+    if (!matchingMessage) return;
+    setView("chat");
+    setTabSelection({ tab: "conversation", threadId: matchingMessage.threadId });
+  }, [matchingMessage]);
   const subagentsTab = useRef<HTMLButtonElement>(null);
   const showDelegatedChild = () => {
     setChatTab("subagents");
@@ -758,6 +772,7 @@ export const AgentPanel = memo(function AgentPanel({
               <>
                 <MessageTimeline
                   thread={activeThread}
+                  messageSearchTarget={matchingMessage}
                   turnErrors={activeThread ? agent.turnErrors[activeThread.summary.id] : undefined}
                   projectPath={projectPath}
                   projectFiles={projectFiles}

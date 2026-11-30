@@ -1,11 +1,16 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   buildThreadLineage,
   threadLineageLabel,
   threadStatusLabel,
 } from "@/lib/agent/thread-lineage";
+import {
+  filterThreadsForSearch,
+  isSearchableThread,
+  type MessageSearchHit,
+} from "@/lib/agent/thread-search";
 import type { AgentProviderId } from "@/lib/agent/types";
 import { ProviderIcon } from "./icons";
 import {
@@ -14,6 +19,13 @@ import {
   getProviderMeta,
   type OrchestrationThreadSummary,
 } from "./orchestration-types";
+
+import {
+  clearThreadSearch,
+  ThreadMessageResults,
+  ThreadSearchControls,
+  useThreadSearch,
+} from "./thread-search";
 
 export type ThreadFilterMode = "all" | "running" | "needs_you";
 
@@ -24,6 +36,7 @@ export interface OrchestrationSidebarProps {
   prByThreadId?: Record<string, BranchPullRequest | null | undefined>;
   prByBranch?: Record<string, BranchPullRequest | null | undefined>;
   onOpenThread: (thread: OrchestrationThreadSummary) => void;
+  onSelectMessage: (hit: MessageSearchHit) => void;
   onNewThread?: () => void;
   onOpenUsage?: () => void;
   todayUsageByProvider?: Array<{ providerId: AgentProviderId; tokens: number }>;
@@ -43,101 +56,58 @@ export function OrchestrationSidebar({
   prByThreadId,
   prByBranch,
   onOpenThread,
+  onSelectMessage,
   onNewThread,
   onOpenUsage,
   todayUsageByProvider,
   className = "",
 }: OrchestrationSidebarProps) {
-  const [query, setQuery] = useState("");
+  const search = useThreadSearch(activeProjectPath);
+  const searching = Boolean(search.query.trim());
   const [filter, setFilter] = useState<ThreadFilterMode>("all");
-  const [showArchivedByProject, setShowArchivedByProject] = useState<Record<string, boolean>>({});
-  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const counts = useMemo(() => {
     let running = 0;
     let needsYou = 0;
     for (const thread of threads) {
-      if (thread.archived) continue;
+      if (thread.archived || !isSearchableThread(thread)) continue;
       if (thread.status === "running") running += 1;
       if (thread.status === "waiting_input" || thread.status === "error") needsYou += 1;
     }
     return { running, needsYou };
   }, [threads]);
 
-  const filteredThreads = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return threads.filter((thread) => {
-      if (filter === "running" && thread.status !== "running") return false;
-      if (
-        filter === "needs_you" &&
-        thread.status !== "waiting_input" &&
-        thread.status !== "error"
-      ) {
-        return false;
-      }
-      if (!q) return true;
-      const projectName = getProjectName(thread.projectPath).toLowerCase();
-      const branch = thread.workspaceBranch?.toLowerCase() ?? "";
-      return (
-        thread.title.toLowerCase().includes(q) ||
-        projectName.includes(q) ||
-        branch.includes(q) ||
-        thread.providerId.toLowerCase().includes(q)
-      );
-    });
-  }, [threads, filter, query]);
-
-  const pinnedThreads = useMemo(
-    () => filteredThreads.filter((t) => t.pinned && !t.archived),
-    [filteredThreads],
+  const matchesStatus = (thread: OrchestrationThreadSummary) =>
+    filter === "all" ||
+    (filter === "running" && thread.status === "running") ||
+    (filter === "needs_you" && (thread.status === "waiting_input" || thread.status === "error"));
+  const filteredThreads = filterThreadsForSearch(
+    threads,
+    search.query,
+    search.includeArchived,
+    matchesStatus,
   );
 
-  const scheduledThreads = useMemo(
-    () => filteredThreads.filter((t) => t.schedule != null && !t.archived),
-    [filteredThreads],
-  );
-
-  const projectGroups = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        projectPath: string;
-        projectName: string;
-        active: OrchestrationThreadSummary[];
-        archived: OrchestrationThreadSummary[];
-      }
-    >();
-
-    for (const thread of filteredThreads) {
-      if (thread.schedule != null && !thread.archived) continue;
-      let group = map.get(thread.projectPath);
-      if (!group) {
-        group = {
-          projectPath: thread.projectPath,
-          projectName: getProjectName(thread.projectPath),
-          active: [],
-          archived: [],
-        };
-        map.set(thread.projectPath, group);
-      }
-      if (thread.archived) {
-        group.archived.push(thread);
-      } else {
-        group.active.push(thread);
-      }
-    }
-
-    return Array.from(map.values()).sort((a, b) => {
-      if (activeProjectPath && a.projectPath === activeProjectPath) return -1;
-      if (activeProjectPath && b.projectPath === activeProjectPath) return 1;
-      return a.projectName.localeCompare(b.projectName);
-    });
-  }, [filteredThreads, activeProjectPath]);
+  const grouped = !searching && !search.includeArchived;
+  const pinnedThreads = grouped ? filteredThreads.filter((thread) => thread.pinned) : [];
+  const scheduledThreads = grouped ? filteredThreads.filter((thread) => thread.schedule) : [];
+  const projectGroups = new Map<string, OrchestrationThreadSummary[]>();
+  for (const thread of filteredThreads) {
+    if (grouped && thread.schedule) continue;
+    const group = projectGroups.get(thread.projectPath) ?? [];
+    group.push(thread);
+    projectGroups.set(thread.projectPath, group);
+  }
+  const projectPaths = [...projectGroups.keys()].sort((a, b) => {
+    if (a === activeProjectPath) return -1;
+    if (b === activeProjectPath) return 1;
+    return getProjectName(a).localeCompare(getProjectName(b));
+  });
 
   const renderThreadRow = (thread: OrchestrationThreadSummary, depth = 0) => {
     const isActive = thread.id === activeThreadId;
     const provider = getProviderMeta(thread.providerId);
-    const status = threadStatusLabel(thread);
+    const status = thread.archived ? "Archived" : threadStatusLabel(thread);
     const lineage = threadLineageLabel(thread);
     const pr =
       prByThreadId?.[thread.id] ??
@@ -191,7 +161,9 @@ export function OrchestrationSidebar({
               ) : status === "Working" ? (
                 <span style={{ color: provider.colorVar }}>{status}</span>
               ) : (
-                <span className="text-[var(--muted-foreground)]">{scheduleTime ?? status}</span>
+                <span className="text-[var(--muted-foreground)]">
+                  {thread.archived ? status : (scheduleTime ?? status)}
+                </span>
               )}
             </span>
           </div>
@@ -222,121 +194,44 @@ export function OrchestrationSidebar({
 
   return (
     <aside
+      data-thread-rail
       aria-label="Orchestration threads"
+      onKeyDown={(event) => clearThreadSearch(event, search)}
       className={`flex h-full w-full min-w-0 flex-col gap-1.5 bg-[var(--bg)] p-2 text-[var(--foreground)] ${className}`}
     >
-      <div className="flex items-center gap-1.5">
-        <div className="relative flex flex-1 min-w-0 items-center rounded-lg border border-[var(--border)] bg-[var(--panel)] px-2 py-1">
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            className="mr-1.5 h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-          >
-            <circle cx="7" cy="7" r="4.5" />
-            <path d="M10.5 10.5L14 14" strokeLinecap="round" />
-          </svg>
-          <input
-            ref={searchInputRef}
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                setQuery("");
-                searchInputRef.current?.blur();
-              }
-            }}
-            placeholder="Search threads"
-            aria-label="Search threads"
-            className="w-full min-w-0 overflow-hidden text-ellipsis bg-transparent text-[12.5px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
-          />
-          {query ? (
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              aria-label="Clear search"
-              className="ml-1 rounded p-0.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                className="h-3 w-3"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-              >
-                <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
-              </svg>
-            </button>
-          ) : (
-            <kbd className="ml-1 shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">
-              ⌘K
-            </kbd>
-          )}
-        </div>
+      <div className="flex items-center justify-between gap-1">
+        <h2 className="px-1 text-sm font-semibold">Threads</h2>
         {onNewThread && (
           <button
             type="button"
             onClick={onNewThread}
-            className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-border-dark bg-panel px-2.5 py-1 text-[12.5px] font-medium text-foreground-strong hover:bg-subtle transition-colors"
+            className="btn btn-ghost btn-sm whitespace-nowrap"
           >
-            + New
+            New thread
           </button>
         )}
       </div>
-
-      <div
-        className="flex items-center gap-1 py-0.5 text-[11.5px]"
-        role="tablist"
-        aria-label="Filter threads"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === "all"}
-          onClick={() => setFilter("all")}
-          className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
-            filter === "all"
-              ? "bg-[var(--foreground)] text-[var(--panel)]"
-              : "border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-          }`}
-        >
-          All
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === "running"}
-          onClick={() => setFilter("running")}
-          className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
-            filter === "running"
-              ? "bg-[var(--foreground)] text-[var(--panel)]"
-              : "border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-          }`}
-        >
-          Running {counts.running}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === "needs_you"}
-          onClick={() => setFilter("needs_you")}
-          className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
-            filter === "needs_you"
-              ? counts.needsYou > 0
-                ? "bg-[var(--warn)] text-[var(--panel)]"
-                : "bg-[var(--foreground)] text-[var(--panel)]"
-              : counts.needsYou > 0
-                ? "border border-[var(--warn)] bg-[var(--warn-bg)] text-[var(--warn)]"
-                : "border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-          }`}
-        >
-          Needs you {counts.needsYou}
-        </button>
-      </div>
+      <ThreadSearchControls search={search} />
+      <fieldset className="flex min-w-0 items-center gap-1">
+        <legend className="sr-only">Filter threads</legend>
+        {(
+          [
+            ["all", "All"],
+            ["running", `Running ${counts.running}`],
+            ["needs_you", `Needs you ${counts.needsYou}`],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={filter === value}
+            onClick={() => setFilter(value)}
+            className="btn btn-ghost btn-sm min-w-0 shrink truncate aria-pressed:bg-accent-soft! aria-pressed:text-accent!"
+          >
+            {label}
+          </button>
+        ))}
+      </fieldset>
 
       <div className="flex-1 space-y-2 overflow-y-auto pr-0.5">
         {pinnedThreads.length > 0 && (
@@ -348,66 +243,18 @@ export function OrchestrationSidebar({
           </section>
         )}
 
-        {projectGroups.map((group) => {
-          const isArchivedOpen = Boolean(showArchivedByProject[group.projectPath]);
-
+        {projectPaths.map((path) => {
+          const projectName = getProjectName(path);
+          const group = projectGroups.get(path) ?? [];
           return (
-            <section key={group.projectPath} aria-label={group.projectName}>
-              <div className="flex items-center px-1.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
-                <span className="truncate">{group.projectName}</span>
-                <span className="ml-auto font-mono text-[10.5px]">{group.active.length}</span>
+            <section key={path} aria-label={projectName}>
+              <div className="flex items-center px-1.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted">
+                <span className="truncate">{projectName}</span>
+                <span className="ml-auto font-mono">{group.length}</span>
               </div>
               <div className="space-y-0.5">
-                {buildThreadLineage(group.active).map(({ thread, depth }) =>
-                  renderThreadRow(thread, depth),
-                )}
-                {group.archived.length > 0 && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShowArchivedByProject((prev) => ({
-                          ...prev,
-                          [group.projectPath]: !prev[group.projectPath],
-                        }))
-                      }
-                      aria-expanded={isArchivedOpen}
-                      className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-[11.5px] text-[var(--muted-foreground)] hover:bg-[var(--subtle)]"
-                    >
-                      {isArchivedOpen ? (
-                        <svg
-                          aria-hidden="true"
-                          viewBox="0 0 16 16"
-                          className="h-3 w-3"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                        >
-                          <path d="M4 6l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      ) : (
-                        <svg
-                          aria-hidden="true"
-                          viewBox="0 0 16 16"
-                          className="h-3 w-3"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.6"
-                        >
-                          <path d="M6 4l4 4-4 4" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      )}
-                      <span>Settled</span>
-                      <span className="ml-auto font-mono text-[10.5px]">
-                        {group.archived.length}
-                      </span>
-                    </button>
-                    {isArchivedOpen && (
-                      <div className="mt-0.5 space-y-0.5 opacity-80">
-                        {group.archived.map((t) => renderThreadRow(t))}
-                      </div>
-                    )}
-                  </div>
+                {buildThreadLineage(group, undefined, search.includeArchived).map(
+                  ({ thread, depth }) => renderThreadRow(thread, depth),
                 )}
               </div>
             </section>
@@ -425,9 +272,20 @@ export function OrchestrationSidebar({
 
         {filteredThreads.length === 0 && (
           <div className="px-2 py-4 text-center text-[12px] text-[var(--muted-foreground)]">
-            No matching threads
+            {searching ? "No matching titles." : "No threads to show."}
           </div>
         )}
+        <ThreadMessageResults
+          search={search}
+          threads={filterThreadsForSearch(
+            threads.filter(
+              (thread) => thread.projectPath === activeProjectPath && matchesStatus(thread),
+            ),
+            "",
+            search.includeArchived,
+          )}
+          onSelect={onSelectMessage}
+        />
       </div>
 
       {onOpenUsage && (

@@ -298,6 +298,29 @@ impl ThreadStore {
         Ok(summaries)
     }
 
+    pub(super) async fn search_messages(
+        &self,
+        project_path: &str,
+        query: &str,
+        include_archived: bool,
+    ) -> Result<MessageSearchResults, String> {
+        if query.len() > 1024 || query.trim().is_empty() {
+            return Err("Enter a search of up to 1,024 bytes.".into());
+        }
+        let mut cache = self.cache.lock().await;
+        let key = self
+            .ensure_loaded_in_cache(project_path, &mut cache)
+            .await?;
+        let threads = cache.get(&key).map(Vec::as_slice).unwrap_or_default();
+        let query: String = query.trim().chars().flat_map(char::to_lowercase).collect();
+        Ok(search_transcripts(
+            threads,
+            project_path,
+            &query,
+            include_archived,
+        ))
+    }
+
     pub async fn get_thread(
         &self,
         project_path: &str,
@@ -798,6 +821,140 @@ impl ThreadStore {
     }
 }
 
+const SEARCH_MAX_RESULTS: usize = 30;
+const SEARCH_MAX_ITEMS: usize = 20_000;
+const SEARCH_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearchResults {
+    hits: Vec<MessageSearchHit>,
+    limited: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageSearchHit {
+    thread_id: String,
+    message_id: String,
+    snippet: String,
+}
+
+fn matching_snippet(text: &str, query: &str) -> Option<String> {
+    // Fold per character so the lowercase byte offset can be mapped back to the source.
+    let folded: String = text.chars().flat_map(char::to_lowercase).collect();
+    let offset = folded.find(query)?;
+    let mut folded_offset = 0;
+    let mut start = 0;
+    for (index, ch) in text.char_indices() {
+        folded_offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if folded_offset > offset {
+            start = index;
+            break;
+        }
+    }
+    let context = text[..start]
+        .char_indices()
+        .rev()
+        .nth(23)
+        .map_or(0, |(i, _)| i);
+    let end = text[start..]
+        .char_indices()
+        .nth(110)
+        .map_or(text.len(), |(i, _)| start + i);
+    let snippet = text[context..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(format!(
+        "{}{snippet}{}",
+        if context > 0 { "…" } else { "" },
+        if end < text.len() { "…" } else { "" }
+    ))
+}
+
+fn search_transcripts(
+    threads: &[AgentThread],
+    project: &str,
+    query: &str,
+    include_archived: bool,
+) -> MessageSearchResults {
+    let mut hits = Vec::new();
+    let mut items = SEARCH_MAX_ITEMS;
+    let mut bytes = SEARCH_MAX_BYTES;
+    let mut limited = false;
+    'threads: for thread in threads.iter().rev() {
+        if items == 0 {
+            limited = true;
+            break;
+        }
+        items -= 1;
+        let summary = &thread.summary;
+        if summary.project_path != project
+            || !summary.provider_id.enabled()
+            || (summary.archived && !include_archived)
+        {
+            continue;
+        }
+        for message in thread.messages.iter().rev() {
+            if items == 0 {
+                limited = true;
+                break 'threads;
+            }
+            items -= 1;
+            // User-facing prompt summaries take the place of generated prompt text.
+            let display = message
+                .display_text
+                .as_deref()
+                .filter(|_| message.role == "user");
+            let parts = message.parts.iter().map(|part| match part {
+                AgentPart::Text { text, .. } => (Some(text.as_str()), false),
+                _ => (None, false),
+            });
+            let fields = display
+                .into_iter()
+                .map(|text| (Some(text), true))
+                .chain(parts);
+            for (field, is_display) in fields {
+                if items == 0 || bytes == 0 {
+                    limited = true;
+                    break 'threads;
+                }
+                items -= 1;
+                let Some(text) = field else { continue };
+                let mut end = text.len().min(bytes);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                bytes -= end;
+                let truncated = end < text.len();
+                let scanned = &text[..end];
+                let snippet = matching_snippet(scanned, query);
+                let matched = snippet.is_some();
+                if let Some(snippet) = snippet {
+                    if hits.len() == SEARCH_MAX_RESULTS {
+                        limited = true;
+                        break 'threads;
+                    }
+                    hits.push(MessageSearchHit {
+                        thread_id: summary.id.clone(),
+                        message_id: message.id.clone(),
+                        snippet,
+                    });
+                }
+                if truncated {
+                    limited = true;
+                    break 'threads;
+                }
+                if matched || (is_display && !scanned.trim().is_empty()) {
+                    break;
+                }
+            }
+        }
+    }
+    MessageSearchResults { hits, limited }
+}
+
 fn upsert_audit_message(thread: &mut AgentThread, message: AgentMessage) {
     if let Some(current) = thread
         .messages
@@ -880,6 +1037,118 @@ pub fn project_storage_key(project_path: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn transcript_search_uses_only_the_open_project_and_optional_archives() {
+        let dir = TempDir::new().unwrap();
+        let store = ThreadStore::new(dir.path().into());
+        for (project, archived) in [("/demo", false), ("/demo", true), ("/other", false)] {
+            let mut thread = store
+                .create_thread(
+                    project.into(),
+                    AgentProviderId::Codex,
+                    None,
+                    None,
+                    InteractionMode::Default,
+                    RuntimeMode::AutoAcceptEdits,
+                    None,
+                )
+                .await
+                .unwrap();
+            thread.summary.archived = archived;
+            thread
+                .messages
+                .push(search_message("visible", "Café results"));
+            store.save_thread(thread).await.unwrap();
+        }
+        let results = store
+            .search_messages("/demo", " CAFÉ ", false)
+            .await
+            .unwrap();
+        assert_eq!(results.hits.len(), 1);
+        assert_eq!(results.hits[0].snippet, "Café results");
+        assert_eq!(results.hits[0].message_id, "visible");
+        let mut disabled = store
+            .get_thread("/demo", &results.hits[0].thread_id)
+            .await
+            .unwrap()
+            .unwrap();
+        disabled.summary.provider_id = AgentProviderId::Antigravity;
+        assert!(search_transcripts(&[disabled], "/demo", "café", true)
+            .hits
+            .is_empty());
+        assert_eq!(
+            store
+                .search_messages("/demo", "café", true)
+                .await
+                .unwrap()
+                .hits
+                .len(),
+            2
+        );
+        assert!(store.search_messages("/demo", " ", false).await.is_err());
+        assert!(store
+            .search_messages("/demo", &"x".repeat(1025), false)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn transcript_search_bounds_results_and_scan_work() {
+        let dir = TempDir::new().unwrap();
+        let store = ThreadStore::new(dir.path().into());
+        let mut thread = store
+            .create_thread(
+                "/demo".into(),
+                AgentProviderId::Claude,
+                None,
+                None,
+                InteractionMode::Default,
+                RuntimeMode::AutoAcceptEdits,
+                None,
+            )
+            .await
+            .unwrap();
+        thread.messages = (0..=SEARCH_MAX_RESULTS)
+            .map(|i| search_message(&i.to_string(), "needle"))
+            .collect();
+        let results = search_transcripts(std::slice::from_ref(&thread), "/demo", "needle", false);
+        assert_eq!(results.hits.len(), SEARCH_MAX_RESULTS);
+        assert!(results.limited);
+
+        thread.messages = vec![
+            search_message("old", "needle"),
+            search_message("large", &"é".repeat(SEARCH_MAX_BYTES / 2 + 1)),
+        ];
+        let results = search_transcripts(std::slice::from_ref(&thread), "/demo", "needle", false);
+        assert!(results.hits.is_empty() && results.limited);
+
+        thread.messages.pop();
+        thread
+            .messages
+            .resize(SEARCH_MAX_ITEMS, search_message("recent", ""));
+        let results = search_transcripts(&[thread], "/demo", "needle", false);
+        assert!(results.hits.is_empty() && results.limited);
+    }
+
+    fn search_message(id: &str, text: &str) -> AgentMessage {
+        AgentMessage {
+            id: id.into(),
+            role: "assistant".into(),
+            created_at: 0,
+            completed_at: None,
+            provider_id: None,
+            model: None,
+            parts: vec![AgentPart::Text {
+                id: "text".into(),
+                text: text.into(),
+            }],
+            changed_files: vec![],
+            error: None,
+            display_text: None,
+            display_label: None,
+        }
+    }
 
     #[tokio::test]
     async fn disabled_provider_threads_remain_in_storage_without_resuming_or_scheduling() {

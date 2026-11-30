@@ -17,6 +17,7 @@ import {
 import type { CheckpointDiffResult, CheckpointInfo } from "@/components/editor/history-workspace";
 import { changedFigurePaths } from "@/lib/agent/figure-prompt";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
+import type { MessageSearchTarget } from "@/lib/agent/thread-search";
 import { hasPendingAfterCheckpoint, threadTurnCheckpoints } from "@/lib/agent/turn-checkpoints";
 import type { AgentMessage, AgentPart, AgentThread, InteractionResponse } from "@/lib/agent/types";
 import { parseMemoryProposals } from "@/lib/memory";
@@ -162,6 +163,7 @@ function TurnFailure({ error }: { error: string }) {
 interface MessageTimelineProps {
   turnErrors?: Readonly<Record<string, string>>;
   thread: AgentThread | null;
+  messageSearchTarget?: MessageSearchTarget | null;
   projectPath: string | null;
   projectFiles: string[];
   activeFile?: string | null;
@@ -501,6 +503,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
 export const MessageTimeline = memo(function MessageTimeline({
   turnErrors,
   thread,
+  messageSearchTarget,
   projectPath,
   projectFiles,
   activeFile,
@@ -510,6 +513,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   onStartFromMessage,
 }: MessageTimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const matchingMessageRef = useRef<HTMLDivElement>(null);
+  const matchingMessageId = messageSearchTarget?.messageId;
+  const highlightClass = "rounded-lg bg-accent-soft ring-1 ring-accent/40";
   const pinnedToBottomRef = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
@@ -619,13 +625,24 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   useEffect(() => {
     void threadId;
-    pinnedToBottomRef.current = true;
-    requestAnimationFrame(() => scrollToBottom(false));
-  }, [threadId, scrollToBottom]);
+    const match = messageSearchTarget && matchingMessageRef.current;
+    pinnedToBottomRef.current = !match;
+    const frame = requestAnimationFrame(() => {
+      if (match) {
+        match.focus({ preventScroll: true });
+        match.scrollIntoView({ block: "center" });
+        handleScroll();
+      } else {
+        scrollToBottom(false);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [threadId, messageSearchTarget, handleScroll, scrollToBottom]);
 
   useEffect(() => {
     if (!scrollTrigger || !pinnedToBottomRef.current) return;
-    requestAnimationFrame(() => scrollToBottom(false));
+    const frame = requestAnimationFrame(() => scrollToBottom(false));
+    return () => cancelAnimationFrame(frame);
   }, [scrollTrigger, scrollToBottom]);
 
   useEffect(() => {
@@ -689,6 +706,10 @@ export const MessageTimeline = memo(function MessageTimeline({
             </div>
           ) : (
             messages.map((msg, idx) => {
+              const isMatch = msg.id === matchingMessageId;
+              const matchProps = isMatch
+                ? { ref: matchingMessageRef, tabIndex: -1, "data-message-search-match": true }
+                : {};
               if (msg.role === "user") {
                 const images = msg.parts.filter(
                   (p): p is Extract<AgentPart, { type: "image" }> => p.type === "image",
@@ -700,7 +721,11 @@ export const MessageTimeline = memo(function MessageTimeline({
                 const displayText = msg.displayText?.trim();
 
                 return (
-                  <div key={msg.id} className="space-y-1.5">
+                  <div
+                    key={msg.id}
+                    {...matchProps}
+                    className={`space-y-1.5 ${isMatch ? highlightClass : ""}`}
+                  >
                     <div className="flex items-center gap-2">
                       <div className="text-[11.5px] font-semibold text-foreground-strong">You</div>
                       {msg.displayLabel && (
@@ -759,7 +784,11 @@ export const MessageTimeline = memo(function MessageTimeline({
 
               if (msg.role === "tool") {
                 return (
-                  <div key={msg.id} className="rounded-lg border border-border px-2.5 py-1">
+                  <div
+                    key={msg.id}
+                    {...matchProps}
+                    className={`rounded-lg border border-border px-2.5 py-1 ${isMatch ? highlightClass : ""}`}
+                  >
                     {msg.parts.map((part) =>
                       part.type === "tool" ? <ToolDisplay key={part.id} part={part} /> : null,
                     )}
@@ -775,7 +804,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   ? (turnFigures[userMessageId] ?? NO_FIGURES)
                   : NO_FIGURES;
               return (
-                <div key={msg.id}>
+                <div key={msg.id} {...matchProps} className={isMatch ? highlightClass : undefined}>
                   <AssistantMessageItem
                     message={msg}
                     turnError={turnErrors?.[msg.id]}

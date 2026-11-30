@@ -5,6 +5,7 @@ import {
   threadLineageLabel,
   threadStatusLabel,
 } from "./thread-lineage";
+import { filterThreadsForSearch } from "./thread-search";
 import type { ThreadSummary } from "./types";
 
 function thread(id: string, patch: Partial<ThreadSummary> = {}): ThreadSummary {
@@ -56,6 +57,34 @@ describe("thread lineage", () => {
       children: [],
     });
     expect(buildThreadLineage([active, { ...parent, archived: false }])).toHaveLength(2);
+  });
+
+  it("matches titles case-insensitively and retains only the matching branches", () => {
+    const root = thread("root");
+    const middle = thread("middle", { parentThreadId: "root" });
+    const match = thread("m", { title: "Check References", parentThreadId: "middle" });
+    const sibling = thread("sibling", { parentThreadId: "middle", lastPreview: "references" });
+    const archived = thread("archived", {
+      title: "Old references",
+      parentThreadId: "root",
+      archived: true,
+    });
+    const crossProject = thread("cross", {
+      title: "Other references",
+      projectPath: "/different",
+      parentThreadId: "sibling",
+    });
+    const threads = [match, archived, sibling, root, middle, crossProject];
+    const ids = (includeArchived: boolean) =>
+      filterThreadsForSearch(threads, " ReFeReNcEs ", includeArchived).map((item) => item.id);
+    expect(ids(false)).toEqual(["m", "root", "middle", "cross"]);
+    expect(ids(true)).toEqual(["m", "archived", "root", "middle", "cross"]);
+    expect(buildThreadLineage(filterThreadsForSearch(threads, "references", false))).toMatchObject([
+      { thread: { id: "root" }, depth: 0 },
+      { thread: { id: "middle" }, depth: 1 },
+      { thread: { id: "m" }, depth: 2 },
+      { thread: { id: "cross" }, depth: 0 },
+    ]);
   });
 
   it("labels persisted relationships, legacy forks and thread states", () => {

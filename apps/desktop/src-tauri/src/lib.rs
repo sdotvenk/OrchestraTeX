@@ -152,6 +152,7 @@ pub fn run() {
             commands::agent_image::load_agent_image,
             commands::agent::agent_refresh_rate_limits,
             commands::agent::agent_list_threads,
+            commands::agent::agent_search_messages,
             commands::agent::agent_save_provider_settings,
             commands::agent::agent_load_thread,
             commands::agent::agent_create_thread,
