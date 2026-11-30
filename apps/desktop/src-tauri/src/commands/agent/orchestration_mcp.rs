@@ -223,9 +223,26 @@ fn token_matches(secret: &str, token: &str) -> bool {
     std::hint::black_box(differences) == 0
 }
 
+fn spawn_connection<F, Fut>(
+    slots: &Arc<Semaphore>,
+    run: F,
+) -> Option<tauri::async_runtime::JoinHandle<()>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let permit = slots.clone().try_acquire_owned().ok()?;
+    let task = run();
+    Some(tauri::async_runtime::spawn(async move {
+        let _permit = permit;
+        task.await;
+    }))
+}
+
 async fn serve(app: AppHandle, listener: TcpListener, port: u16) {
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let waits = Arc::new(Semaphore::new(MAX_CONNECTIONS / 2));
+    let sockets = Arc::new(Semaphore::new(MAX_CONNECTIONS * 2));
     while let Ok((mut stream, peer)) = listener.accept().await {
         if !peer.ip().is_loopback() {
             continue;
@@ -233,7 +250,7 @@ async fn serve(app: AppHandle, listener: TcpListener, port: u16) {
         let app = app.clone();
         let connections = connections.clone();
         let waits = waits.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_connection(&sockets, || async move {
             let (status, body, _permit) = handle(&app, &mut stream, port, connections, waits).await;
             let _ = tokio::time::timeout(IO_TIMEOUT, reply(&mut stream, status, &body)).await;
         });
@@ -494,6 +511,29 @@ pub(super) fn bypass_proxy(command: &mut tokio::process::Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn connection_limit_rejects_work_before_spawn_and_releases_on_exit() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (release, held) = tokio::sync::oneshot::channel();
+        let handler = spawn_connection(&slots, || async {
+            let _ = held.await;
+        })
+        .unwrap();
+        assert!(spawn_connection(&slots, || {
+            panic!("a rejected connection must not start a task");
+            #[allow(unreachable_code)]
+            async {}
+        })
+        .is_none());
+        release.send(()).unwrap();
+        handler.await.unwrap();
+        spawn_connection(&slots, || async {})
+            .unwrap()
+            .await
+            .unwrap();
+    }
+
     use crate::commands::agent::types::AgentProviderId;
 
     fn request(host: &str, extra: &str) -> String {

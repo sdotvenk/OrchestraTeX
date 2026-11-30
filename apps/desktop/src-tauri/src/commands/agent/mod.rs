@@ -559,6 +559,10 @@ async fn resolve_command_identity(
     })
 }
 
+fn prohibit_antigravity_command(lineage: Option<ThreadLineageKind>) -> bool {
+    !AgentProviderId::Antigravity.enabled() || lineage == Some(ThreadLineageKind::Delegate)
+}
+
 async fn approve_probe_command(
     app: &AppHandle,
     state: &AgentManagerState,
@@ -572,7 +576,7 @@ async fn approve_probe_command(
         program,
         args,
         project.as_deref().map(std::path::Path::new),
-        !AgentProviderId::Antigravity.enabled(),
+        prohibit_antigravity_command(None),
     )
     .await
 }
@@ -1713,7 +1717,7 @@ async fn dispatch_message_in_thread(
                 &path,
                 &[],
                 Some(workspace),
-                thread.summary.lineage_kind == Some(ThreadLineageKind::Delegate),
+                prohibit_antigravity_command(thread.summary.lineage_kind),
             )
             .await
             .map(Some),
@@ -1906,7 +1910,7 @@ async fn ensure_acp_client_for_thread(
                 cmd,
                 &args,
                 Some(&workspace),
-                thread.summary.lineage_kind == Some(ThreadLineageKind::Delegate),
+                prohibit_antigravity_command(thread.summary.lineage_kind),
             )
             .await?;
             (bin, args)
@@ -2287,6 +2291,14 @@ fn require_pending_interaction(thread: &AgentThread, id: &str) -> Result<(), Str
     Err("This interaction is no longer pending for this thread".into())
 }
 
+fn plan_exit_update(persisted: Option<AgentThread>) -> Result<AgentStreamEvent, String> {
+    Ok(AgentStreamEvent::ThreadUpdated {
+        thread: persisted
+            .ok_or("Thread not found after plan approval")?
+            .summary,
+    })
+}
+
 #[tauri::command]
 pub async fn agent_respond_interaction(
     app: AppHandle,
@@ -2376,7 +2388,8 @@ pub async fn agent_respond_interaction(
         })
         .await;
     if exits_claude_plan {
-        persisted?;
+        let event = plan_exit_update(persisted?)?;
+        let _ = app.emit_to("main", "agent-event", event);
     }
     let _ = app.emit_to(
         "main",
@@ -2672,6 +2685,44 @@ pub async fn agent_query_usage_log(
 #[cfg(test)]
 mod attachment_limit_tests {
     use super::{types::PendingInteraction, *};
+
+    #[tokio::test]
+    async fn plan_exit_updates_the_frontend_with_the_saved_mode() {
+        let storage = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(storage.path().into());
+        let thread = store
+            .create_thread(
+                "/paper".into(),
+                AgentProviderId::Claude,
+                None,
+                None,
+                InteractionMode::Plan,
+                RuntimeMode::ApprovalRequired,
+                None,
+            )
+            .await
+            .unwrap();
+        let saved = store
+            .mutate_thread("/paper", &thread.summary.id, |thread| {
+                thread.summary.interaction_mode = InteractionMode::Default;
+            })
+            .await
+            .unwrap();
+        assert!(matches!(plan_exit_update(saved).unwrap(),
+            AgentStreamEvent::ThreadUpdated { thread: updated }
+            if updated.id == thread.summary.id && updated.interaction_mode == InteractionMode::Default
+        ));
+    }
+
+    #[tokio::test]
+    async fn root_custom_binary_uses_the_disabled_antigravity_gate() {
+        assert_eq!(
+            resolve_command_identity("agy", &[], None, prohibit_antigravity_command(None))
+                .await
+                .unwrap_err(),
+            orchestration::ANTIGRAVITY_UNAVAILABLE,
+        );
+    }
 
     #[tokio::test]
     async fn interaction_must_be_pending_on_the_requested_thread() {
