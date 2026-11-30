@@ -20,6 +20,7 @@ import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/m
 import type { MessageSearchTarget } from "@/lib/agent/thread-search";
 import { hasPendingAfterCheckpoint, threadTurnCheckpoints } from "@/lib/agent/turn-checkpoints";
 import type { AgentMessage, AgentPart, AgentThread, InteractionResponse } from "@/lib/agent/types";
+import type { TurnBuilds } from "@/lib/agent/use-turn-builds";
 import { parseMemoryProposals } from "@/lib/memory";
 import { ApprovalCard } from "./approval-card";
 import { findArtifactPaths } from "./artifact-paths";
@@ -29,6 +30,7 @@ import { MarkdownText } from "./markdown-text";
 import { PlanApprovalCard } from "./plan-approval-card";
 import { QuestionCard } from "./question-card";
 import { ToolDisplay } from "./tool-display";
+import { TurnBuildChip } from "./turn-build-chip";
 import { formatRelativeTime, toRelativeProjectPath } from "./utils";
 
 type ToolPart = Extract<AgentPart, { type: "tool" }>;
@@ -162,6 +164,7 @@ function TurnFailure({ error }: { error: string }) {
 
 interface MessageTimelineProps {
   turnErrors?: Readonly<Record<string, string>>;
+  turnBuilds?: TurnBuilds;
   thread: AgentThread | null;
   messageSearchTarget?: MessageSearchTarget | null;
   projectPath: string | null;
@@ -502,6 +505,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
 
 export const MessageTimeline = memo(function MessageTimeline({
   turnErrors,
+  turnBuilds,
   thread,
   messageSearchTarget,
   projectPath,
@@ -720,6 +724,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 );
 
                 const displayText = msg.displayText?.trim();
+                const build = turnBuilds?.[msg.id];
 
                 return (
                   <div
@@ -781,6 +786,9 @@ export const MessageTimeline = memo(function MessageTimeline({
                         ))
                       )}
                     </div>
+                    {build && build.threadId === thread?.summary.id && (
+                      <TurnBuildChip build={build} />
+                    )}
                     {(turnErrors?.[msg.id] || msg.error) && (
                       <TurnFailure error={turnErrors?.[msg.id] ?? msg.error ?? ""} />
                     )}

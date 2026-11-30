@@ -31,6 +31,7 @@ import type {
   ThreadSummary,
 } from "@/lib/agent/types";
 import type { useAgent } from "@/lib/agent/use-agent";
+import type { TurnBuilds } from "@/lib/agent/use-turn-builds";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import { AgentComposer, type AgentDraftInjection } from "./agent-composer";
 import { ChatScore } from "./chat-score";
@@ -83,6 +84,7 @@ interface AgentPanelProps {
   onOpenDelegate?: (onCreated: () => void) => void;
   score?: React.ComponentProps<typeof ChatScore>["score"];
   scoreDock?: HTMLDivElement | null;
+  turnBuilds?: TurnBuilds;
   onSwitchToPdf?: () => void;
   onDockInWrite?: () => void;
   latestBuildLogExcerpt?: string | null;
@@ -124,6 +126,7 @@ export const AgentPanel = memo(function AgentPanel({
   onOpenDelegate,
   score,
   scoreDock,
+  turnBuilds,
   onSwitchToPdf,
   onDockInWrite,
   latestBuildLogExcerpt = null,
@@ -195,7 +198,11 @@ export const AgentPanel = memo(function AgentPanel({
         mark.threadId === activeThreadId ? activeThread : await agent.loadThread(mark.threadId);
       if (!thread) return;
       const turnId =
-        mark.kind === "edit" && mark.messageId && beforeChatMutation && onChatFilesChanged
+        chatMode &&
+        (mark.kind === "edit" || mark.turnBuild) &&
+        mark.messageId &&
+        beforeChatMutation &&
+        onChatFilesChanged
           ? scoreTurnId(thread.messages, mark.messageId)
           : undefined;
       setView("chat");
@@ -725,6 +732,7 @@ export const AgentPanel = memo(function AgentPanel({
                 thread={activeThread}
                 hasGit={chatHasGit}
                 scoreTurnId={selectedTab?.turnId}
+                turnBuilds={turnBuilds}
                 open={chatTab === "diff"}
                 beforeMutation={beforeChatMutation}
                 onFilesChanged={onChatFilesChanged}
@@ -774,6 +782,7 @@ export const AgentPanel = memo(function AgentPanel({
               <>
                 <MessageTimeline
                   thread={activeThread}
+                  turnBuilds={turnBuilds}
                   messageSearchTarget={matchingMessage}
                   turnErrors={activeThread ? agent.turnErrors[activeThread.summary.id] : undefined}
                   projectPath={projectPath}

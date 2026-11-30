@@ -27,6 +27,7 @@ export interface ScoreMark {
   waitState?: "waiting" | "approved" | "resolved";
   toolStatus?: string;
   toolTitle?: string;
+  turnBuild?: boolean;
 }
 export interface ScoreLane {
   id: string;

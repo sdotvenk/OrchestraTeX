@@ -4,14 +4,16 @@ import { pathsEqual } from "@/lib/path";
 import { projectRelativePath } from "./edit-attribution";
 import { buildScoreLanes, createScoreCollector, SCORE_WINDOW_MS, type ScoreMark } from "./score";
 import type { AgentStreamEvent, ThreadSummary } from "./types";
+import { type TurnBuilds, turnBuildLabel } from "./use-turn-builds";
 
 export function useScore(
   projectPath: string | null,
   threads: readonly ThreadSummary[],
   visible = true,
+  turnBuilds?: TurnBuilds,
 ) {
   const [marks, setMarks] = useState<ScoreMark[]>([]);
-  const [end, setEnd] = useState(Date.now);
+  const [clock, setEnd] = useState(Date.now);
   const collector = useMemo(() => createScoreCollector(), []);
   const threadList = useRef(threads);
   threadList.current = threads;
@@ -106,10 +108,27 @@ export function useScore(
     [collector, projectPath, queueRefresh],
   );
 
+  const end = Math.max(clock, ...Object.values(turnBuilds ?? {}).map((build) => build?.at ?? 0));
   const start = end - SCORE_WINDOW_MS;
-  const lanes = useMemo(
-    () => (projectPath ? buildScoreLanes(projectPath, threads, marks, start, end) : []),
-    [end, marks, projectPath, start, threads],
-  );
+  const lanes = useMemo(() => {
+    if (!projectPath) return [];
+    const builds = Object.values(turnBuilds ?? {}).flatMap((build): ScoreMark[] =>
+      build && (build.result || build.error)
+        ? [
+            {
+              id: JSON.stringify([build.projectPath, build.threadId, build.messageId, "build"]),
+              projectPath: build.projectPath,
+              threadId: build.threadId,
+              messageId: build.messageId,
+              kind: "compile",
+              at: build.at,
+              toolTitle: turnBuildLabel(build),
+              turnBuild: true,
+            },
+          ]
+        : [],
+    );
+    return buildScoreLanes(projectPath, threads, [...marks, ...builds], start, end);
+  }, [end, marks, projectPath, start, threads, turnBuilds]);
   return { lanes, start, end, recordUser, approveWait };
 }

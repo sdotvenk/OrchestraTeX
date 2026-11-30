@@ -86,6 +86,8 @@ pub fn run() {
             artifact_preview::open_html_artifact,
             commands::dictation::toggle_dictation,
             commands::fs::set_project_path,
+            commands::latex::turn_build::latex_verify_turn,
+            commands::latex::turn_build::latex_turn_source,
             commands::proposal_scratch::proposal_preview_build,
             commands::proposal_scratch::proposal_preview_close,
             commands::proposal_scratch::proposal_preview_accept,

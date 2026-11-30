@@ -1,0 +1,21 @@
+# External PDF review import
+
+## Recommendation
+
+Start with highlights and sticky notes on a PDF exported from a recorded OrchestraTeX full build. Keep the build's source checkpoint, main file, build settings, page fingerprints and SyncTeX sidecar together. Let the user confirm the matched revision and preview the imported comments. Reuse the existing review records for confirmed source anchors and retain the original PDF page and geometry for comments that still need a source location.
+
+A co-author's annotation changes the PDF bytes. Use a byte hash for an unchanged export and normalized page text, page dimensions and text positions as evidence for annotated copies. When no retained build matches, let the reviewer choose a candidate checkpoint and rebuild it in isolation. Require geometry agreement before using that build's SyncTeX. Repeated text and revisions with the same rendered page can leave the match ambiguous. Keep the candidate revision visible for confirmation.
+
+## Local spike
+
+I built a synthetic, one-page TeX document with Tectonic and SyncTeX, then used macOS PDFKit to save a highlight over “Test Section” and a sticky note beside it. With the app's PDF.js 5.4.296, `getAnnotations()` returned a `Highlight` with `quadPoints` and note text, a `Text` annotation, and a separate `Popup` repeating the sticky note. `getTextContent()` returned the complete line as one text item, so text-item overlap alone would have included more text than the selected phrase. The annotated copy also split whitespace differently while preserving the rendered positions of the nonempty text runs. Group popup metadata with its parent and compare normalized text runs instead of requiring identical text-item arrays. [PDF 1.7 reference, §§8.4.4–8.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/pdfreference1.7old.pdf) · [PDF.js page API](https://github.com/mozilla/pdf.js/blob/master/src/display/api.js)
+
+I converted the highlight center to about `(160.5, 153.5)` in the viewer's unrotated page coordinates. The original SyncTeX sidecar placed the highlighted line's glyph records on source line 4 at a baseline of about `156.6` PDF points. This checked the coordinate relationship on the fixture. The spike did not exercise the full application import path or test annotations from Acrobat, Preview and other editors. [PDF viewport conversion](../../apps/desktop/src/components/editor/pdf-viewer.tsx) · [SyncTeX command implementation](https://github.com/jlaurens/synctex/blob/master/synctex_main.c)
+
+## Matching and review
+
+1. Read the selected PDF locally with PDF.js. Keep only markup and sticky-note data as plain text. For each highlight, retain every quadrilateral in reading order and derive the quote from the intersecting text runs. Where a text item spans the selection, resolve by text-layer positions or retain the broader quote as a candidate. A sticky note has a point and a comment, and may have no quote. A flattened annotation can leave only page graphics.
+2. Match the PDF's pages to the export revision before querying SyncTeX. Check crop, rotation, user units and page numbering along with normalized text and positions. Map quadrilateral sample points through the matched page's viewport to unrotated, top-left-origin coordinates. Query the retained sidecar from that build and validate returned paths against its source checkpoint. [Existing SyncTeX validation](../../apps/desktop/src-tauri/src/commands/latex.rs)
+3. Accept a source anchor when the sampled points and quote context agree on a contiguous span. Leave ambiguous, cross-file or unmapped comments attached to the PDF page for manual review. When applying a comment to a newer source revision, use the existing source-reanchor flow and require confirmation if the location is ambiguous. Keep a stable import ID based on the matched export and annotation identity to prevent duplicate imports.
+
+Before shipping, test multiline highlights, repeated phrases, ligatures, two-column papers, figures, rotations, cropped pages, and changed or reordered pages. Compare PDFKit, Acrobat and Preview output, including flattened annotations, and count incorrect source matches separately from unmatched comments. The acceptance criterion should favor leaving a comment for review over attaching it to the wrong source.

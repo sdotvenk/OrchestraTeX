@@ -5,6 +5,7 @@ use super::types::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use tauri::Emitter;
 use tokio::sync::Mutex;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -17,6 +18,7 @@ pub(super) struct AuditEntry {
 
 pub struct ThreadStore {
     root_dir: PathBuf,
+    app: Option<tauri::AppHandle>,
     /// Per-project in-memory cache of threads keyed by `project_storage_key(project_path)`.
     /// Avoids full-file disk reads/writes on high-frequency streaming deltas.
     cache: Mutex<HashMap<String, Vec<AgentThread>>>,
@@ -28,9 +30,17 @@ impl ThreadStore {
     pub fn new(root_dir: PathBuf) -> Self {
         Self {
             root_dir,
+            app: None,
             cache: Mutex::new(HashMap::new()),
             disabled_threads: Mutex::new(HashMap::new()),
             io_lock: Mutex::new(()),
+        }
+    }
+
+    pub(super) fn with_app(root_dir: PathBuf, app: tauri::AppHandle) -> Self {
+        Self {
+            app: Some(app),
+            ..Self::new(root_dir)
         }
     }
 
@@ -550,6 +560,17 @@ impl ThreadStore {
         self.write_all_locked(project_path, &snapshot).await?;
         if let Some(id) = completed_turn_id {
             super::capture_turn_checkpoint(&cloned.summary, &id, "after").await;
+            if let Some(app) = self.app.as_ref().filter(|_| cloned.summary.provider_id.enabled()) {
+                let _ = app.emit_to(
+                    "main",
+                    "agent-turn-build-ready",
+                    serde_json::json!({
+                        "projectPath": project_path,
+                        "threadId": thread_id,
+                        "messageId": id,
+                    }),
+                );
+            }
         }
         Ok(Some(cloned))
     }

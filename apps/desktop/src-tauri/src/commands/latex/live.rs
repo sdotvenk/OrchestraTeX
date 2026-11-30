@@ -548,14 +548,12 @@ pub(super) fn build_args(
             output.to_string_lossy().into_owned(),
         ]);
         if mode == BuildMode::Draft {
-            args.extend([
-                "--reruns".into(),
-                "0".into(),
-                "-Z".into(),
-                format!("search-path={}", output.display()),
-            ]);
-            for path in hidden_aux {
-                args.extend(["--hide".into(), path.clone()]);
+            args.extend(["--reruns".into(), "0".into()]);
+            if !profile.custom_args.iter().any(|arg| arg == "--untrusted") {
+                args.extend(["-Z".into(), format!("search-path={}", output.display())]);
+                for path in hidden_aux {
+                    args.extend(["--hide".into(), path.clone()]);
+                }
             }
         }
     } else {

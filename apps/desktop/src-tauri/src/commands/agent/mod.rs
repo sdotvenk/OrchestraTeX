@@ -230,7 +230,7 @@ impl AgentManagerState {
             .app_data_dir()
             .map_err(|e| e.to_string())?
             .join("agent_threads");
-        let created = Arc::new(ThreadStore::new(dir));
+        let created = Arc::new(ThreadStore::with_app(dir, app.clone()));
         *guard = Some(created.clone());
         Ok(created)
     }

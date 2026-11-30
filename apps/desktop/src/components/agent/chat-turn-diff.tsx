@@ -7,6 +7,8 @@ import type { CheckpointDiffResult, CheckpointInfo } from "@/components/editor/h
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { hasPendingAfterCheckpoint, threadTurnCheckpoints } from "@/lib/agent/turn-checkpoints";
 import type { AgentThread } from "@/lib/agent/types";
+import type { TurnBuilds } from "@/lib/agent/use-turn-builds";
+import { TurnBuildChip } from "./turn-build-chip";
 
 const UPDATED_AT_DEBOUNCE_MS = 250;
 const AFTER_CHECKPOINT_RETRY_MS = 350;
@@ -17,6 +19,7 @@ export function ChatTurnDiff({
   open = true,
   hasGit,
   scoreTurnId,
+  turnBuilds,
   beforeMutation,
   onFilesChanged,
   onPreviewPdf,
@@ -27,6 +30,7 @@ export function ChatTurnDiff({
   open?: boolean;
   hasGit?: boolean;
   scoreTurnId?: string;
+  turnBuilds?: TurnBuilds;
   beforeMutation: (dir: string) => void;
   onFilesChanged: () => void;
   onPreviewPdf?: (dir: string, threadId: string, checkpointId: string) => void;
@@ -68,6 +72,9 @@ export function ChatTurnDiff({
   const beforeId = turn?.before.id;
   const afterId = turn?.after.id;
   const hasLoaded = loadedKey === scopeKey;
+  const buildId =
+    turn?.message.id ?? selectedId ?? messages.findLast((message) => message.role === "user")?.id;
+  const build = buildId ? turnBuilds?.[buildId] : undefined;
 
   useEffect(() => {
     if (!open || hasGit === false) {
@@ -211,6 +218,11 @@ export function ChatTurnDiff({
               </p>
             </details>
           )}
+        </div>
+      )}
+      {build && build.threadId === threadId && (
+        <div className="max-h-[45%] shrink-0 overflow-auto border-b border-border px-4 py-2">
+          <TurnBuildChip key={build.messageId} build={build} initiallyOpen={Boolean(scoreTurnId)} />
         </div>
       )}
       {hasGit === false ? (

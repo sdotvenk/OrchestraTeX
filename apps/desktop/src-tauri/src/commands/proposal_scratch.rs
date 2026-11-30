@@ -49,7 +49,7 @@ fn safe_path(path: &str) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-async fn git(project: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(super) async fn git(project: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = super::util::command("git")
         .args(args)
         .current_dir(project)
@@ -75,7 +75,7 @@ pub(crate) async fn materialize(
     materialize_commit(project, &commit, cache).await
 }
 
-async fn materialize_commit(
+pub(super) async fn materialize_commit(
     project: &str,
     commit: &str,
     cache: &Path,

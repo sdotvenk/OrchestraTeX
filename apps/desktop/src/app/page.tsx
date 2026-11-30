@@ -92,6 +92,7 @@ import { computeDateRange, queryUsageLog } from "@/lib/agent/usage-dashboard";
 import { useAgentEdits } from "@/lib/agent/use-agent-edits";
 import { useOrchestration } from "@/lib/agent/use-orchestration";
 import { useScore } from "@/lib/agent/use-score";
+import { useTurnBuilds } from "@/lib/agent/use-turn-builds";
 import {
   buildCommentPrompt,
   COMMENTS_FILE_PATH,
@@ -1226,6 +1227,7 @@ export default function EditorPage() {
     setChatScoreHeight(height);
     sessionStorage.setItem("chat-score-height", String(height));
   }, []);
+  const turnBuilds = useTurnBuilds(daemon.projectPath, latexSettings.settings.mainFile);
   const score = useScore(
     daemon.projectPath,
     agent.threads,
@@ -1233,6 +1235,7 @@ export default function EditorPage() {
       !showUsageDashboard &&
       ((workspaceView === "write" && !buildActivityCollapsed && buildActivityTab === "score") ||
         (workspaceMode === "chat" && workspaceView !== "history" && chatScoreVisible)),
+    turnBuilds,
   );
 
   const liveEnabled =
@@ -6373,6 +6376,7 @@ export default function EditorPage() {
                             end: score.end,
                           }}
                           scoreDock={chatScoreDock}
+                          turnBuilds={turnBuilds}
                           chatHasGit={(activeWorktreePath ? worktreeGitStatus : gitStatus)?.isRepo}
                           agent={agent}
                           beforeChatMutation={(checkout) => {
@@ -6779,7 +6783,7 @@ export default function EditorPage() {
                         start={score.start}
                         end={score.end}
                         onMark={(mark: ScoreMark) => {
-                          if (mark.kind === "compile") {
+                          if (mark.kind === "compile" && !mark.turnBuild) {
                             openBuildActivity("build-log");
                             return;
                           }
