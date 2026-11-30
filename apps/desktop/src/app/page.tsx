@@ -153,6 +153,11 @@ function isLatexBuildInput(path: string) {
   return /\.(?:tex|bib|sty|cls|cfg|def|bbx|cbx|png|jpe?g|eps|svg|pdf)$/i.test(path);
 }
 
+const PdfReviewImportDialog = dynamic(
+  () =>
+    import("@/components/editor/pdf-review-import-dialog").then((mod) => mod.PdfReviewImportDialog),
+  { ssr: false },
+);
 const LivePdfPreview = dynamic(
   () => import("@/components/editor/live-pdf-preview").then((mod) => mod.LivePdfPreview),
   { ssr: false },
@@ -425,6 +430,12 @@ export default function EditorPage() {
 
   const [comments, setComments] = useState<ReviewComment[]>([]);
   const [showComments, setShowComments] = useState(false);
+  const [pdfImport, setPdfImport] = useState<CommentRegistry | null>(null);
+  const [pdfPlacement, setPdfPlacement] = useState<{
+    registry: CommentRegistry;
+    id: string;
+    returnToChat: boolean;
+  } | null>(null);
   const [commentMarkers, setCommentMarkers] = useState<{
     artifactPath: string;
     revision: number;
@@ -459,6 +470,8 @@ export default function EditorPage() {
   useEffect(() => {
     setComments([]);
     setCommentDraft(null);
+    setPdfImport(null);
+    setPdfPlacement(null);
     if (!commentRegistry) return;
     let active = true;
     const unsubscribe = commentRegistry.subscribe(() => {
@@ -4646,6 +4659,22 @@ export default function EditorPage() {
     .map((comment) => ({ comment, range: reanchor(comment, fileContent) }));
   const addEditorComment = (range: CommentRange) => {
     if (!commentRegistry || !currentCommentFile || !isCommentSource(currentCommentFile)) return;
+    if (pdfPlacement?.registry === commentRegistry) {
+      void commentRegistry
+        .placePdf(pdfPlacement.id, currentCommentFile, fileContent, range)
+        .then(() => {
+          if (commentRegistryRef.current !== commentRegistry) return;
+          if (pdfPlacement.returnToChat) setWorkspaceMode("chat");
+          setPdfPlacement(null);
+          setShowComments(true);
+          setFocusedComment((prior) => ({
+            id: pdfPlacement.id,
+            request: (prior?.request ?? 0) + 1,
+          }));
+        })
+        .catch(reportCommentError);
+      return;
+    }
     setCommentBody("");
     setCommentDraft({ file: currentCommentFile, text: fileContent, range });
   };
@@ -4717,6 +4746,30 @@ export default function EditorPage() {
   );
   const commentControls = (
     <>
+      {pdfImport && pdfImport === commentRegistry && daemon.projectPath && (
+        <PdfReviewImportDialog
+          projectPath={daemon.projectPath}
+          files={daemon.files}
+          registry={pdfImport}
+          onClose={() => setPdfImport(null)}
+        />
+      )}
+      {pdfPlacement && pdfPlacement.registry === commentRegistry && (
+        <div className="flex flex-wrap items-center gap-x-2 px-3 py-1 text-xs text-muted">
+          <span>Select source text, then right-click and choose Add comment.</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm whitespace-nowrap"
+            onClick={() => {
+              if (pdfPlacement.returnToChat) setWorkspaceMode("chat");
+              setPdfPlacement(null);
+              setShowComments(true);
+            }}
+          >
+            Cancel placement
+          </button>
+        </div>
+      )}
       {showComments && commentRegistry && (
         <button
           type="button"
@@ -4822,6 +4875,18 @@ export default function EditorPage() {
             void handleFileSelect(file).then(() => setPendingGoToLine(line));
           }}
           onClose={() => setShowComments(false)}
+          onImportPdf={() => setPdfImport(commentRegistry)}
+          onPlacePdf={(id) => {
+            setPdfPlacement({
+              registry: commentRegistry,
+              id,
+              returnToChat: workspaceMode === "chat",
+            });
+            setVisualMode(false);
+            if (workspaceMode === "chat") setWorkspaceMode("ide");
+            setWorkspaceView("write");
+            setShowComments(false);
+          }}
           onError={reportCommentError}
           onAddress={workspaceMode === "chat" ? (items) => void dispatchComments(items) : undefined}
           dispatchDisabled={

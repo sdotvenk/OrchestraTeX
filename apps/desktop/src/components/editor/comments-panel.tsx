@@ -32,6 +32,8 @@ type Props = {
   dispatchDisabled?: boolean;
   focusedComment?: { id: string; request: number } | null;
   onClose: () => void;
+  onImportPdf: () => void;
+  onPlacePdf: (id: string) => void;
   onError: (error: unknown) => void;
 };
 
@@ -45,6 +47,8 @@ export function CommentsPanel({
   readFile,
   onJump,
   onClose,
+  onImportPdf,
+  onPlacePdf,
   onError,
   onAddress,
   dispatchDisabled,
@@ -99,16 +103,30 @@ export function CommentsPanel({
         key={comment.id}
         className="border-t border-border py-3 space-y-2"
       >
-        <button
-          type="button"
-          className="text-left text-xs text-accent hover:underline"
-          onClick={() => onJump(comment.file, range?.startLine ?? comment.range.startLine)}
-        >
-          {comment.file}:{range?.startLine ?? comment.range.startLine}
-        </button>
+        {comment.importedPdf?.needsPlacement ? (
+          <p className="text-xs text-muted">
+            PDF page {comment.importedPdf.page} · Needs placement
+          </p>
+        ) : (
+          <button
+            type="button"
+            className="text-left text-xs text-accent hover:underline"
+            onClick={() => onJump(comment.file, range?.startLine ?? comment.range.startLine)}
+          >
+            {comment.file}:{range?.startLine ?? comment.range.startLine}
+          </button>
+        )}
+        {comment.importedPdf?.needsPlacement &&
+          comment.importedPdf.quote &&
+          comment.importedPdf.quote !== comment.body && (
+            <p className="border-l border-border pl-2 text-xs text-muted">
+              {comment.importedPdf.quote}
+            </p>
+          )}
         <p className="text-sm whitespace-pre-wrap">{comment.body}</p>
         <p className="text-xs text-muted">
           {comment.author} · {comment.status}
+          {comment.importedPdf && " · Imported"}
           {sent && (
             <>
               {" · sent "}
@@ -132,27 +150,39 @@ export function CommentsPanel({
           </p>
         ))}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs whitespace-nowrap [&>button]:h-6">
-          {onAddress && comment.status !== "resolved" && !inFlight && (
-            <>
-              <button
-                type="button"
-                className="hover:underline"
-                disabled={dispatchDisabled}
-                onClick={() => onAddress([comment])}
-              >
-                Address now
-              </button>
-              {comment.status !== "queued" && (
+          {comment.importedPdf?.needsPlacement && comment.status === "open" && (
+            <button
+              type="button"
+              className="hover:underline"
+              onClick={() => onPlacePdf(comment.id)}
+            >
+              Place in source
+            </button>
+          )}
+          {onAddress &&
+            !comment.importedPdf?.needsPlacement &&
+            comment.status !== "resolved" &&
+            !inFlight && (
+              <>
                 <button
                   type="button"
                   className="hover:underline"
-                  onClick={() => void registry.setStatus([comment.id], "queued").catch(onError)}
+                  disabled={dispatchDisabled}
+                  onClick={() => onAddress([comment])}
                 >
-                  Queue
+                  Address now
                 </button>
-              )}
-            </>
-          )}
+                {comment.status !== "queued" && (
+                  <button
+                    type="button"
+                    className="hover:underline"
+                    onClick={() => void registry.setStatus([comment.id], "queued").catch(onError)}
+                  >
+                    Queue
+                  </button>
+                )}
+              </>
+            )}
           {comment.status === "sent" && !inFlight && (
             <button
               type="button"
@@ -250,6 +280,13 @@ export function CommentsPanel({
           ×
         </button>
       </div>
+      <button
+        type="button"
+        className="btn btn-secondary btn-sm mt-2 whitespace-nowrap"
+        onClick={onImportPdf}
+      >
+        Import PDF review
+      </button>
       {legacyCount > 0 && (
         <div className="mt-3 space-y-1 text-xs text-muted">
           <p>Older sent comments can be returned to Open for review.</p>
@@ -307,10 +344,13 @@ export function CommentsPanel({
         </div>
       )}
       {rows.filter((row) => row.range).map(renderRow)}
-      {rows.some((row) => !row.range) && (
+      {rows.filter(({ comment }) => comment.importedPdf?.needsPlacement).map(renderRow)}
+      {rows.some(({ comment, range }) => !range && !comment.importedPdf?.needsPlacement) && (
         <>
           <h3 className="text-xs font-medium mt-4">Detached</h3>
-          {rows.filter((row) => !row.range).map(renderRow)}
+          {rows
+            .filter(({ comment, range }) => !range && !comment.importedPdf?.needsPlacement)
+            .map(renderRow)}
         </>
       )}
       {rows.length === 0 && (

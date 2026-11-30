@@ -21,6 +21,13 @@ export interface CommentReply {
   createdAt: string;
 }
 
+export interface ImportedPdfComment {
+  page: number;
+  quads: number[][];
+  quote: string;
+  needsPlacement: boolean;
+}
+
 export interface ReviewComment {
   id: string;
   file: string;
@@ -39,6 +46,7 @@ export interface ReviewComment {
   resolvedByAgent?: boolean;
   agentNote?: string;
   replies: CommentReply[];
+  importedPdf?: ImportedPdfComment;
 }
 
 export interface AnchoredComment {
@@ -69,6 +77,7 @@ export function createAnchor(text: string, range: CommentRange) {
 }
 
 export function reanchor(comment: ReviewComment, text: string): CommentRange | null {
+  if (comment.importedPdf?.needsPlacement) return null;
   const old = offsetAt(text, comment.range.startLine, comment.range.startCol);
   const oldEnd = offsetAt(text, comment.range.endLine, comment.range.endCol);
   if (comment.anchorText && text.slice(old, oldEnd) === comment.anchorText) return comment.range;
@@ -175,12 +184,36 @@ export function parseComments(raw: string): ReviewComment[] {
     ids.add(value);
     return true;
   };
+  const validImport = (value: unknown) =>
+    value === undefined ||
+    (isRecord(value) &&
+      typeof value.page === "number" &&
+      Number.isSafeInteger(value.page) &&
+      value.page >= 1 &&
+      value.page <= 300 &&
+      typeof value.needsPlacement === "boolean" &&
+      bounded(value.quote, 2048) &&
+      Array.isArray(value.quads) &&
+      value.quads.length <= 64 &&
+      value.quads.every(
+        (quad: unknown) =>
+          Array.isArray(quad) &&
+          quad.length === 8 &&
+          quad.every(
+            (n: unknown) => typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= 100_000,
+          ),
+      ));
   const valid = parsed.comments.every((value: unknown) => {
     if (!isRecord(value) || !isRecord(value.range) || !Array.isArray(value.replies)) return false;
     const range = value.range;
     const { startLine, startCol, endLine, endCol } = range;
     return (
       uniqueId(value.id) &&
+      validImport(value.importedPdf) &&
+      (!isRecord(value.importedPdf) ||
+        value.importedPdf.needsPlacement !== true ||
+        value.status === "open" ||
+        value.status === "resolved") &&
       typeof value.file === "string" &&
       isCommentSource(value.file) &&
       bounded(value.anchorText, 16384) &&
@@ -360,6 +393,59 @@ export class CommentRegistry {
       },
     ]);
   }
+  async importPdf(
+    items: ReviewComment[],
+  ): Promise<{ matched: number; unplaced: number; skipped: number }> {
+    const result = { matched: 0, unplaced: 0, skipped: 0 };
+    await this.mutate((comments) => {
+      result.matched = 0;
+      result.unplaced = 0;
+      result.skipped = 0;
+      const next = [...comments];
+      const ids = new Set(comments.map(({ id }) => id));
+      const encoder = new TextEncoder();
+      const envelope = encoder.encode(serializeComments([])).length;
+      let bytes = encoder.encode(serializeComments(comments)).length;
+      for (const item of items) {
+        if (ids.has(item.id) || next.length >= MAX_COMMENTS) {
+          result.skipped++;
+          continue;
+        }
+        // The standalone record includes the indentation and separators used in the registry.
+        const recordBytes = encoder.encode(serializeComments([item])).length - envelope + 2;
+        if (bytes + recordBytes > MAX_REGISTRY_BYTES) {
+          result.skipped++;
+          continue;
+        }
+        bytes += recordBytes;
+        next.push(item);
+        ids.add(item.id);
+        if (item.importedPdf?.needsPlacement) result.unplaced++;
+        else result.matched++;
+      }
+      return next.length === comments.length ? comments : next;
+    });
+    return result;
+  }
+
+  placePdf(id: string, file: string, text: string, range: CommentRange): Promise<void> {
+    const anchor = createAnchor(text, range);
+    if (!anchor.anchorText.trim()) return Promise.reject(new Error("Select source text first."));
+    return this.mutate((comments) =>
+      comments.map((comment) =>
+        comment.id === id && comment.importedPdf?.needsPlacement
+          ? {
+              ...comment,
+              ...anchor,
+              file,
+              range,
+              importedPdf: { ...comment.importedPdf, needsPlacement: false },
+              updatedAt: new Date().toISOString(),
+            }
+          : comment,
+      ),
+    );
+  }
   resolve(id: string, resolved = true): Promise<void> {
     return this.mutate((comments) =>
       comments.map((c) =>
@@ -454,7 +540,7 @@ export function transitionComments(
   const selected = new Set(ids);
   const now = new Date().toISOString();
   return comments.map((comment) =>
-    selected.has(comment.id)
+    selected.has(comment.id) && !comment.importedPdf?.needsPlacement
       ? {
           ...comment,
           status,
@@ -501,7 +587,11 @@ ${data}`;
 }
 
 function canDispatch(comment: ReviewComment): boolean {
-  return comment.status !== "resolved" && !(comment.status === "sent" && comment.dispatchMessageId);
+  return (
+    !comment.importedPdf?.needsPlacement &&
+    comment.status !== "resolved" &&
+    !(comment.status === "sent" && comment.dispatchMessageId)
+  );
 }
 
 export function reconcileDispatchComments(

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type { NextConfig } from "next";
 import TerserPlugin from "terser-webpack-plugin";
 import type { Configuration } from "webpack";
@@ -15,11 +16,23 @@ const nextConfig: NextConfig = {
   transpilePackages: ["@orchestratex/shared"],
   assetPrefix: isProd ? undefined : `http://${internalHost}:3000`,
   productionBrowserSourceMaps: false,
-  turbopack: {},
+  turbopack: {
+    rules: {
+      "pdf.worker.mjs": {
+        condition: { query: /^\?pdf-review$/ },
+        loaders: [resolve(process.cwd(), "scripts/pdf-review-worker-loader.cjs")],
+      },
+    },
+  },
 
   webpack: (config: Configuration, { isServer }) => {
     config.module = config.module || { rules: [] };
     config.module.rules = config.module.rules || [];
+    config.module.rules.push({
+      test: /pdf\.worker\.mjs$/,
+      resourceQuery: /^\?pdf-review$/,
+      loader: resolve(process.cwd(), "scripts/pdf-review-worker-loader.cjs"),
+    });
     config.module.rules.push({
       test: /\.m?js$/,
       include: /node_modules\/framer-motion/,

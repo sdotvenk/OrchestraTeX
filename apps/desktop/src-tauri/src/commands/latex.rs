@@ -13,6 +13,7 @@ use tokio::process::Child;
 use tokio::sync::Mutex;
 
 pub(crate) mod live;
+pub(crate) mod pdf_review;
 pub(crate) mod profile;
 mod synctex;
 pub(crate) mod texpresso;
@@ -1090,6 +1091,7 @@ pub async fn latex_compile(
             log_request,
         ))
     });
+    let review_app = app.clone();
     let stderr_task = stderr.map(|pipe| {
         tokio::spawn(stream_compile_output(
             pipe,
@@ -1133,11 +1135,14 @@ pub async fn latex_compile(
         .is_ok_and(|m| m.is_file());
     if exit_code == Some(0) && pdf_exists && sidecar_exists {
         let attachment_pdf = {
-            let (project, pdf) = (project.clone(), pdf.clone());
+            let (project, pdf, main) = (project.clone(), pdf.clone(), main_path.clone());
+            let hashes = structure.source_hashes.clone();
             tokio::task::spawn_blocking(move || {
-                live::read_attachment_pdf(&project, &pdf)
-                    .ok()
-                    .map(Into::into)
+                let bytes = live::read_attachment_pdf(&project, &pdf).ok()?;
+                if mode == BuildMode::Full {
+                    let _ = pdf_review::retain(&review_app, &project, &main, &pdf, &bytes, &hashes);
+                }
+                Some(bytes.into())
             })
             .await
             .ok()
