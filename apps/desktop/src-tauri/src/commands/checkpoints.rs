@@ -310,6 +310,7 @@ async fn checkpoint_create_locked(
     dir: &str,
     id: Option<String>,
     message: Option<String>,
+    commit_env: &[(&str, &str)],
 ) -> Result<CheckpointInfo, String> {
     let cp_id = match id {
         Some(custom) => {
@@ -334,11 +335,11 @@ async fn checkpoint_create_locked(
         run_git_env(
             dir,
             &["commit-tree", &tree_oid, "-p", parent, "-m", &msg],
-            &[],
+            commit_env,
         )
         .await?
     } else {
-        run_git_env(dir, &["commit-tree", &tree_oid, "-m", &msg], &[]).await?
+        run_git_env(dir, &["commit-tree", &tree_oid, "-m", &msg], commit_env).await?
     };
     let commit_oid = commit_oid.trim().to_string();
 
@@ -379,18 +380,37 @@ pub(crate) async fn create_checkpoint(
     let repo_root = ensure_git_repo(&dir).await?;
     let lock = repo_lock(&repo_root);
     let _guard = lock.lock().await;
-    checkpoint_create_locked(&dir, id, message).await
+    checkpoint_create_locked(&dir, id, message, &[]).await
 }
 
-pub async fn checkpoint_exists(dir: &str, id: &str) -> bool {
-    if validate_ref_component(id, "checkpoint id").is_err() {
-        return false;
+pub(crate) fn turn_checkpoint_id(message_id: &str, phase: &str) -> String {
+    format!("turn-{message_id}-{phase}")
+}
+
+pub(crate) async fn create_turn_checkpoint(
+    dir: &str,
+    message_id: &str,
+    phase: &str,
+    metadata: String,
+) -> Result<(), String> {
+    let id = turn_checkpoint_id(message_id, phase);
+    let root = ensure_git_repo(dir).await?;
+    let lock = repo_lock(&root);
+    let _guard = lock.lock().await;
+    if find_checkpoint_commit(dir, &id).await?.is_some() {
+        return Ok(());
     }
-    let ref_name = format!("{CHECKPOINT_REF_PREFIX}{id}");
-    run_git_env(dir, &["rev-parse", "--verify", "--quiet", &ref_name], &[])
-        .await
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
+
+    // These commits stay in the app's private refs. Automatic snapshots must
+    // also work before the user configures Git author and committer identity.
+    let identity = [
+        ("GIT_AUTHOR_NAME", "OrchestraTeX"),
+        ("GIT_AUTHOR_EMAIL", "orchestratex@localhost"),
+        ("GIT_COMMITTER_NAME", "OrchestraTeX"),
+        ("GIT_COMMITTER_EMAIL", "orchestratex@localhost"),
+    ];
+    checkpoint_create_locked(dir, Some(id), Some(metadata), &identity).await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -440,12 +460,18 @@ pub(crate) async fn list_checkpoints(dir: String) -> Result<Vec<CheckpointInfo>,
 }
 
 pub(crate) async fn resolve_checkpoint_commit(dir: &str, id: &str) -> Result<String, String> {
+    find_checkpoint_commit(dir, id)
+        .await?
+        .ok_or_else(|| format!("Checkpoint '{id}' not found"))
+}
+
+async fn find_checkpoint_commit(dir: &str, id: &str) -> Result<Option<String>, String> {
     validate_ref_component(id, "checkpoint id")?;
     let ref_name = format!("{CHECKPOINT_REF_PREFIX}{id}");
-    let oid = run_git_env(dir, &["rev-parse", "--verify", &ref_name], &[])
+    Ok(run_git_env(dir, &["rev-parse", "--verify", "--quiet", &ref_name], &[])
         .await
-        .map_err(|_| format!("Checkpoint '{id}' not found"))?;
-    Ok(oid.trim().to_string())
+        .ok()
+        .map(|oid| oid.trim().to_string()))
 }
 
 fn parse_numstat_and_status(numstat: &str, name_status: &str) -> Vec<CheckpointDiffFile> {
@@ -645,6 +671,7 @@ async fn install_tree(
         dir,
         None,
         Some(format!("Safety checkpoint before restoring {id}")),
+        &[],
     )
     .await?;
 
@@ -899,7 +926,31 @@ pub(super) async fn resolve_proposal_turn(
     phase: &str,
 ) -> Result<String, String> {
     let commit = resolve_checkpoint_commit(dir, checkpoint_id).await?;
-    let message = run_git_env(dir, &["show", "-s", "--format=%B", &commit], &[]).await?;
+    validate_turn_checkpoint(dir, thread_id, &commit, phase).await?;
+    Ok(commit)
+}
+
+pub(super) async fn find_turn_checkpoint(
+    dir: &str,
+    thread_id: &str,
+    message_id: &str,
+    phase: &str,
+) -> Result<Option<String>, String> {
+    let id = turn_checkpoint_id(message_id, phase);
+    let Some(commit) = find_checkpoint_commit(dir, &id).await? else {
+        return Ok(None);
+    };
+    validate_turn_checkpoint(dir, thread_id, &commit, phase).await?;
+    Ok(Some(commit))
+}
+
+async fn validate_turn_checkpoint(
+    dir: &str,
+    thread_id: &str,
+    commit: &str,
+    phase: &str,
+) -> Result<(), String> {
+    let message = run_git_env(dir, &["show", "-s", "--format=%B", commit], &[]).await?;
     let metadata: serde_json::Value =
         serde_json::from_str(&message).map_err(|_| "Invalid proposal revision")?;
     if metadata["type"] != "agentTurn"
@@ -908,7 +959,7 @@ pub(super) async fn resolve_proposal_turn(
     {
         return Err("Proposal revision belongs to another thread or turn".into());
     }
-    Ok(commit)
+    Ok(())
 }
 
 pub(super) async fn accept_proposal(
@@ -970,13 +1021,13 @@ pub async fn checkpoint_revert_turn(
     require_idle_checkout(&app, &project, dir).await?;
     let lock = repo_lock(&root);
     let _guard = lock.lock().await;
-    let before_id = format!("turn-{message_id}-before");
+    let before_id = turn_checkpoint_id(&message_id, "before");
     let mut checkpoints = Vec::new();
     for phase in ["before", "after"] {
         let checkpoint = resolve_proposal_turn(
             dir,
             &thread_id,
-            &format!("turn-{message_id}-{phase}"),
+            &turn_checkpoint_id(&message_id, phase),
             phase,
         )
         .await?;

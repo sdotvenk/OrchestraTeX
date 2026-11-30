@@ -515,6 +515,21 @@ async fn turn_checkout(
     store.workspace_root(&project, &summary)
 }
 
+pub(crate) async fn turn_build_checkpoints(
+    checkout: &str,
+    thread_id: &str,
+    message_id: &str,
+) -> Result<Option<[String; 2]>, String> {
+    let Some(before) = checkpoints::find_turn_checkpoint(checkout, thread_id, message_id, "before")
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(checkpoints::find_turn_checkpoint(checkout, thread_id, message_id, "after")
+        .await?
+        .map(|after| [before, after]))
+}
+
 #[tauri::command]
 pub async fn latex_verify_turn(
     app: AppHandle,
@@ -522,7 +537,7 @@ pub async fn latex_verify_turn(
     thread_id: String,
     message_id: String,
     main_file: String,
-) -> Result<TurnBuildResult, String> {
+) -> Result<Option<TurnBuildResult>, String> {
     super::validate_relative_main_file(&main_file)?;
     let _queued = QUEUE
         .try_acquire()
@@ -531,20 +546,10 @@ pub async fn latex_verify_turn(
     tokio::time::timeout(TIMEOUT, async {
         let checkout = turn_checkout(&app, &project_path, &thread_id).await?;
         let checkout = checkout.to_str().ok_or("Invalid project directory")?;
-        let before = checkpoints::resolve_proposal_turn(
-            checkout,
-            &thread_id,
-            &format!("turn-{message_id}-before"),
-            "before",
-        )
-        .await?;
-        let after = checkpoints::resolve_proposal_turn(
-            checkout,
-            &thread_id,
-            &format!("turn-{message_id}-after"),
-            "after",
-        )
-        .await?;
+        let Some([before, after]) = turn_build_checkpoints(checkout, &thread_id, &message_id).await?
+        else {
+            return Ok(None);
+        };
         let env_path = super::build_tex_env_path();
         let binary = super::find_compiler_on_path("tectonic", &env_path)
             .await
@@ -572,7 +577,7 @@ pub async fn latex_verify_turn(
             Some((&before, &baseline)),
         )
         .await?;
-        Ok(compare(&baseline, &ending))
+        Ok(Some(compare(&baseline, &ending)))
     })
     .await
     .map_err(|_| "The build check took too long")?
@@ -595,7 +600,7 @@ pub async fn latex_turn_source(
     let revision = checkpoints::resolve_proposal_turn(
         directory,
         &thread_id,
-        &format!("turn-{message_id}-{phase}"),
+        &checkpoints::turn_checkpoint_id(&message_id, phase),
         phase,
     )
     .await?;

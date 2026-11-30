@@ -1349,7 +1349,6 @@ pub(crate) async fn capture_turn_checkpoint(
     phase: &str,
 ) {
     let dir = summary.effective_workspace_path();
-    let id = format!("turn-{user_msg_id}-{phase}");
     let metadata = TurnCheckpointMetadata {
         kind: "agentTurn",
         thread_id: &summary.id,
@@ -1361,14 +1360,8 @@ pub(crate) async fn capture_turn_checkpoint(
     let Ok(message) = serde_json::to_string(&metadata) else {
         return;
     };
-    if !crate::commands::checkpoints::checkpoint_exists(dir, &id).await {
-        let _ = crate::commands::checkpoints::create_checkpoint(
-            dir.to_string(),
-            Some(id),
-            Some(message),
-        )
+    let _ = crate::commands::checkpoints::create_turn_checkpoint(dir, user_msg_id, phase, message)
         .await;
-    }
 }
 
 pub(crate) const MAX_ATTACHMENT_SIZE: usize = 20 * 1024 * 1024;

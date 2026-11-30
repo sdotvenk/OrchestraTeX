@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import type { LatexDiagnostic } from "@/lib/latex/types";
 import { pathsEqual } from "@/lib/path";
+import type { AgentMessage } from "./types";
 
 export interface TurnBuildIssue extends LatexDiagnostic {
   kind: "error" | "warning" | "reference" | "citation";
@@ -40,7 +41,7 @@ const MAX_TURNS = 100;
 const DELAY_MS = 375;
 
 export function turnBuildLabel({ result, error }: TurnBuild) {
-  if (error) return "Build check unavailable";
+  if (error) return "Couldn’t check this turn’s build";
   if (!result) return "Checking build…";
   const count = (kind: TurnBuildIssue["kind"]) =>
     result.newIssues.filter((issue) => issue.kind === kind).length;
@@ -54,6 +55,33 @@ export function turnBuildLabel({ result, error }: TurnBuild) {
   const warnings = count("warning");
   if (warnings) return warnings === 1 ? "1 new warning" : `${warnings} new warnings`;
   return "Build OK";
+}
+
+export function turnBuildAnchors(messages: readonly AgentMessage[]) {
+  let prompt: string | undefined;
+  const lastAssistantByPrompt = new Map<string, string>();
+  for (const message of messages) {
+    if (message.role === "user") prompt = message.id;
+    if (message.role === "assistant" && prompt !== undefined) {
+      lastAssistantByPrompt.set(prompt, message.id);
+    }
+  }
+  return new Map(
+    Array.from(lastAssistantByPrompt, ([promptId, assistantId]) => [assistantId, promptId]),
+  );
+}
+
+function buildCheckDetails(error: unknown): string {
+  switch (String(error)) {
+    case "Tectonic is required to check this build":
+      return "Install Tectonic to check builds for agent turns.";
+    case "The build check took too long":
+      return "The compiler did not finish in time.";
+    case "Too many builds are waiting":
+      return "Several builds are already waiting to be checked.";
+    default:
+      return "The app couldn’t prepare or run this build check.";
+  }
 }
 
 export function useTurnBuilds(projectPath: string | null, mainFile: string | null) {
@@ -91,9 +119,22 @@ export function useTurnBuilds(projectPath: string | null, mainFile: string | nul
         build.messageId,
         setTimeout(() => {
           pending.delete(build.messageId);
-          void invoke<TurnBuildResult>("latex_verify_turn", { ...payload, mainFile: file }).then(
-            (result) => update({ ...build, result }),
-            (error: unknown) => update({ ...build, error: String(error) }),
+          void invoke<TurnBuildResult | null>("latex_verify_turn", {
+            ...payload,
+            mainFile: file,
+          }).then(
+            (result) => {
+              if (result) {
+                update({ ...build, result });
+              } else if (active) {
+                setBuilds((previous) =>
+                  Object.fromEntries(
+                    Object.entries(previous).filter(([id]) => id !== build.messageId),
+                  ),
+                );
+              }
+            },
+            (error: unknown) => update({ ...build, error: buildCheckDetails(error) }),
           );
         }, DELAY_MS),
       );

@@ -20,7 +20,7 @@ import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/m
 import type { MessageSearchTarget } from "@/lib/agent/thread-search";
 import { hasPendingAfterCheckpoint, threadTurnCheckpoints } from "@/lib/agent/turn-checkpoints";
 import type { AgentMessage, AgentPart, AgentThread, InteractionResponse } from "@/lib/agent/types";
-import type { TurnBuilds } from "@/lib/agent/use-turn-builds";
+import { type TurnBuilds, turnBuildAnchors } from "@/lib/agent/use-turn-builds";
 import { parseMemoryProposals } from "@/lib/memory";
 import { ApprovalCard } from "./approval-card";
 import { findArtifactPaths } from "./artifact-paths";
@@ -637,6 +637,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       return id;
     });
   }, [messages]);
+  const buildAnchors = useMemo(() => turnBuildAnchors(messages), [messages]);
   const lastMsg = messages[messages.length - 1];
   const lastContentSig = lastMsg
     ? `${lastMsg.id}:${lastMsg.parts.length}:${lastMsg.parts
@@ -758,7 +759,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                 );
 
                 const displayText = msg.displayText?.trim();
-                const build = turnBuilds?.[msg.id];
 
                 return (
                   <div
@@ -820,9 +820,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                         ))
                       )}
                     </div>
-                    {build && build.threadId === thread?.summary.id && (
-                      <TurnBuildChip build={build} />
-                    )}
                     {(turnErrors?.[msg.id] || msg.error) && (
                       <TurnFailure error={turnErrors?.[msg.id] ?? msg.error ?? ""} />
                     )}
@@ -856,6 +853,8 @@ export const MessageTimeline = memo(function MessageTimeline({
               const isLastMsg = idx === messages.length - 1;
               const next = messages[idx + 1];
               const userMessageId = precedingUserIds[idx];
+              const buildPromptId = buildAnchors.get(msg.id);
+              const build = buildPromptId ? turnBuilds?.[buildPromptId] : undefined;
               const figurePaths =
                 (!next || next.role === "user") && userMessageId
                   ? (turnFigures[userMessageId] ?? NO_FIGURES)
@@ -874,6 +873,9 @@ export const MessageTimeline = memo(function MessageTimeline({
                     projectFiles={projectFiles}
                     onFileClick={onFileClick}
                   />
+                  {build && build.threadId === thread?.summary.id && (
+                    <TurnBuildChip build={build} />
+                  )}
                   {onStartFromMessage && (
                     <button
                       type="button"

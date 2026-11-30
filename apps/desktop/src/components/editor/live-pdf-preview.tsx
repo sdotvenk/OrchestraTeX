@@ -389,9 +389,9 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           </div>
         )
       )}
-      {/* Unified 44px PDF Header Strip */}
-      <div className="@container h-11 px-2.5 border-b border-border bg-bg flex items-center gap-1.5 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+      {/* PDF controls wrap when the preview pane is narrow. */}
+      <div className="@container flex min-h-11 shrink-0 flex-wrap items-center gap-1 border-b border-border bg-bg px-2.5 py-1.5">
+        <div className="contents">
           {projectPath && (
             <div className="flex shrink-0">
               <CheckoutChip
@@ -402,7 +402,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           {enableComments && (
             <button
               type="button"
-              className="btn btn-primary btn-sm shrink-0 whitespace-nowrap"
+              className="btn btn-primary btn-sm w-28 shrink-0 justify-center whitespace-nowrap"
               disabled={!projectPath}
               onClick={compileStatus === "compiling" ? onStopCompile : onCompile}
               title={compileStatus === "compiling" ? "Stop compilation" : "Compile PDF"}
@@ -624,7 +624,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
                 setDrawerOpen((p) => !p);
                 setDrawerTab("issues");
               }}
-              className="inline-flex min-w-0 h-7 items-center gap-1 rounded-full bg-error-bg border border-[var(--danger-line)] px-2 text-[11px] text-error font-medium whitespace-nowrap transition-colors"
+              className="inline-flex h-7 min-w-0 max-w-full items-center gap-1 rounded-full bg-error-bg border border-[var(--danger-line)] px-2 text-[11px] text-error font-medium whitespace-nowrap transition-colors"
               title={`Build failed · ${errorDiags.length} ${errorDiags.length === 1 ? "error" : "errors"}. Open Problems.`}
             >
               <WarningCircle className="size-3.5 shrink-0" weight="fill" aria-hidden="true" />
@@ -668,12 +668,17 @@ export const LivePdfPreview = memo(function LivePdfPreview({
             </button>
           )}
           {previewLabel && (imageMode || displayedArtifact) && (
-            <span className="badge min-w-0 gap-1.5 whitespace-nowrap" title={previewDetail}>
+            <span
+              className="badge min-w-0 max-w-full gap-1.5 whitespace-nowrap"
+              title={previewDetail}
+            >
               <span
                 className={`size-1.5 shrink-0 rounded-full ${imageMode ? "bg-[var(--ok)]" : previewState?.stale && usesLiveRenderer ? "bg-[var(--warn)]" : "bg-current"}`}
                 aria-hidden="true"
               />
-              <span className="min-w-0 truncate">{previewLabel}</span>
+              <span className="sr-only @[430px]:not-sr-only @[430px]:min-w-0 @[430px]:truncate">
+                {previewLabel}
+              </span>
             </span>
           )}
         </div>

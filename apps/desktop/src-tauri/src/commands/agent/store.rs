@@ -1717,113 +1717,154 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turn_checkpoint_lifecycle_captures_before_and_after_and_dedupes() {
-        let base = std::env::temp_dir().join(format!(
-            "orchestratex-turn-cp-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let repo_dir = base.join("repo");
-        let non_git_dir = base.join("plain");
-        let store_dir = base.join("store");
-        std::fs::create_dir_all(&repo_dir).unwrap();
-        std::fs::create_dir_all(&non_git_dir).unwrap();
+    async fn turn_checkpoint_lifecycle_captures_both_providers_in_a_shared_unborn_repo() {
+        use crate::commands::{checkpoints, latex::turn_build::turn_build_checkpoints};
 
+        let base = TempDir::new().unwrap();
+        let repo_dir = base.path().join("repo");
+        std::fs::create_dir(&repo_dir).unwrap();
+        let project = repo_dir.to_str().unwrap();
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
                 .args(args)
-                .current_dir(&repo_dir)
+                .current_dir(project)
                 .output()
                 .unwrap();
             assert!(out.status.success(), "git {:?} failed", args);
         };
         git(&["init"]);
-        git(&["config", "user.email", "test@example.com"]);
-        git(&["config", "user.name", "Test"]);
-        std::fs::write(repo_dir.join("main.tex"), "\\documentclass{article}\n").unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-m", "init"]);
+        git(&["config", "user.useConfigOnly", "true"]);
+        git(&["config", "user.email", ""]);
+        git(&["config", "user.name", ""]);
 
-        let store = ThreadStore::new(store_dir);
-        let project = repo_dir.to_str().unwrap();
-        let created = store
-            .create_thread(
-                project.to_string(),
-                AgentProviderId::Claude,
-                Some("Turn CP Test".to_string()),
-                None,
-                InteractionMode::Default,
-                RuntimeMode::AutoAcceptEdits,
-                None,
+        let store = ThreadStore::new(base.path().join("store"));
+        let mut prior_thread = None;
+        for (message_id, provider) in [
+            ("u1", AgentProviderId::Claude),
+            ("u2", AgentProviderId::Codex),
+        ] {
+            let created = store
+                .create_thread(
+                    project.to_string(),
+                    provider,
+                    Some("Turn CP Test".to_string()),
+                    None,
+                    InteractionMode::Default,
+                    RuntimeMode::AutoAcceptEdits,
+                    None,
+                )
+                .await
+                .unwrap();
+            let thread_id = &created.summary.id;
+            assert_eq!(
+                store.workspace_root(project, &created.summary).unwrap(),
+                repo_dir
+            );
+            std::fs::write(repo_dir.join("main.tex"), "\\documentclass{article}\n").unwrap();
+
+            let running = store
+                .mutate_thread(project, thread_id, |thread| {
+                    ThreadStore::append_message_to_thread(
+                        thread,
+                        AgentMessage {
+                            id: message_id.to_string(),
+                            role: "user".to_string(),
+                            created_at: 1,
+                            completed_at: Some(1),
+                            provider_id: None,
+                            model: None,
+                            parts: vec![],
+                            changed_files: vec![],
+                            error: None,
+                            display_text: None,
+                            display_label: None,
+                        },
+                    );
+                    thread.summary.status = "running".to_string();
+                })
+                .await
+                .unwrap()
+                .unwrap();
+
+            super::super::capture_turn_checkpoint(&running.summary, message_id, "before").await;
+            assert!(turn_build_checkpoints(project, thread_id, message_id)
+                .await
+                .unwrap()
+                .is_none());
+            std::fs::write(
+                repo_dir.join("main.tex"),
+                "\\documentclass{article}\n% edited\n",
             )
-            .await
             .unwrap();
+            store
+                .mutate_thread(project, thread_id, |thread| {
+                    thread.summary.status = "idle".to_string();
+                })
+                .await
+                .unwrap();
 
-        let user_msg = AgentMessage {
-            id: "u1".to_string(),
-            role: "user".to_string(),
-            created_at: 1,
-            completed_at: Some(1),
-            provider_id: None,
-            model: None,
-            parts: vec![],
-            changed_files: vec![],
-            error: None,
-            display_text: None,
-            display_label: None,
-        };
+            let revisions = turn_build_checkpoints(project, thread_id, message_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let snapshots = checkpoints::list_checkpoints(project.to_string())
+                .await
+                .unwrap();
+            let before = snapshots
+                .iter()
+                .find(|c| c.commit_oid == revisions[0])
+                .unwrap();
+            let after = snapshots
+                .iter()
+                .find(|c| c.commit_oid == revisions[1])
+                .unwrap();
+            assert_ne!(before.tree_oid, after.tree_oid);
 
-        let running = store
-            .mutate_thread(project, &created.summary.id, |t| {
-                ThreadStore::append_message_to_thread(t, user_msg);
-                t.summary.status = "running".to_string();
-            })
+            let before_meta: serde_json::Value = serde_json::from_str(&before.message).unwrap();
+            assert_eq!(before_meta["type"], "agentTurn");
+            assert_eq!(&before_meta["threadId"], thread_id.as_str());
+            assert_eq!(
+                before_meta["providerId"],
+                serde_json::to_value(provider).unwrap()
+            );
+            assert_eq!(before_meta["phase"], "before");
+            let after_meta: serde_json::Value = serde_json::from_str(&after.message).unwrap();
+            assert_eq!(after_meta["phase"], "after");
+
+            super::super::capture_turn_checkpoint(&running.summary, message_id, "before").await;
+            assert_eq!(
+                turn_build_checkpoints(project, thread_id, message_id)
+                    .await
+                    .unwrap(),
+                Some(revisions),
+            );
+            if let Some(other_thread) = prior_thread.as_deref() {
+                assert!(turn_build_checkpoints(project, other_thread, message_id)
+                    .await
+                    .is_err());
+            }
+            prior_thread = Some(thread_id.clone());
+        }
+
+        git(&[
+            "update-ref",
+            "-d",
+            "refs/worktree/orchestratex/checkpoints/turn-u2-before",
+        ]);
+        assert!(turn_build_checkpoints(project, prior_thread.as_deref().unwrap(), "u2")
             .await
             .unwrap()
-            .unwrap();
-
-        super::super::capture_turn_checkpoint(&running.summary, "u1", "before").await;
-        // Modify working tree during turn
-        std::fs::write(
-            repo_dir.join("main.tex"),
-            "\\documentclass{article}\n% edited\n",
-        )
-        .unwrap();
-
-        // Transition running -> idle triggers post-turn checkpoint
-        store
-            .mutate_thread(project, &created.summary.id, |t| {
-                t.summary.status = "idle".to_string();
-            })
+            .is_none());
+        assert!(turn_build_checkpoints(project, "older-thread", "pruned")
             .await
-            .unwrap();
-
-        // Dedupe: calling before again must not fail or overwrite
-        super::super::capture_turn_checkpoint(&running.summary, "u1", "before").await;
-
-        let cps = crate::commands::checkpoints::list_checkpoints(project.to_string())
-            .await
-            .unwrap();
-        assert_eq!(cps.len(), 2);
-        let before = cps.iter().find(|c| c.id == "turn-u1-before").unwrap();
-        let after = cps.iter().find(|c| c.id == "turn-u1-after").unwrap();
-        assert_ne!(before.tree_oid, after.tree_oid);
-
-        let before_meta: serde_json::Value = serde_json::from_str(&before.message).unwrap();
-        assert_eq!(before_meta["type"], "agentTurn");
-        assert_eq!(before_meta["threadId"], created.summary.id);
-        assert_eq!(before_meta["title"], created.summary.title);
-        assert_eq!(before_meta["providerId"], "claude");
-        assert_eq!(before_meta["phase"], "before");
-
-        let after_meta: serde_json::Value = serde_json::from_str(&after.message).unwrap();
-        assert_eq!(after_meta["phase"], "after");
-
-        // Non-Git directory must silently no-op
-        let mut plain_summary = running.summary.clone();
-        plain_summary.project_path = non_git_dir.to_str().unwrap().to_string();
-        super::super::capture_turn_checkpoint(&plain_summary, "u2", "before").await;
-
-        let _ = std::fs::remove_dir_all(&base);
+            .unwrap()
+            .is_none());
+        assert!(
+            turn_build_checkpoints(base.path().to_str().unwrap(), "plain-thread", "u3")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
