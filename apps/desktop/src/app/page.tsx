@@ -2,6 +2,7 @@
 
 import type { FileNode, GitLogEntry, GitStatus } from "@orchestratex/shared";
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { motion, useReducedMotion } from "framer-motion";
 import dynamic from "next/dynamic";
 import Image from "next/image";
@@ -70,6 +71,12 @@ import { useAgent, useAgentSettings } from "@/lib/agent";
 import type { DelegateDraft } from "@/lib/agent/delegate-task";
 import { type AttributedEdit, projectRelativePath } from "@/lib/agent/edit-attribution";
 import { formatProviderDisplayName } from "@/lib/agent/model-display";
+import {
+  type ProposalBuild,
+  type ProposalPreview,
+  type ProposalRevisionReceipt,
+  proposalRevisionCheckpoint,
+} from "@/lib/agent/proposal";
 import type { ScoreMark } from "@/lib/agent/score";
 import { getThreadFamily } from "@/lib/agent/thread-lineage";
 import type { MessageSearchHit, MessageSearchTarget } from "@/lib/agent/thread-search";
@@ -699,22 +706,18 @@ export default function EditorPage() {
   const showChatThreads = compactAgents
     ? compactChatPane === "threads"
     : (chatThreadsPreference ?? true);
-  const toggleChatPdf = useCallback(() => {
-    if (compactAgents) setCompactChatPane((pane) => (pane === "pdf" ? null : "pdf"));
-    else setShowChatPdf((visible) => !(visible ?? true));
-  }, [compactAgents]);
-  const [proposal, setProposal] = useState<{
-    data: Uint8Array;
-    id: string;
-    threadId: string;
-    workspace: string;
-  } | null>(null);
+  const [proposal, setProposal] = useState<ProposalPreview | null>(null);
+  const [proposalAction, setProposalAction] = useState<"accepting" | "revising" | null>(null);
+  const revisionListener = useRef<(() => void) | null>(null);
   const [proposalView, setProposalView] = useState<"current" | "proposed">("current");
   const [proposalBuilding, setProposalBuilding] = useState(false);
   const proposalRequest = useRef(0);
   const proposalThread = useRef<string | null>(null);
   const closeProposal = useCallback(() => {
     proposalRequest.current += 1;
+    revisionListener.current?.();
+    revisionListener.current = null;
+    setProposalAction(null);
     const threadId = proposalThread.current;
     proposalThread.current = null;
     setProposal(null);
@@ -729,6 +732,11 @@ export default function EditorPage() {
       if (project) void closeProposal();
     };
   }, [daemon.projectPath, closeProposal]);
+  const toggleChatPdf = useCallback(() => {
+    if (proposalThread.current && showChatPdf) void closeProposal();
+    if (compactAgents) setCompactChatPane((pane) => (pane === "pdf" ? null : "pdf"));
+    else setShowChatPdf((visible) => !(visible ?? true));
+  }, [closeProposal, compactAgents, showChatPdf]);
   const [visualMode, setVisualMode] = useState(false);
   const [pendingSnippet, setPendingSnippet] = useState<{
     id: number;
@@ -1055,7 +1063,12 @@ export default function EditorPage() {
   // LaTeX settings and editor settings
   const latexSettings = useLatexSettings();
   const previewProposal = useCallback(
-    async (dir: string, threadId: string, checkpointId: string) => {
+    async (
+      dir: string,
+      threadId: string,
+      checkpointId: string,
+      baselineId = checkpointId.replace(/-after$/, "-before"),
+    ) => {
       const closing = closeProposal();
       const request = ++proposalRequest.current;
       await closing;
@@ -1071,19 +1084,15 @@ export default function EditorPage() {
       setCompactChatPane("pdf");
       setShowLivePreview(true);
       try {
-        const data = await invoke<number[]>("proposal_preview_build", {
+        const build = await invoke<ProposalBuild>("proposal_preview_build", {
           dir,
           threadId,
           checkpointId,
+          baselineId,
           mainFile: projectRelativePath(daemon.projectPath ?? dir, mainFile) ?? mainFile,
         });
         if (proposalRequest.current !== request) return;
-        setProposal({
-          data: new Uint8Array(data),
-          id: `${threadId}:${checkpointId}:${request}`,
-          threadId,
-          workspace: dir,
-        });
+        setProposal({ ...build, data: new Uint8Array(build.data), baselineId });
         setProposalView("proposed");
       } catch (error) {
         if (proposalRequest.current === request) {
@@ -1096,6 +1105,82 @@ export default function EditorPage() {
     },
     [closeProposal, daemon.projectPath, latexSettings.settings.mainFile, toast],
   );
+  const reviseProposal = useCallback(
+    async (feedback: string) => {
+      if (!proposal || !daemon.projectPath || proposalAction || !feedback.trim()) return;
+      const generation = proposalRequest.current;
+      const { checkout, threadId } = proposal.provenance;
+      const request = { projectPath: daemon.projectPath, threadId, messageId: crypto.randomUUID() };
+      setProposalAction("revising");
+
+      const finish = (receipt: ProposalRevisionReceipt) => {
+        if (proposalRequest.current !== generation) return;
+        if (receipt.messageId !== request.messageId) return;
+        try {
+          const checkpoint = proposalRevisionCheckpoint(request, receipt);
+          if (!checkpoint) return;
+          void previewProposal(checkout, threadId, checkpoint, proposal.baselineId);
+        } catch (error) {
+          toast(String(error), "error");
+        } finally {
+          revisionListener.current?.();
+          revisionListener.current = null;
+          setProposalAction(null);
+        }
+      };
+
+      try {
+        const unlisten = await listen<ProposalRevisionReceipt>(
+          "agent-review-turn-completed",
+          (event) => finish(event.payload),
+        );
+        if (proposalRequest.current !== generation) {
+          unlisten();
+          return;
+        }
+        revisionListener.current = unlisten;
+        await agent.dispatchMessageToThread(
+          threadId,
+          `Revise the PDF proposal in this folder based on the following feedback. Update the source files and leave them here for review.\n\n${feedback}`,
+          [],
+          {
+            reviewMessageId: request.messageId,
+            displayText: feedback,
+            displayLabel: "Proposal feedback",
+            queue: {
+              id: request.messageId,
+              workspace: checkout,
+              providerId: proposal.provenance.providerId,
+              model: proposal.provenance.model,
+              reasoningEffort: proposal.provenance.reasoningEffort,
+            },
+          },
+        );
+        if (proposalRequest.current !== generation) return;
+        const receipt = await invoke<ProposalRevisionReceipt | null>(
+          "agent_review_receipt",
+          request,
+        );
+        if (receipt) finish(receipt);
+      } catch (error) {
+        if (proposalRequest.current === generation) {
+          revisionListener.current?.();
+          revisionListener.current = null;
+          setProposalAction(null);
+          toast(String(error), "error");
+        }
+      }
+    },
+    [
+      agent.dispatchMessageToThread,
+      daemon.projectPath,
+      previewProposal,
+      proposal,
+      proposalAction,
+      toast,
+    ],
+  );
+
   const texFiles = useMemo(() => findTexFiles(daemon.files), [daemon.files]);
 
   // Auto-detect main file when project opens
@@ -1302,11 +1387,12 @@ export default function EditorPage() {
   }, [canFitThreePanes, showRightPanel]);
   const togglePdfPreview = useCallback(() => {
     if (showLivePreviewEffective) {
+      void closeProposal();
       setShowLivePreview(false);
     } else {
       openPdfPreview();
     }
-  }, [openPdfPreview, showLivePreviewEffective]);
+  }, [closeProposal, openPdfPreview, showLivePreviewEffective]);
   const openDockedAgentPanel = useCallback(() => {
     setShowRightPanel(true);
     if (windowWidth < 1600) {
@@ -1367,6 +1453,45 @@ export default function EditorPage() {
 
     toast("No .tex files found in the project", "error");
   }, [daemon.projectPath, executeLocalCompile, latexSettings, toast]);
+
+  const acceptProposal = useCallback(async () => {
+    if (!proposal || proposalAction) return;
+    if (
+      Object.values(pendingSourceWritesRef.current).some(Boolean) ||
+      Object.keys(failedSourceWrites).length > 0
+    ) {
+      toast("Wait for project saves to finish before applying changes", "error");
+      return;
+    }
+    const generation = proposalRequest.current;
+    setProposalAction("accepting");
+    try {
+      await invoke("proposal_preview_accept", {
+        threadId: proposal.provenance.threadId,
+        previewId: proposal.previewId,
+      });
+      if (proposalRequest.current !== generation) return;
+      await closeProposal();
+      toast("Proposal applied to the main project", "success");
+      void daemon.refreshFiles();
+      void daemon.refreshGitStatus();
+      void handleCompileWithDetection();
+    } catch (error) {
+      if (proposalRequest.current === generation) {
+        setProposalAction(null);
+        toast(String(error), "error");
+      }
+    }
+  }, [
+    closeProposal,
+    daemon.refreshFiles,
+    daemon.refreshGitStatus,
+    failedSourceWrites,
+    handleCompileWithDetection,
+    proposal,
+    proposalAction,
+    toast,
+  ]);
 
   // Handle main file selection from dialog
   const handleMainFileSelect = useCallback(
@@ -4343,7 +4468,10 @@ export default function EditorPage() {
     [handleFileSelect, setPendingGoToLine],
   );
 
-  const handleCloseLivePreview = useCallback(() => setShowLivePreview(false), []);
+  const handleCloseLivePreview = useCallback(() => {
+    void closeProposal();
+    setShowLivePreview(false);
+  }, [closeProposal]);
   const handleOutlineJumpToLine = useCallback(
     (line: number) => setPendingGoToLine(line),
     [setPendingGoToLine],
@@ -6375,6 +6503,9 @@ export default function EditorPage() {
                               proposal={proposal}
                               proposalView={proposalView}
                               onProposalView={setProposalView}
+                              proposalAction={proposalAction}
+                              onAcceptProposal={acceptProposal}
+                              onReviseProposal={reviseProposal}
                               onCloseProposal={() => {
                                 void closeProposal();
                               }}
@@ -6441,6 +6572,7 @@ export default function EditorPage() {
                               onClose={
                                 isAgentsView && workspaceMode === "chat"
                                   ? () => {
+                                      void closeProposal();
                                       setShowChatPdf(false);
                                       setCompactChatPane(null);
                                     }

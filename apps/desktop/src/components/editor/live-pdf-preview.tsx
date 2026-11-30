@@ -18,6 +18,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import { CheckoutChip } from "@/components/agent/checkout-choice";
+import type { ProposalPreview } from "@/lib/agent/proposal";
 import type { CommentMarker } from "@/lib/comments/markers";
 import {
   mapTexpressoPoint,
@@ -41,7 +42,10 @@ import { type PdfHighlightTarget, PdfViewer, type PdfViewerControls } from "./pd
 import { ProposalPreviewControls } from "./proposal-preview-controls";
 
 interface LivePdfPreviewProps {
-  proposal: { data: Uint8Array; id: string; workspace: string } | null;
+  proposal: ProposalPreview | null;
+  proposalAction: "accepting" | "revising" | null;
+  onAcceptProposal: () => void;
+  onReviseProposal: (feedback: string) => void;
   proposalView: "current" | "proposed";
   onProposalView: (view: "current" | "proposed") => void;
   onCloseProposal: () => void;
@@ -101,6 +105,9 @@ interface LivePdfPreviewProps {
 
 export const LivePdfPreview = memo(function LivePdfPreview({
   proposal,
+  proposalAction,
+  onAcceptProposal,
+  onReviseProposal,
   proposalView,
   onProposalView,
   onCloseProposal,
@@ -351,17 +358,45 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     <div className="h-full w-full flex flex-col bg-stage min-w-0">
       {proposal && (
         <ProposalPreviewControls
+          key={proposal.previewId}
           view={proposalView}
+          action={proposalAction}
+          alreadyApplied={proposal.provenance.checkout === projectPath}
+          onAccept={onAcceptProposal}
+          onRevise={onReviseProposal}
           onView={onProposalView}
           onClose={onCloseProposal}
         />
+      )}
+      {showingProposal && proposal ? (
+        <div
+          className="h-6 shrink-0 truncate border-b border-border bg-panel px-2 text-xs leading-6 text-muted"
+          title={`${proposal.provenance.checkout} · ${proposal.provenance.revision} · ${proposal.provenance.threadTitle} (${proposal.provenance.threadId})`}
+        >
+          {proposal.provenance.checkout === projectPath ? "Main project" : "Separate copy"}
+          {" · "}
+          {proposal.provenance.revision.slice(0, 8)}
+          {" · "}
+          {proposal.provenance.threadTitle}
+        </div>
+      ) : (
+        displayedArtifact && (
+          <div
+            className="h-6 shrink-0 truncate border-b border-border bg-panel px-2 text-xs leading-6 text-muted"
+            title={`${displayedArtifact.projectPath} · Source revision ${displayedArtifact.revision} · Editor`}
+          >
+            Main project · Source revision {displayedArtifact.revision} · Editor
+          </div>
+        )
       )}
       {/* Unified 44px PDF Header Strip */}
       <div className="@container h-11 px-2.5 border-b border-border bg-bg flex items-center gap-1.5 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           {projectPath && (
             <div className="flex shrink-0">
-              <CheckoutChip separate={showingProposal && proposal?.workspace !== projectPath} />
+              <CheckoutChip
+                separate={showingProposal && proposal?.provenance.checkout !== projectPath}
+              />
             </div>
           )}
           {enableComments && (
@@ -782,7 +817,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           <div className="flex-1 min-h-0">
             <PdfViewer
               pdfData={proposal.data}
-              artifactId={proposal.id}
+              artifactId={proposal.previewId}
               hideToolbar
               onStateChange={setPdfState}
               controlRef={pdfControlRef}

@@ -88,6 +88,7 @@ pub fn run() {
             commands::fs::set_project_path,
             commands::proposal_scratch::proposal_preview_build,
             commands::proposal_scratch::proposal_preview_close,
+            commands::proposal_scratch::proposal_preview_accept,
             commands::fs::forget_recent_project,
             commands::fs::export_project_pdf,
             commands::fs::export_usage_csv,
@@ -202,6 +203,9 @@ pub fn run() {
         ]))
         .setup(|app| {
             let app_handle = app.handle().clone();
+            tauri::async_runtime::block_on(commands::proposal_scratch::clean_abandoned_previews(
+                &app_handle,
+            ));
 
             let webview_url = if tauri::is_dev() {
                 WebviewUrl::External("http://localhost:3000".parse().unwrap())

@@ -97,3 +97,15 @@ Sizes are rough engineering estimates including focused verification. **Terra** 
 | Should 5 | Complete J's isolated PDF proposal lifecycle with Accept, Revise and Drop, plus compile provenance. | Sol, 4–7 days. | H1, K, checkout isolation, checkpoint identity and close/recovery behavior. |
 | Nice 1 | Link turn verification to diagnostics, unresolved references and bibliography changes. Add external PDF review import after revision matching is designed. | Sol, 3–5 days for verification. Separate sizing for import after a format spike. | Stable build artifacts, comment anchoring and checkout provenance. |
 | Nice 2 | Add artifact browsing and generated project metadata README. Consider H2 or extending TeXpresso once an edit-to-paint benchmark justifies it. | Terra, 1–2 days for browsing and README. Sol, separate performance spike. | Artifact path convention and H1/H0 performance baseline. |
+
+## Build status
+
+| Rank | Implementation commit |
+| --- | --- |
+| Must 1 | `b8c31eb` shared delegation and thread lineage |
+| Must 2 | `5d44577` explicit agent mentions and composer delegation |
+| Should 1 | `54e0d39` thread and transcript search |
+| Should 2 | `95e1dcc` checkout choice and safe separate-copy actions |
+| Should 3 | `9cde161` document attachments and immutable build PDFs |
+| Should 4 | `12acf8d` persistent queues and stable send IDs |
+| Should 5 | **Complete the proposal PDF lifecycle** adds acceptance from a separate copy, revision feedback, preview cleanup and provenance. |

@@ -836,6 +836,18 @@ async fn reverse_tree_delta(
     attributed_after: &str,
     current: &str,
 ) -> Result<String, String> {
+    apply_tree_delta(dir, before, attributed_after, current, true)
+        .await
+        .map_err(|error| format!("Revert conflicts with changes in the current checkout: {error}"))
+}
+
+async fn apply_tree_delta(
+    dir: &str,
+    from: &str,
+    to: &str,
+    current: &str,
+    reverse: bool,
+) -> Result<String, String> {
     let idx = TempIndexGuard::new();
     let idx_path = idx.path_str();
     let env = [("GIT_INDEX_FILE", idx_path.as_str())];
@@ -848,36 +860,88 @@ async fn reverse_tree_delta(
             "--no-renames",
             "--no-textconv",
             "--no-ext-diff",
-            before,
-            attributed_after,
+            from,
+            to,
         ],
         &[],
     )
     .await?;
     if patch.is_empty() {
-        return Err("The recorded edits made no net changes".into());
+        return if reverse {
+            Err("The recorded edits made no net changes".into())
+        } else {
+            Ok(current.to_owned())
+        };
     }
     run_git_env(dir, &["read-tree", current], &env).await?;
-    run_git_stdin_env(
-        dir,
-        &[
-            "-c",
-            "apply.ignoreWhitespace=no",
-            "apply",
-            "--cached",
-            "--3way",
-            "--reverse",
-            "--whitespace=nowarn",
-            "-",
-        ],
-        &patch,
-        &env,
-    )
-    .await
-    .map_err(|error| format!("Revert conflicts with changes in the current checkout: {error}"))?;
+    let mut args = vec![
+        "-c",
+        "apply.ignoreWhitespace=no",
+        "apply",
+        "--cached",
+        "--3way",
+        "--whitespace=nowarn",
+    ];
+    if reverse {
+        args.push("--reverse");
+    }
+    args.push("-");
+    run_git_stdin_env(dir, &args, &patch, &env).await?;
     run_git_env(dir, &["write-tree"], &env)
         .await
         .map(|tree| tree.trim().to_owned())
+}
+
+pub(super) async fn resolve_proposal_turn(
+    dir: &str,
+    thread_id: &str,
+    checkpoint_id: &str,
+    phase: &str,
+) -> Result<String, String> {
+    let commit = resolve_checkpoint_commit(dir, checkpoint_id).await?;
+    let message = run_git_env(dir, &["show", "-s", "--format=%B", &commit], &[]).await?;
+    let metadata: serde_json::Value =
+        serde_json::from_str(&message).map_err(|_| "Invalid proposal revision")?;
+    if metadata["type"] != "agentTurn"
+        || metadata["threadId"] != thread_id
+        || metadata["phase"] != phase
+    {
+        return Err("Proposal revision belongs to another thread or turn".into());
+    }
+    Ok(commit)
+}
+
+pub(super) async fn accept_proposal(
+    app: &AppHandle,
+    project: &str,
+    source: &str,
+    from: &str,
+    to: &str,
+) -> Result<(), String> {
+    let _gate = RESTORE_GATE.lock().await;
+    let _writes = super::fs::PROJECT_WRITES.lock().await;
+    let project = super::fs::require_open_project(&app.state(), project)?;
+    if project == source {
+        return Err("These edits were already made in the main project.".into());
+    }
+    require_shared_repository(&project, source).await?;
+    require_idle_checkout(app, &project, &project).await?;
+    require_idle_checkout(app, &project, source).await?;
+    let lock = repo_lock(Path::new(&project));
+    let _guard = lock.lock().await;
+    apply_proposal_delta(&project, from, to).await
+}
+
+async fn apply_proposal_delta(dir: &str, from: &str, to: &str) -> Result<(), String> {
+    let current = write_working_tree_to_temp_index(dir, &TempIndexGuard::new()).await?;
+    let expected = compute_working_tree_identity(dir, Some(&current)).await?;
+    let target = apply_tree_delta(dir, from, to, &current, false)
+        .await
+        .map_err(|error| format!("Proposal conflicts with changes in the main project: {error}"))?;
+    if target != current {
+        install_tree(dir, "proposal", &expected, &target).await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -909,17 +973,13 @@ pub async fn checkpoint_revert_turn(
     let before_id = format!("turn-{message_id}-before");
     let mut checkpoints = Vec::new();
     for phase in ["before", "after"] {
-        let checkpoint =
-            resolve_checkpoint_commit(dir, &format!("turn-{message_id}-{phase}")).await?;
-        let message = run_git_env(dir, &["show", "-s", "--format=%B", &checkpoint], &[]).await?;
-        let metadata: serde_json::Value =
-            serde_json::from_str(&message).map_err(|_| "Invalid turn checkpoint")?;
-        if metadata["type"] != "agentTurn"
-            || metadata["threadId"] != thread_id
-            || metadata["phase"] != phase
-        {
-            return Err("Checkpoint belongs to another turn or thread".into());
-        }
+        let checkpoint = resolve_proposal_turn(
+            dir,
+            &thread_id,
+            &format!("turn-{message_id}-{phase}"),
+            phase,
+        )
+        .await?;
         checkpoints.push(checkpoint);
     }
     let [before, after] = checkpoints.as_slice() else {
@@ -1137,6 +1197,38 @@ mod tests {
         run(&["commit", "-m", "initial"]);
 
         dir
+    }
+
+    #[tokio::test]
+    async fn proposal_applies_without_overwriting_unrelated_work_and_refuses_conflicts() {
+        let dir = setup_test_repo();
+        let root = dunce::canonicalize(&dir).unwrap();
+        let path = root.join("main.tex");
+        let checkout = root.to_str().unwrap();
+        let original = "one\ntwo\nthree\n";
+        fs::write(&path, original).unwrap();
+        let from = write_working_tree_to_temp_index(checkout, &TempIndexGuard::new())
+            .await
+            .unwrap();
+        fs::write(&path, "one\nproposal\nthree\n").unwrap();
+        let to = write_working_tree_to_temp_index(checkout, &TempIndexGuard::new())
+            .await
+            .unwrap();
+        fs::write(&path, "one\nconflict\nthree\n").unwrap();
+        assert!(apply_proposal_delta(checkout, &from, &to)
+            .await
+            .unwrap_err()
+            .contains("conflicts"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\nconflict\nthree\n");
+        fs::write(&path, original).unwrap();
+        fs::write(dir.join("unrelated.tex"), "keep").unwrap();
+        apply_proposal_delta(checkout, &from, &to).await.unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "one\nproposal\nthree\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("unrelated.tex")).unwrap(),
+            "keep"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

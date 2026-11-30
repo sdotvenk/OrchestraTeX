@@ -87,6 +87,7 @@ function makeAgent(activeThread: AgentThread, threads: ThreadSummary[]): UseAgen
     forkThread: vi.fn(async () => activeThread),
     compactThread: vi.fn(async () => {}),
     sendMessage: vi.fn(async () => {}),
+    dispatchMessageToThread: vi.fn(async () => {}),
     steerTurn: vi.fn(async () => {}),
     interruptTurn: vi.fn(async () => {}),
     respondInteraction: vi.fn(async () => {}),

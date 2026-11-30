@@ -65,13 +65,22 @@ async fn git(project: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 
 /// Materialize only regular files from a checkpoint, never following symlinks.
 /// The cache root must be outside the project. Run this off the UI thread.
+#[cfg(test)]
 pub(crate) async fn materialize(
     project: &str,
     checkpoint_id: &str,
     cache: &Path,
 ) -> Result<ProposalScratch, String> {
-    let root = super::checkpoints::ensure_git_repo(project).await?;
     let commit = super::checkpoints::resolve_checkpoint_commit(project, checkpoint_id).await?;
+    materialize_commit(project, &commit, cache).await
+}
+
+async fn materialize_commit(
+    project: &str,
+    commit: &str,
+    cache: &Path,
+) -> Result<ProposalScratch, String> {
+    let root = super::checkpoints::ensure_git_repo(project).await?;
     let cache = tokio::fs::canonicalize(cache)
         .await
         .map_err(|e| e.to_string())?;
@@ -83,7 +92,7 @@ pub(crate) async fn materialize(
         .await
         .map_err(|e| e.to_string())?;
     let scratch = ProposalScratch { directory };
-    let entries = git(&root, &["ls-tree", "-rz", "--full-tree", &commit]).await?;
+    let entries = git(&root, &["ls-tree", "-rz", "--full-tree", commit]).await?;
     let mut batch = super::util::command("git")
         .args(["cat-file", "--batch"])
         .current_dir(&root)
@@ -174,10 +183,62 @@ pub(crate) async fn materialize(
 #[derive(Default)]
 pub struct ProposalPreviews(Mutex<HashMap<String, PreviewEntry>>);
 
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalProvenance {
+    checkout: String,
+    revision: String,
+    thread_id: String,
+    thread_title: String,
+    provider_id: super::agent::types::AgentProviderId,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+}
+
+struct BuiltProposal {
+    scratch: ProposalScratch,
+    project: String,
+    baseline: String,
+    provenance: ProposalProvenance,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalPdf {
+    data: Vec<u8>,
+    preview_id: String,
+    provenance: ProposalProvenance,
+}
+
+pub async fn clean_abandoned_previews(app: &tauri::AppHandle) {
+    let Ok(cache) = app.path().app_cache_dir() else {
+        return;
+    };
+    clean_cache(&cache.join("proposal-previews")).await;
+}
+
+async fn clean_cache(cache: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(cache).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("proposal-"))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+            && entry.file_type().await.is_ok_and(|kind| kind.is_dir())
+        {
+            let _ = tokio::fs::remove_dir_all(entry.path()).await;
+        }
+    }
+}
+
 struct PreviewEntry {
     token: uuid::Uuid,
     task: Option<tokio::sync::watch::Sender<bool>>,
     _scratch: Option<ProposalScratch>,
+    ready: Option<(String, String, ProposalProvenance)>,
 }
 
 impl Drop for PreviewEntry {
@@ -211,8 +272,9 @@ pub async fn proposal_preview_build(
     dir: String,
     thread_id: String,
     checkpoint_id: String,
+    baseline_id: String,
     main_file: String,
-) -> Result<Vec<u8>, String> {
+) -> Result<ProposalPdf, String> {
     // Check the selected project before starting any Git or compiler process.
     let project = project_state
         .lock()
@@ -245,40 +307,52 @@ pub async fn proposal_preview_build(
         return Err("Project changed while starting preview".into());
     }
     let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+    let proposing_thread = thread_id.clone();
     let task = tokio::spawn(async move {
-        let root = tokio::fs::canonicalize(&project)
-            .await
-            .map_err(|e| e.to_string())?;
-        let selected = tokio::fs::canonicalize(&dir)
-            .await
-            .map_err(|e| e.to_string())?;
-        if selected != root {
-            let listed = git(&root, &["worktree", "list", "--porcelain", "-z"]).await?;
-            let mut found = false;
-            for entry in listed.split(|byte| *byte == 0) {
-                if let Some(path) = entry.strip_prefix(b"worktree ") {
-                    if let Ok(path) = std::str::from_utf8(path) {
-                        if tokio::fs::canonicalize(path)
-                            .await
-                            .is_ok_and(|path| path == selected)
-                        {
-                            found = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if !found {
-                return Err(
-                    "Proposal must belong to the open project or a registered worktree".into(),
-                );
-            }
+        let (open, checkout) = super::checkpoints::require_open_checkout(&app, &dir).await?;
+        if open != project {
+            return Err("Project changed while starting preview".into());
         }
+        let store = app
+            .state::<super::agent::AgentManagerState>()
+            .get_store(&app)
+            .await?;
+        let summary = store
+            .get_thread_summary(&project, &proposing_thread)
+            .await?
+            .ok_or("Proposing thread is unavailable")?;
+        summary.provider_id.require_enabled()?;
+        if store.workspace_root(&project, &summary)?.as_path() != Path::new(&checkout) {
+            return Err("Proposal belongs to another folder".into());
+        }
+        let baseline = super::checkpoints::resolve_proposal_turn(
+            &checkout,
+            &proposing_thread,
+            &baseline_id,
+            "before",
+        )
+        .await?;
+        let revision = super::checkpoints::resolve_proposal_turn(
+            &checkout,
+            &proposing_thread,
+            &checkpoint_id,
+            "after",
+        )
+        .await?;
+        let provenance = ProposalProvenance {
+            checkout,
+            revision,
+            thread_id: proposing_thread,
+            thread_title: summary.title,
+            provider_id: summary.provider_id,
+            model: summary.model,
+            reasoning_effort: summary.reasoning_effort,
+        };
         tokio::fs::create_dir_all(&cache)
             .await
             .map_err(|e| e.to_string())?;
         let scratch = tokio::select! {
-            result = materialize(&dir, &checkpoint_id, &cache) => result?,
+            result = materialize_commit(&provenance.checkout, &provenance.revision, &cache) => result?,
             _ = cancelled.changed() => return Err("Proposal preview cancelled".into()),
         };
         let root = tokio::fs::canonicalize(scratch.path())
@@ -300,7 +374,15 @@ pub async fn proposal_preview_build(
         let filename = main.file_name().ok_or("Invalid main file")?;
         let pdf = output.join(filename).with_extension("pdf");
         let data = tokio::fs::read(pdf).await.map_err(|e| e.to_string())?;
-        Ok::<_, String>((scratch, data))
+        Ok::<_, String>((
+            BuiltProposal {
+                scratch,
+                project,
+                baseline,
+                provenance,
+            },
+            data,
+        ))
     });
     entries.insert(
         thread_id.clone(),
@@ -308,6 +390,7 @@ pub async fn proposal_preview_build(
             token,
             task: Some(cancel),
             _scratch: None,
+            ready: None,
         },
     );
     drop(entries);
@@ -322,22 +405,63 @@ pub async fn proposal_preview_build(
         return Err("Proposal preview cancelled".into());
     }
     match result {
-        Ok((scratch, data)) => {
+        Ok((built, data)) => {
             entries.insert(
                 thread_id,
                 PreviewEntry {
                     token,
                     task: None,
-                    _scratch: Some(scratch),
+                    _scratch: Some(built.scratch),
+                    ready: Some((built.project, built.baseline, built.provenance.clone())),
                 },
             );
-            Ok(data)
+            Ok(ProposalPdf {
+                data,
+                preview_id: token.to_string(),
+                provenance: built.provenance,
+            })
         }
         Err(error) => {
             entries.remove(&thread_id);
             Err(error)
         }
     }
+}
+
+#[tauri::command]
+pub async fn proposal_preview_accept(
+    app: tauri::AppHandle,
+    state: State<'_, ProposalPreviews>,
+    thread_id: String,
+    preview_id: String,
+) -> Result<(), String> {
+    // Project changes take the write side before clearing these previews.
+    let agents = app.state::<super::agent::AgentManagerState>();
+    let _lifecycle = agents.lifecycle.read().await;
+    let (project, baseline, provenance) = state
+        .0
+        .lock()
+        .await
+        .get(&thread_id)
+        .filter(|entry| entry.token.to_string() == preview_id)
+        .and_then(|entry| entry.ready.clone())
+        .ok_or("This proposal preview has closed or changed")?;
+    super::checkpoints::accept_proposal(
+        &app,
+        &project,
+        &provenance.checkout,
+        &baseline,
+        &provenance.revision,
+    )
+    .await?;
+    let mut entries = state.0.lock().await;
+    if entries
+        .get(&thread_id)
+        .is_some_and(|entry| entry.token.to_string() == preview_id)
+    {
+        entries.remove(&thread_id);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -366,6 +490,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_removes_abandoned_previews_and_preserves_other_cache_entries() {
+        let cache = tempfile::tempdir().unwrap();
+        let abandoned = cache
+            .path()
+            .join(format!("proposal-{}", uuid::Uuid::new_v4()));
+        let unrelated = cache.path().join("proposal-not-an-id");
+        std::fs::create_dir(&abandoned).unwrap();
+        std::fs::create_dir(&unrelated).unwrap();
+        clean_cache(cache.path()).await;
+        assert!(!abandoned.exists());
+        assert!(unrelated.exists());
+    }
+
+    #[tokio::test]
     async fn scratch_is_removed_on_drop() {
         let cache = tempfile::tempdir().unwrap();
         let directory = cache.path().join("proposal-test");
@@ -388,6 +526,7 @@ mod tests {
             token: uuid::Uuid::new_v4(),
             task: None,
             _scratch: Some(ProposalScratch { directory }),
+            ready: None,
         };
         previews
             .0
@@ -428,6 +567,7 @@ mod tests {
                 token: uuid::Uuid::new_v4(),
                 task: Some(cancel),
                 _scratch: None,
+                ready: None,
             },
         );
         previews.clear().await;
