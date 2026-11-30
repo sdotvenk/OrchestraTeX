@@ -63,6 +63,7 @@ function makeAgent(activeThread: AgentThread, threads: ThreadSummary[]): UseAgen
     providers: [provider],
     threads,
     activeThread,
+    loadingThreadId: undefined,
     activeProviderStatus: provider,
     availableSlashCommands: [],
     queuesByThread: {},

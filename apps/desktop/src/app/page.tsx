@@ -701,6 +701,7 @@ export default function EditorPage() {
   const compactAgents = windowWidth < 1180;
   const [chatPdfPreference, setShowChatPdf] = useState<boolean | null>(null);
   const [chatThreadsPreference, setShowChatThreads] = useState<boolean | null>(null);
+  const chatThreadsToggle = useRef<HTMLButtonElement>(null);
   const [compactChatPane, setCompactChatPane] = useState<"threads" | "pdf" | null>(null);
   const [compactIdePane, setCompactIdePane] = useState<"threads" | "details" | null>(null);
   const showChatPdf = compactAgents ? compactChatPane === "pdf" : (chatPdfPreference ?? true);
@@ -3643,17 +3644,44 @@ export default function EditorPage() {
     [daemon.projectPath, daemon.readFile, latexSettings.settings.mainFile, texFiles],
   );
 
+  const selectProjectThread = useCallback(
+    async (thread: ThreadSummary) => {
+      setMessageSearchTarget(null);
+      try {
+        return await loadThread(thread.id, thread.projectPath);
+      } catch (error) {
+        toast(String(error), "error");
+        return null;
+      }
+    },
+    [loadThread, toast],
+  );
+
+  const selectChatThread = useCallback(
+    async (thread: ThreadSummary) => {
+      const loaded = await selectProjectThread(thread);
+      if (loaded && compactAgents) {
+        if (document.activeElement?.closest('[aria-label="Project threads"]')) {
+          chatThreadsToggle.current?.focus({ preventScroll: true });
+        }
+        setCompactChatPane((pane) => (pane === "threads" ? null : pane));
+      }
+    },
+    [compactAgents, selectProjectThread],
+  );
+
   const handleOpenOrchestrationThread = useCallback(
     async (thread: ThreadSummary) => {
       setWorkspaceView("agents");
       void ensureProviders();
       if (thread.projectPath === daemon.projectPath) {
-        await loadThread(thread.id, thread.projectPath);
+        await selectProjectThread(thread);
       } else {
+        setMessageSearchTarget(null);
         if (await handleOpenRecentProject(thread.projectPath)) setOpeningThread(thread);
       }
     },
-    [daemon.projectPath, ensureProviders, handleOpenRecentProject, loadThread],
+    [daemon.projectPath, ensureProviders, handleOpenRecentProject, selectProjectThread],
   );
 
   const openDelegate = (onCreated?: () => void) => {
@@ -6114,14 +6142,10 @@ export default function EditorPage() {
                   projectPath={daemon.projectPath}
                   onSelectMessage={(hit) => void openMatchingMessage(hit)}
                   threads={agent.threads}
-                  activeId={agent.activeThread?.summary.id}
-                  onNew={() => openNewThread()}
-                  onSelect={(id) => {
-                    setMessageSearchTarget(null);
-                    if (compactAgents) setCompactChatPane(null);
-                    void agent.loadThread(id);
-                  }}
-                  onUpdate={(id, patch) => void agent.updateThread(id, patch)}
+                  activeId={agent.loadingThreadId ?? activeWorkspaceThread?.id}
+                  onNew={openNewThread}
+                  onSelect={selectChatThread}
+                  onUpdate={agent.updateThread}
                 />
               )}
               {isAgentsView && workspaceMode === "ide" && (
@@ -6137,11 +6161,10 @@ export default function EditorPage() {
                     key={daemon.projectPath}
                     onSelectMessage={(hit) => void openMatchingMessage(hit)}
                     threads={mergedOrchestrationThreads}
-                    activeThreadId={activeWorkspaceThread?.id}
+                    activeThreadId={agent.loadingThreadId ?? activeWorkspaceThread?.id}
                     activeProjectPath={daemon.projectPath}
                     prByThreadId={orchestration.pullRequests}
                     onOpenThread={(thread) => {
-                      setMessageSearchTarget(null);
                       void handleOpenOrchestrationThread(thread).catch((error: unknown) =>
                         toast(String(error), "error"),
                       );
@@ -6312,6 +6335,7 @@ export default function EditorPage() {
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm whitespace-nowrap"
+                              ref={chatThreadsToggle}
                               onClick={toggleChatThreads}
                               aria-pressed={showChatThreads}
                               aria-label="Threads"

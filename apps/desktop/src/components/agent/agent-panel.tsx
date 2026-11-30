@@ -156,6 +156,12 @@ export const AgentPanel = memo(function AgentPanel({
     <ProjectContext key={projectPath} projectPath={projectPath} thread={activeThread} />
   );
   const activeThreadId = activeThread?.summary.id ?? null;
+  const switchingThread = Boolean(
+    agent.loadingThreadId && agent.loadingThreadId !== activeThreadId,
+  );
+  useEffect(() => {
+    if (agent.loadingThreadId) setView("chat");
+  }, [agent.loadingThreadId]);
   const family =
     chatMode && activeThread ? getThreadFamily(activeThread.summary, lineageThreads) : null;
   const parentThread = family?.ancestors.at(-1);
@@ -195,7 +201,9 @@ export const AgentPanel = memo(function AgentPanel({
     }
     try {
       const thread =
-        mark.threadId === activeThreadId ? activeThread : await agent.loadThread(mark.threadId);
+        mark.threadId === activeThreadId && !agent.loadingThreadId
+          ? activeThread
+          : await agent.loadThread(mark.threadId);
       if (!thread) return;
       const turnId =
         chatMode &&
@@ -317,6 +325,7 @@ export const AgentPanel = memo(function AgentPanel({
     onUpdateAgentSettings({ defaultRuntimeMode: mode });
   };
 
+  const { sendMessage, respondInteraction, runOneShotPrompt } = agent;
   const handleSend = useCallback(
     async (
       content: string,
@@ -325,9 +334,9 @@ export const AgentPanel = memo(function AgentPanel({
     ) => {
       setUserBypassedOnboarding(true);
       setView("chat");
-      await agent.sendMessage(content, attachments, opts);
+      await sendMessage(content, attachments, opts);
     },
-    [agent],
+    [sendMessage],
   );
 
   const handleQuickPrompt = useCallback(
@@ -338,9 +347,9 @@ export const AgentPanel = memo(function AgentPanel({
   );
 
   const handleRespondInteraction = useCallback(
-    async (interactionId: string, response: Parameters<typeof agent.respondInteraction>[2]) => {
+    async (interactionId: string, response: Parameters<typeof respondInteraction>[2]) => {
       if (!activeThread) return;
-      await agent.respondInteraction(activeThread.summary.id, interactionId, response);
+      await respondInteraction(activeThread.summary.id, interactionId, response);
       if (
         (response.kind === "approvalDecision" && response.decision !== "deny") ||
         (response.kind === "planDecision" && response.approved)
@@ -348,7 +357,25 @@ export const AgentPanel = memo(function AgentPanel({
         onApproveInteraction?.(activeThread.summary.id, interactionId);
       }
     },
-    [activeThread, agent, onApproveInteraction],
+    [activeThread, respondInteraction, onApproveInteraction],
+  );
+
+  const handleStartFromMessage = useCallback(
+    (id: string) => {
+      if (!activeThread) return;
+      onNewThread(undefined, {
+        providerId: activeThread.summary.providerId,
+        attachments: threadHandoffAttachments(activeThread.messages, id),
+        summarize: () =>
+          summarizeThreadSeed(activeThread.messages, id, (prompt) =>
+            runOneShotPrompt(prompt, {
+              providerId: activeThread.summary.providerId,
+              model: activeThread.summary.model ?? undefined,
+            }),
+          ),
+      });
+    },
+    [activeThread, onNewThread, runOneShotPrompt],
   );
 
   const queuedForActive = activeThread ? (agent.queuesByThread[activeThread.summary.id] ?? []) : [];
@@ -386,8 +413,20 @@ export const AgentPanel = memo(function AgentPanel({
   );
 
   return (
-    <div className="h-full w-full flex flex-col bg-panel min-h-0 min-w-0">
-      <div className="h-full min-h-0 flex flex-col">
+    <div className="relative h-full w-full flex flex-col bg-panel min-h-0 min-w-0">
+      {switchingThread && (
+        <div
+          role="status"
+          className="pointer-events-none absolute inset-0 z-10 grid place-items-center bg-panel/80 text-xs text-muted"
+        >
+          Opening thread…
+        </div>
+      )}
+      <div
+        aria-busy={switchingThread}
+        inert={switchingThread}
+        className="h-full min-h-0 flex flex-col"
+      >
         {mode === "docked" && !threePane ? (
           <>
             <div className="h-9 bg-[var(--tab-strip-bg)] border-b border-border flex items-center shrink-0 min-w-0">
@@ -793,20 +832,7 @@ export const AgentPanel = memo(function AgentPanel({
                   onRespondInteraction={handleRespondInteraction}
                   onStartFromMessage={
                     chatMode && activeThread?.summary.projectPath === projectPath
-                      ? (id) => {
-                          const source = activeThread;
-                          onNewThread(undefined, {
-                            providerId: source.summary.providerId,
-                            attachments: threadHandoffAttachments(source.messages, id),
-                            summarize: () =>
-                              summarizeThreadSeed(source.messages, id, (prompt) =>
-                                agent.runOneShotPrompt(prompt, {
-                                  providerId: source.summary.providerId,
-                                  model: source.summary.model ?? undefined,
-                                }),
-                              ),
-                          });
-                        }
+                      ? handleStartFromMessage
                       : undefined
                   }
                 />

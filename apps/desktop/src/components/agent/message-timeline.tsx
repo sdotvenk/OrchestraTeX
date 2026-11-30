@@ -544,6 +544,20 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, []);
 
   const messages = thread?.messages ?? [];
+  const threadId = thread?.summary.id;
+  const [earlierHistory, setEarlierHistory] = useState<{
+    threadId: string | undefined;
+    start: number;
+  }>();
+  const recentStart = Math.max(0, messages.length - 12);
+  const matchIndex = matchingMessageId
+    ? messages.findIndex((message) => message.id === matchingMessageId)
+    : -1;
+  const visibleStart = Math.min(
+    recentStart,
+    earlierHistory && earlierHistory.threadId === threadId ? earlierHistory.start : recentStart,
+    matchIndex < 0 ? recentStart : Math.max(0, matchIndex - 6),
+  );
   const [turnFigures, setTurnFigures] = useState<Record<string, string[]>>({});
   const workspaceDir = thread?.summary.workspacePath ?? thread?.summary.projectPath;
   const status = thread?.summary.status;
@@ -570,7 +584,14 @@ export const MessageTimeline = memo(function MessageTimeline({
           dir: workspaceDir,
         });
         if (cancelled) return;
-        const turns = threadTurnCheckpoints(checkpoints, figureThreadId, currentThread.messages);
+        const firstVisibleTurn = currentThread.messages.findLastIndex(
+          (message, index) => index <= visibleStart && message.role === "user",
+        );
+        const turns = threadTurnCheckpoints(
+          checkpoints,
+          figureThreadId,
+          currentThread.messages.slice(Math.max(firstVisibleTurn, 0)),
+        );
         const cache = figureCacheRef.current;
         const entries = await Promise.all(
           turns.map(async (turn) => {
@@ -601,12 +622,13 @@ export const MessageTimeline = memo(function MessageTimeline({
         if (!cancelled) setTurnFigures({});
       }
     };
-    void load();
+    // Let the transcript paint before requesting checkpoint metadata and diffs.
+    timer = setTimeout(() => void load(), 160);
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [figureThreadId, workspaceDir, status, revision]);
+  }, [figureThreadId, workspaceDir, status, revision, visibleStart]);
   const precedingUserIds = useMemo(() => {
     let lastUserId: string | undefined;
     return messages.map((message) => {
@@ -622,7 +644,6 @@ export const MessageTimeline = memo(function MessageTimeline({
         .join(",")}`
     : "";
 
-  const threadId = thread?.summary.id;
   const pendingInteraction = thread?.pendingInteraction ?? null;
   const failureCount = turnErrors ? Object.keys(turnErrors).length : 0;
   const scrollTrigger = `${messages.length}:${lastContentSig}:${pendingInteraction?.id ?? ""}:${failureCount}`;
@@ -631,23 +652,23 @@ export const MessageTimeline = memo(function MessageTimeline({
     void threadId;
     const match = messageSearchTarget && matchingMessageRef.current;
     pinnedToBottomRef.current = !match;
+    if (!match) return;
     const frame = requestAnimationFrame(() => {
-      if (match) {
-        match.focus({ preventScroll: true });
-        match.scrollIntoView({ block: "center" });
-        handleScroll();
-      } else {
-        scrollToBottom(false);
-      }
+      match.focus({ preventScroll: true });
+      match.scrollIntoView({ block: "center" });
+      handleScroll();
     });
     return () => cancelAnimationFrame(frame);
-  }, [threadId, messageSearchTarget, handleScroll, scrollToBottom]);
+  }, [threadId, messageSearchTarget, handleScroll]);
 
   useEffect(() => {
-    if (!scrollTrigger || !pinnedToBottomRef.current) return;
+    void threadId;
+    void messageSearchTarget;
+    void scrollTrigger;
+    if (!pinnedToBottomRef.current) return;
     const frame = requestAnimationFrame(() => scrollToBottom(false));
     return () => cancelAnimationFrame(frame);
-  }, [scrollTrigger, scrollToBottom]);
+  }, [threadId, messageSearchTarget, scrollTrigger, scrollToBottom]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -693,6 +714,18 @@ export const MessageTimeline = memo(function MessageTimeline({
     <div className="flex-1 min-h-0 relative flex flex-col">
       <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[720px] px-3 py-3 space-y-4">
+          {visibleStart > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                pinnedToBottomRef.current = false;
+                setEarlierHistory({ threadId, start: Math.max(0, visibleStart - 24) });
+              }}
+            >
+              Show earlier messages
+            </button>
+          )}
           {messages.length === 0 ? (
             <div className="py-4 space-y-4">
               <div className="flex flex-wrap items-start gap-1.5">
@@ -709,7 +742,8 @@ export const MessageTimeline = memo(function MessageTimeline({
               </div>
             </div>
           ) : (
-            messages.map((msg, idx) => {
+            messages.slice(visibleStart).map((msg, visibleIndex) => {
+              const idx = visibleStart + visibleIndex;
               const isMatch = msg.id === matchingMessageId;
               const matchProps = isMatch
                 ? { ref: matchingMessageRef, tabIndex: -1, "data-message-search-match": true }

@@ -1,7 +1,7 @@
 "use client";
 
 import { CaretDown, CaretRight, DotsThree } from "@phosphor-icons/react";
-import { useState } from "react";
+import { memo, startTransition, useCallback, useMemo, useOptimistic, useState } from "react";
 import { ToolbarMenu } from "@/components/ui/toolbar-menu";
 import {
   buildThreadLineage,
@@ -19,6 +19,117 @@ import {
 } from "./thread-search";
 import { formatRelativeTime } from "./utils";
 
+type UpdateThread = (id: string, patch: { title?: string; archived?: boolean }) => void;
+
+const ChatThreadRow = memo(function ChatThreadRow({
+  thread,
+  depth,
+  canCollapse,
+  collapsed,
+  active,
+  onToggle,
+  onSelect,
+  onUpdate,
+}: {
+  thread: ThreadSummary;
+  depth: number;
+  canCollapse: boolean;
+  collapsed: boolean;
+  active: boolean;
+  onToggle: (id: string) => void;
+  onSelect: (thread: ThreadSummary) => void;
+  onUpdate: UpdateThread;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const title = thread.title || "Untitled thread";
+  const lineage = threadLineageLabel(thread);
+  const status = thread.archived ? "Archived" : threadStatusLabel(thread);
+  const updated = formatRelativeTime(thread.updatedAt);
+  const save = (value: string) => {
+    const title = value.trim();
+    if (title && title !== thread.title) onUpdate(thread.id, { title });
+    setEditing(false);
+  };
+
+  return (
+    <div
+      style={{ marginLeft: `${Math.min(depth, 2) * 8}px` }}
+      className={depth ? "border-l border-border pl-1" : ""}
+    >
+      <div
+        className={`relative flex items-start rounded-lg ${active ? "bg-accent-soft" : "hover:bg-subtle"}`}
+      >
+        {canCollapse && (
+          <button
+            type="button"
+            aria-label={`${collapsed ? "Expand" : "Collapse"} ${title}`}
+            aria-expanded={!collapsed}
+            onClick={() => onToggle(thread.id)}
+            className="absolute left-0 top-1.5 rounded p-1 hover:bg-panel"
+          >
+            {collapsed ? <CaretRight size={12} /> : <CaretDown size={12} />}
+          </button>
+        )}
+        {editing ? (
+          <input
+            ref={(element) => {
+              if (element) {
+                element.focus();
+                element.select();
+              }
+            }}
+            aria-label="Thread title"
+            className={`my-1 mr-9 min-w-0 flex-1 rounded border border-border bg-panel px-1 text-xs ${canCollapse ? "ml-5" : "ml-1"}`}
+            defaultValue={thread.title}
+            onBlur={(event) => save(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                setEditing(false);
+              }
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            aria-label={title}
+            aria-current={active ? "true" : undefined}
+            onClick={() => onSelect(thread)}
+            className={`flex min-w-0 flex-1 gap-1 rounded-lg py-1.5 pr-9 text-left ${canCollapse ? "pl-5" : "pl-1.5"}`}
+          >
+            <ProviderIcon providerId={thread.providerId} className="size-4 shrink-0" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs font-medium">{title}</span>
+              <span className="block truncate text-[10px] text-muted" title={updated}>
+                {lineage && `${lineage} · `}
+                {status} · {updated}
+              </span>
+            </span>
+          </button>
+        )}
+        <ToolbarMenu
+          label={`Actions for ${title}`}
+          trigger={<DotsThree className="size-4" weight="bold" aria-hidden="true" />}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          className="absolute right-0 top-1 [&>[role=menu]]:w-32"
+          triggerClassName="h-7"
+          items={[
+            { id: "rename", label: "Rename", onSelect: () => setEditing(true) },
+            {
+              id: "archive",
+              label: thread.archived ? "Restore" : "Archive",
+              onSelect: () => onUpdate(thread.id, { archived: !thread.archived }),
+            },
+          ]}
+        />
+      </div>
+    </div>
+  );
+});
+
 export function ChatThreadList({
   threads,
   projectPath,
@@ -33,20 +144,41 @@ export function ChatThreadList({
   onSelectMessage: (hit: MessageSearchHit) => void;
   activeId?: string;
   onNew: () => void;
-  onSelect: (id: string) => void;
-  onUpdate: (id: string, patch: { title?: string; archived?: boolean }) => void;
+  onSelect: (thread: ThreadSummary) => void;
+  onUpdate: UpdateThread;
 }) {
   const search = useThreadSearch(projectPath);
-  const searching = Boolean(search.query.trim());
-  const visible = filterThreadsForSearch(threads, search.query, search.includeArchived);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [menuId, setMenuId] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [title, setTitle] = useState("");
-  const save = (id: string) => {
-    if (title.trim()) onUpdate(id, { title: title.trim() });
-    setEditingId(null);
-  };
+  const { query, includeArchived } = search;
+  const searching = Boolean(query.trim());
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [highlightedId, setHighlightedId] = useOptimistic(activeId);
+  const select = useCallback(
+    (thread: ThreadSummary) => {
+      startTransition(() => {
+        setHighlightedId(thread.id);
+        onSelect(thread);
+      });
+    },
+    [onSelect, setHighlightedId],
+  );
+  const lineage = useMemo(
+    () =>
+      buildThreadLineage(
+        filterThreadsForSearch(threads, query, includeArchived),
+        searching ? undefined : collapsed,
+        includeArchived,
+      ),
+    [threads, query, includeArchived, searching, collapsed],
+  );
+  const toggle = useCallback((id: string) => {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
   return (
     <aside
       data-thread-rail
@@ -58,121 +190,33 @@ export function ChatThreadList({
         <h2 id="chat-project-threads" tabIndex={-1} className="text-sm font-semibold">
           Threads
         </h2>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onNew}>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNew()}>
           New thread
         </button>
       </div>
       <ThreadSearchControls search={search} />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {visible.length === 0 && (
+        {lineage.length === 0 && (
           <p className="px-1 py-3 text-xs text-muted">
             {searching ? "No matching titles." : "No threads to show."}
           </p>
         )}
-        {buildThreadLineage(visible, searching ? undefined : collapsed, search.includeArchived).map(
-          ({ thread, depth, hasChildren }) => (
-            <div
-              key={thread.id}
-              style={{ marginLeft: `${Math.min(depth, 2) * 8}px` }}
-              className={depth ? "border-l border-border pl-1" : ""}
-            >
-              <div
-                className={`rounded-lg p-1 ${thread.id === activeId ? "bg-accent-soft" : "hover:bg-subtle"}`}
-              >
-                <div className="flex items-center gap-1">
-                  {hasChildren && !searching ? (
-                    <button
-                      type="button"
-                      aria-label={`${collapsed.has(thread.id) ? "Expand" : "Collapse"} ${thread.title}`}
-                      aria-expanded={!collapsed.has(thread.id)}
-                      onClick={() =>
-                        setCollapsed((previous) => {
-                          const next = new Set(previous);
-                          if (next.has(thread.id)) next.delete(thread.id);
-                          else next.add(thread.id);
-                          return next;
-                        })
-                      }
-                      className="shrink-0 rounded p-1 hover:bg-panel"
-                    >
-                      {collapsed.has(thread.id) ? (
-                        <CaretRight size={12} />
-                      ) : (
-                        <CaretDown size={12} />
-                      )}
-                    </button>
-                  ) : (
-                    <span className="w-5 shrink-0" />
-                  )}
-                  <ProviderIcon providerId={thread.providerId} className="size-4 shrink-0" />
-                  {editingId === thread.id ? (
-                    <input
-                      ref={(element) => {
-                        if (element && document.activeElement !== element) {
-                          element.focus();
-                          element.select();
-                        }
-                      }}
-                      aria-label="Thread title"
-                      className="min-w-0 w-full rounded border border-border bg-panel px-1 text-xs"
-                      value={title}
-                      onChange={(event) => setTitle(event.target.value)}
-                      onBlur={() => save(thread.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") save(thread.id);
-                        if (event.key === "Escape") setEditingId(null);
-                      }}
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      aria-current={thread.id === activeId ? "true" : undefined}
-                      onClick={() => onSelect(thread.id)}
-                      className="min-w-0 flex-1 truncate text-left text-xs font-medium"
-                    >
-                      {thread.title}
-                    </button>
-                  )}
-                </div>
-                <div className="ml-6 flex items-center gap-1 text-[10px] text-muted">
-                  <span className="shrink-0 whitespace-nowrap">
-                    {threadLineageLabel(thread) && `${threadLineageLabel(thread)} · `}
-                    {thread.archived ? "Archived" : threadStatusLabel(thread)}
-                  </span>
-                  <span className="min-w-0 truncate" title={formatRelativeTime(thread.updatedAt)}>
-                    · {formatRelativeTime(thread.updatedAt)}
-                  </span>
-                  <ToolbarMenu
-                    label={`Actions for ${thread.title}`}
-                    trigger={<DotsThree className="size-4" weight="bold" aria-hidden="true" />}
-                    open={menuId === thread.id}
-                    onOpenChange={(open) => setMenuId(open ? thread.id : null)}
-                    className="ml-auto [&>[role=menu]]:w-32"
-                    triggerClassName="h-7"
-                    items={[
-                      {
-                        id: "rename",
-                        label: "Rename",
-                        onSelect: () => {
-                          setTitle(thread.title);
-                          setEditingId(thread.id);
-                        },
-                      },
-                      {
-                        id: "archive",
-                        label: thread.archived ? "Restore" : "Archive",
-                        onSelect: () => onUpdate(thread.id, { archived: !thread.archived }),
-                      },
-                    ]}
-                  />
-                </div>
-              </div>
-            </div>
-          ),
-        )}
+        {lineage.map(({ thread, depth, hasChildren }) => (
+          <ChatThreadRow
+            key={thread.id}
+            thread={thread}
+            depth={depth}
+            canCollapse={hasChildren && !searching}
+            collapsed={collapsed.has(thread.id)}
+            active={thread.id === highlightedId}
+            onToggle={toggle}
+            onSelect={select}
+            onUpdate={onUpdate}
+          />
+        ))}
         <ThreadMessageResults
           search={search}
-          threads={filterThreadsForSearch(threads, "", search.includeArchived)}
+          threads={filterThreadsForSearch(threads, "", includeArchived)}
           onSelect={onSelectMessage}
         />
       </div>

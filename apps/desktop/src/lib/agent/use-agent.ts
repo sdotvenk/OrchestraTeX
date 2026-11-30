@@ -119,10 +119,15 @@ export function resolvePreferredEffort(
 export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions) {
   const [state, setState] = useState<AgentState>(createInitialAgentState);
 
-  const clearActiveThread = useCallback(
-    () => setState((prev) => ({ ...prev, activeThread: null })),
-    [],
-  );
+  const threadLoadGeneration = useRef(0);
+  const pendingLoad = useRef<{ projectPath: string; threadId: string } | null>(null);
+  const [loadingThread, setLoadingThread] = useState<typeof pendingLoad.current>(null);
+  const clearActiveThread = useCallback(() => {
+    threadLoadGeneration.current += 1;
+    pendingLoad.current = null;
+    setLoadingThread(null);
+    setState((prev) => ({ ...prev, activeThread: null }));
+  }, []);
   const projectPathRef = useRef(projectPath);
   const settingsRef = useRef(settings);
   const stateRef = useRef(state);
@@ -156,8 +161,6 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
   useEffect(() => {
     if (projectPath) void saveQueues(projectPath).catch(showQueueError);
   }, [projectPath, saveQueues, showQueueError]);
-  const threadLoadGeneration = useRef(0);
-
   const drainPendingDeltas = useCallback((): BufferedDelta[] => {
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
@@ -332,26 +335,37 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       const targetProject = overrideProjectPath ?? projectPathRef.current;
       if (!targetProject) return null;
       const generation = ++threadLoadGeneration.current;
+      const request = { projectPath: targetProject, threadId };
+      pendingLoad.current = request;
+      setLoadingThread(request);
       const buffered = drainPendingDeltas();
-      const loaded = normalizeAgentThread(
-        await invoke<AgentThread>("agent_load_thread", {
+      if (buffered.length) setState((prev) => applyPartDeltas(prev, buffered));
+
+      const isCurrent = () =>
+        generation === threadLoadGeneration.current && targetProject === projectPathRef.current;
+      try {
+        const snapshot = await invoke<AgentThread>("agent_load_thread", {
           projectPath: targetProject,
           threadId,
-        }),
-      );
-      if (generation !== threadLoadGeneration.current || targetProject !== projectPathRef.current) {
-        return null;
-      }
-      setState((prev) => {
-        const flushed = buffered.length > 0 ? applyPartDeltas(prev, buffered) : prev;
-        return {
-          ...flushed,
+        });
+        if (!isCurrent()) return null;
+        const loaded = normalizeAgentThread(snapshot);
+        setState((prev) => ({
+          ...prev,
           activeThread: loaded,
-          threads: upsertThreadSummary(flushed.threads, loaded.summary),
+          threads: upsertThreadSummary(prev.threads, loaded.summary),
           error: null,
-        };
-      });
-      return loaded;
+        }));
+        return loaded;
+      } catch (error) {
+        if (!isCurrent()) return null;
+        throw error;
+      } finally {
+        if (pendingLoad.current === request) {
+          pendingLoad.current = null;
+          setLoadingThread(null);
+        }
+      }
     },
     [drainPendingDeltas],
   );
@@ -386,7 +400,11 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
         }));
         const currentActive = stateRef.current.activeThread;
         const activeMatchesProject = currentActive?.summary.projectPath === targetProject;
-        if (!activeMatchesProject && priorSelection === threadLoadGeneration.current) {
+        if (
+          !activeMatchesProject &&
+          pendingLoad.current?.projectPath !== targetProject &&
+          priorSelection === threadLoadGeneration.current
+        ) {
           const first = threads.find((t) => !t.archived) ?? threads[0];
           if (first) {
             await loadThread(first.id, targetProject);
@@ -1038,6 +1056,8 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       providers: state.providers,
       threads: state.threads,
       activeThread: state.activeThread,
+      loadingThreadId:
+        loadingThread?.projectPath === projectPath ? loadingThread?.threadId : undefined,
       activeProviderStatus,
       availableSlashCommands,
       queuesByThread: queuesProject === projectPath ? state.queuesByThread : {},
@@ -1073,6 +1093,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     [
       clearActiveThread,
       state.providers,
+      loadingThread,
       state.threads,
       state.activeThread,
       activeProviderStatus,
