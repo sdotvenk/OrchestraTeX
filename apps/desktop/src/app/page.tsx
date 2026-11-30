@@ -15,8 +15,10 @@ import {
   SCORE_DOCK_MIN_HEIGHT,
 } from "@/components/agent/chat-score-dock";
 import { ChatThreadList } from "@/components/agent/chat-thread-list";
+import { CheckoutChip } from "@/components/agent/checkout-choice";
 import { DelegateDialog } from "@/components/agent/delegate-dialog";
 import { ProviderIcon } from "@/components/agent/icons";
+import { NewThreadDialog } from "@/components/agent/new-thread-dialog";
 import { OrchestrationSidebar } from "@/components/agent/orchestration-sidebar";
 import { ProjectInspector, type ScheduleThreadInput } from "@/components/agent/project-inspector";
 import { UsageDashboard, type UsageDashboardActions } from "@/components/agent/usage-dashboard";
@@ -53,6 +55,7 @@ import {
 } from "@/components/latex";
 import { CommandPalette, type CommandPaletteItem } from "@/components/ui/command-palette";
 import { InputDialog } from "@/components/ui/input-dialog";
+import { Modal } from "@/components/ui/modal";
 import {
   TabBar,
   type TabDragEndPayload,
@@ -637,6 +640,19 @@ export default function EditorPage() {
     paletteOrigin.current?.focus();
   }, []);
   const [showThreadHistory, setShowThreadHistory] = useState(false);
+  const [newThreadRequest, setNewThreadRequest] = useState<{
+    project: string;
+    onCreated?: () => void;
+  } | null>(null);
+  const [mergePreview, setMergePreview] = useState<{
+    dir: string;
+    workspace: string;
+    targetBranch: string;
+    heads: { project: string; copy: string };
+    diff: string;
+  } | null>(null);
+  const [mergePending, setMergePending] = useState(false);
+  const [mergeError, setMergeError] = useState("");
   const [checkoutMenuOpen, setCheckoutMenuOpen] = useState(false);
   const [showCloneDialog, setShowCloneDialog] = useState(false);
   const [openingThread, setOpeningThread] = useState<ThreadSummary | null>(null);
@@ -683,6 +699,7 @@ export default function EditorPage() {
     data: Uint8Array;
     id: string;
     threadId: string;
+    workspace: string;
   } | null>(null);
   const [proposalView, setProposalView] = useState<"current" | "proposed">("current");
   const [proposalBuilding, setProposalBuilding] = useState(false);
@@ -1057,6 +1074,7 @@ export default function EditorPage() {
           data: new Uint8Array(data),
           id: `${threadId}:${checkpointId}:${request}`,
           threadId,
+          workspace: dir,
         });
         setProposalView("proposed");
       } catch (error) {
@@ -2202,7 +2220,9 @@ export default function EditorPage() {
   const historyDiffRequestIdRef = useRef(0);
   const historyCommitRequestIdRef = useRef(0);
 
-  const isViewingWorktreeHistory = Boolean(showThreadHistory && activeWorktreePath);
+  const isViewingWorktreeHistory = Boolean(
+    showThreadHistory && activeWorktreePath && !activeWorkspaceThread?.archived,
+  );
   const activeHistoryDir = isViewingWorktreeHistory ? activeWorktreePath : daemon.projectPath;
   const activeHistoryGitStatus = isViewingWorktreeHistory ? worktreeGitStatus : gitStatus;
   const activeHistoryStagedChanges = useMemo(
@@ -3555,35 +3575,66 @@ export default function EditorPage() {
     await orchestration.refreshThreads();
   };
 
+  const openNewThread = useCallback(
+    (onCreated?: () => void) => {
+      if (daemon.projectPath) setNewThreadRequest({ project: daemon.projectPath, onCreated });
+    },
+    [daemon.projectPath],
+  );
+
   const handleMergeThreadWorktree = async () => {
-    const projectPath = daemon.projectPath;
+    const dir = daemon.projectPath;
     const targetBranch = gitStatus?.branch;
-    if (!projectPath || !activeWorktreePath || !activeThreadBranch || !targetBranch) return;
-    if (
-      !(await invoke<boolean>("confirm_git_action", {
-        action: { type: "mergeWorktree", sourceBranch: activeThreadBranch, targetBranch },
-      }))
-    )
-      return;
-    if (
-      currentProjectRef.current !== projectPath ||
-      Object.values(pendingSourceWritesRef.current).some(Boolean) ||
-      Object.keys(failedSourceWrites).length > 0 ||
-      projectThreads.some(
-        (thread) => thread.status === "running" || thread.status === "waiting_input",
-      )
-    ) {
-      throw new Error("Wait for project saves and active agent turns to finish before merging");
-    }
+    if (!dir || !activeWorktreePath || !targetBranch) return;
+    const checkout = { dir, workspace: activeWorktreePath, targetBranch };
+    const preview = await invoke<Pick<NonNullable<typeof mergePreview>, "heads" | "diff">>(
+      "git_preview_thread_worktree",
+      checkout,
+    );
+    setMergeError("");
+    setMergePreview({ ...checkout, ...preview });
+  };
+
+  const applyThreadChanges = async () => {
+    if (!mergePreview || mergePending) return;
+    setMergePending(true);
+    setMergeError("");
     try {
-      await invoke("git_merge_thread_worktree", {
-        dir: projectPath,
-        workspace: activeWorktreePath,
-        targetBranch,
-      });
+      if (
+        currentProjectRef.current !== mergePreview.dir ||
+        Object.values(pendingSourceWritesRef.current).some(Boolean) ||
+        Object.keys(failedSourceWrites).length > 0
+      )
+        throw new Error("Wait for project saves to finish before applying changes.");
+      const { diff: _diff, ...checkout } = mergePreview;
+      if (await invoke<boolean>("git_merge_thread_worktree", checkout)) {
+        setMergePreview(null);
+        void daemon.refreshGitStatus();
+        void daemon.refreshFiles();
+      }
+    } catch (cause) {
+      setMergeError(String(cause));
     } finally {
-      void daemon.refreshGitStatus();
-      void daemon.refreshFiles();
+      setMergePending(false);
+    }
+  };
+
+  const ownsActiveCopy = Boolean(
+    activeWorkspaceThread &&
+      !activeWorkspaceThread.archived &&
+      activeWorkspaceThread.workspaceBranch === `orchestratex/${activeWorkspaceThread.id}` &&
+      activeWorktreePath,
+  );
+  const removeThreadCopy = async () => {
+    if (!ownsActiveCopy || !activeWorkspaceThread) return;
+    const removed = await invoke<ThreadSummary | null>("agent_remove_worktree", {
+      projectPath: activeWorkspaceThread.projectPath,
+      threadId: activeWorkspaceThread.id,
+    });
+    if (removed) {
+      setShowThreadHistory(false);
+      await orchestration.refreshThreads();
+      toast("Separate copy removed", "success");
     }
   };
 
@@ -3834,20 +3885,20 @@ export default function EditorPage() {
 
   const handleNewThreadFromSelection = useCallback(
     (selectionText: string, filePath: string, startLine: number, endLine: number) => {
-      void agent.createThread().catch((error: unknown) => toast(String(error), "error"));
-      openDockedAgentPanel();
-      const loc =
-        filePath && startLine > 0
-          ? `${filePath}:${startLine}${endLine > startLine ? `-${endLine}` : ""}`
-          : filePath || "current file";
-      const snippet = selectionText.trim();
-      setAgentDraftInjection({
-        id: Date.now(),
-        text: "",
-        contextChip: { label: loc, snippet },
+      openNewThread(() => {
+        openDockedAgentPanel();
+        const loc =
+          filePath && startLine > 0
+            ? `${filePath}:${startLine}${endLine > startLine ? `-${endLine}` : ""}`
+            : filePath || "current file";
+        setAgentDraftInjection({
+          id: Date.now(),
+          text: "",
+          contextChip: { label: loc, snippet: selectionText.trim() },
+        });
       });
     },
-    [agent, openDockedAgentPanel, toast],
+    [openNewThread, openDockedAgentPanel],
   );
 
   const handleExplainSelection = useCallback(
@@ -5316,6 +5367,59 @@ export default function EditorPage() {
         </div>
       </header>
 
+      {newThreadRequest && newThreadRequest.project === daemon.projectPath && (
+        <NewThreadDialog
+          projectPath={newThreadRequest.project}
+          onClose={() => setNewThreadRequest(null)}
+          onCreate={async (separateCopy) => {
+            const created = await agent.createThread({ separateCopy });
+            if (created) newThreadRequest.onCreated?.();
+            setNewThreadRequest(null);
+          }}
+        />
+      )}
+      {mergePreview && mergePreview.dir === daemon.projectPath && (
+        <Modal
+          title="Apply changes to main project"
+          className="max-w-3xl"
+          onClose={() => !mergePending && setMergePreview(null)}
+        >
+          <div className="space-y-2 p-4">
+            <p className="text-sm text-muted">Review changes to {mergePreview.targetBranch}.</p>
+            <textarea
+              readOnly
+              rows={12}
+              aria-label="Changes to the main project"
+              className="max-h-[50vh] w-full resize-none overflow-auto rounded-lg border border-border bg-panel p-3 font-mono text-xs"
+              value={mergePreview.diff || "No file changes."}
+              wrap="off"
+            />
+            {mergeError && (
+              <p role="alert" className="text-xs text-error">
+                {mergeError}
+              </p>
+            )}
+          </div>
+          <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              onClick={() => setMergePreview(null)}
+              disabled={mergePending}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => void applyThreadChanges()}
+              disabled={mergePending}
+            >
+              {mergePending ? "Applying…" : "Apply changes"}
+            </button>
+          </div>
+        </Modal>
+      )}
       {delegateRequest && delegateRequest.parent.projectPath === daemon.projectPath && (
         <DelegateDialog
           parent={delegateRequest.parent}
@@ -5572,10 +5676,7 @@ export default function EditorPage() {
                             <span className="ox-sec">Threads</span>
                             <button
                               type="button"
-                              onClick={() => {
-                                agent.createThread();
-                                openDockedAgentPanel();
-                              }}
+                              onClick={() => openNewThread(openDockedAgentPanel)}
                               className="ml-auto text-[12px] text-foreground hover:bg-subtle px-1.5 py-0.5 rounded-md transition-colors"
                             >
                               + New
@@ -5846,7 +5947,7 @@ export default function EditorPage() {
                   onSelectMessage={(hit) => void openMatchingMessage(hit)}
                   threads={agent.threads}
                   activeId={agent.activeThread?.summary.id}
-                  onNew={() => void agent.createThread()}
+                  onNew={() => openNewThread()}
                   onSelect={(id) => {
                     setMessageSearchTarget(null);
                     if (compactAgents) setCompactChatPane(null);
@@ -5877,11 +5978,7 @@ export default function EditorPage() {
                         toast(String(error), "error"),
                       );
                     }}
-                    onNewThread={() =>
-                      void agent
-                        .createThread()
-                        .catch((error: unknown) => toast(String(error), "error"))
-                    }
+                    onNewThread={() => openNewThread()}
                     onOpenUsage={handleOpenUsageDashboard}
                     todayUsageByProvider={todayUsageByProvider}
                   />
@@ -6083,6 +6180,7 @@ export default function EditorPage() {
                       )}
                       <AgentErrorBoundary onReset={handleResetAgentBoundary}>
                         <AgentPanel
+                          onNewThread={openNewThread}
                           onPreviewPdf={(dir, threadId, checkpointId) =>
                             void previewProposal(dir, threadId, checkpointId)
                           }
@@ -6378,6 +6476,7 @@ export default function EditorPage() {
                             ? handleCreateThreadWorktree
                             : undefined
                         }
+                        onRemoveWorktree={ownsActiveCopy ? removeThreadCopy : undefined}
                         onMergeWorktree={
                           activeWorktreePath && gitStatus?.branch
                             ? handleMergeThreadWorktree
@@ -6636,58 +6735,88 @@ export default function EditorPage() {
               role="tabpanel"
               className="flex-1 min-w-0 min-h-0 flex flex-col gap-2 overflow-hidden"
             >
-              {activeWorktreePath && (
-                <div className="relative flex items-center gap-2 px-1 shrink-0">
-                  <span className="text-[11.5px] text-muted">Checkout</span>
-                  <button
-                    type="button"
-                    onClick={() => setCheckoutMenuOpen((prev) => !prev)}
-                    className="btn btn-secondary btn-sm h-7 px-2.5 text-[12px] inline-flex items-center gap-1.5"
-                    aria-expanded={checkoutMenuOpen}
-                  >
-                    <span className="truncate max-w-[180px]">
-                      {showThreadHistory ? (activeThreadBranch ?? "Thread worktree") : "Project"}
-                    </span>
-                    <span className="text-[10px] text-muted" aria-hidden="true">
-                      ▾
-                    </span>
-                  </button>
-                  {checkoutMenuOpen && (
-                    <div className="absolute left-14 top-8 z-40 min-w-[190px] ox-popover p-1">
+              <div className="relative flex h-7 items-center gap-2 px-1 shrink-0">
+                {!activeWorktreePath || activeWorkspaceThread?.archived ? (
+                  <CheckoutChip />
+                ) : (
+                  <>
+                    <span className="text-[11.5px] text-muted">Checkout</span>
+                    <button
+                      type="button"
+                      onClick={() => setCheckoutMenuOpen((prev) => !prev)}
+                      className="btn btn-secondary btn-sm h-7 px-2.5 text-[12px] inline-flex items-center gap-1.5"
+                      aria-expanded={checkoutMenuOpen}
+                    >
+                      <span className="truncate max-w-[180px]">
+                        {showThreadHistory ? "Separate copy" : "Main project"}
+                      </span>
+                      <span className="text-[10px] text-muted" aria-hidden="true">
+                        ▾
+                      </span>
+                    </button>
+                    {checkoutMenuOpen && (
+                      <div className="absolute left-14 top-8 z-40 min-w-[190px] ox-popover p-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowThreadHistory(false);
+                            setCheckoutMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[6px] text-[12px] text-left transition-colors ${
+                            !showThreadHistory
+                              ? "bg-subtle text-foreground-strong font-medium"
+                              : "text-foreground hover:bg-subtle"
+                          }`}
+                        >
+                          <span>Main project</span>
+                          {!showThreadHistory && <span aria-hidden="true">✓</span>}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowThreadHistory(true);
+                            setCheckoutMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[6px] text-[12px] text-left transition-colors ${
+                            showThreadHistory
+                              ? "bg-subtle text-foreground-strong font-medium"
+                              : "text-foreground hover:bg-subtle"
+                          }`}
+                        >
+                          <span className="truncate">Separate copy</span>
+                          {showThreadHistory && <span aria-hidden="true">✓</span>}
+                        </button>
+                      </div>
+                    )}
+                    {showThreadHistory && gitStatus?.branch && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setShowThreadHistory(false);
-                          setCheckoutMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[6px] text-[12px] text-left transition-colors ${
-                          !showThreadHistory
-                            ? "bg-subtle text-foreground-strong font-medium"
-                            : "text-foreground hover:bg-subtle"
-                        }`}
+                        className="btn btn-sm btn-ghost whitespace-nowrap"
+                        onClick={() =>
+                          void handleMergeThreadWorktree().catch((error: unknown) =>
+                            toast(String(error), "error"),
+                          )
+                        }
                       >
-                        <span>Project</span>
-                        {!showThreadHistory && <span aria-hidden="true">✓</span>}
+                        Review changes
                       </button>
+                    )}
+                    {showThreadHistory && ownsActiveCopy && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setShowThreadHistory(true);
-                          setCheckoutMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[6px] text-[12px] text-left transition-colors ${
-                          showThreadHistory
-                            ? "bg-subtle text-foreground-strong font-medium"
-                            : "text-foreground hover:bg-subtle"
-                        }`}
+                        className="btn btn-sm btn-ghost whitespace-nowrap"
+                        onClick={() =>
+                          void removeThreadCopy().catch((error: unknown) =>
+                            toast(String(error), "error"),
+                          )
+                        }
                       >
-                        <span className="truncate">{activeThreadBranch ?? "Thread worktree"}</span>
-                        {showThreadHistory && <span aria-hidden="true">✓</span>}
+                        Remove copy
                       </button>
-                    </div>
-                  )}
-                </div>
-              )}
+                    )}
+                  </>
+                )}
+              </div>
               <HistoryWorkspace
                 key={activeHistoryDir ?? daemon.projectPath}
                 className="flex-1"

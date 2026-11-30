@@ -52,5 +52,6 @@ export function validateDelegateTask(
     reasoningEffort: draft.reasoningEffort || undefined,
     title: draft.title.trim() || prompt.split("\n")[0]?.slice(0, 48),
     prompt,
+    ...(draft.separateCopy && { separateCopy: true }),
   };
 }

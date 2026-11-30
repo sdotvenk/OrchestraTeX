@@ -17,6 +17,7 @@ import {
 } from "@phosphor-icons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useId, useRef, useState } from "react";
+import { CheckoutChip } from "@/components/agent/checkout-choice";
 import type { CommentMarker } from "@/lib/comments/markers";
 import {
   mapTexpressoPoint,
@@ -40,7 +41,7 @@ import { type PdfHighlightTarget, PdfViewer, type PdfViewerControls } from "./pd
 import { ProposalPreviewControls } from "./proposal-preview-controls";
 
 interface LivePdfPreviewProps {
-  proposal: { data: Uint8Array; id: string } | null;
+  proposal: { data: Uint8Array; id: string; workspace: string } | null;
   proposalView: "current" | "proposed";
   onProposalView: (view: "current" | "proposed") => void;
   onCloseProposal: () => void;
@@ -358,6 +359,11 @@ export const LivePdfPreview = memo(function LivePdfPreview({
       {/* Unified 44px PDF Header Strip */}
       <div className="@container h-11 px-2.5 border-b border-border bg-bg flex items-center gap-1.5 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          {projectPath && (
+            <div className="flex shrink-0">
+              <CheckoutChip separate={showingProposal && proposal?.workspace !== projectPath} />
+            </div>
+          )}
           {enableComments && (
             <button
               type="button"

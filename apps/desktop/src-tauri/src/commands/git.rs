@@ -1,5 +1,6 @@
 use super::util::{approval_dialog, command};
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
 
 #[derive(Deserialize)]
@@ -28,8 +29,8 @@ pub async fn confirm_git_action(
             source_branch,
             target_branch,
         } => (
-            "Merge thread worktree",
-            format!("Merge {source_branch} into {target_branch}?"),
+            "Apply changes to main project",
+            format!("Apply the reviewed changes from {source_branch} to {target_branch}?"),
             MessageDialogKind::Warning,
         ),
         GitConfirmation::OpenPullRequest { branch } => (
@@ -214,65 +215,209 @@ pub async fn git_open_branch_pull_request(
     }
 }
 
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutHeads {
+    project: String,
+    copy: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutMergePreview {
+    heads: CheckoutHeads,
+    diff: String,
+}
+
+async fn require_merge_checkouts(
+    app: &tauri::AppHandle,
+    dir: &str,
+    workspace: &str,
+) -> Result<(String, String), String> {
+    let (project, dir) = super::checkpoints::require_open_checkout(app, dir).await?;
+    let (workspace_project, workspace) =
+        super::checkpoints::require_open_checkout(app, workspace).await?;
+    if project != dir || project != workspace_project || dir == workspace {
+        return Err("Select the main project and one of its separate copies.".into());
+    }
+    let store = app
+        .state::<super::agent::AgentManagerState>()
+        .get_store(app)
+        .await?;
+    if store.list_threads(&project).await?.iter().any(|thread| {
+        matches!(
+            thread.status.as_str(),
+            "starting" | "running" | "waiting_input" | "retry"
+        ) && (thread.effective_workspace_path() == dir
+            || thread.effective_workspace_path() == workspace)
+    }) {
+        return Err("Wait for active agent turns to finish before applying changes.".into());
+    }
+    Ok((dir, workspace))
+}
+
+#[tauri::command]
+pub async fn git_preview_thread_worktree(
+    app: tauri::AppHandle,
+    dir: String,
+    workspace: String,
+    target_branch: String,
+) -> Result<CheckoutMergePreview, String> {
+    let (dir, workspace) = require_merge_checkouts(&app, &dir, &workspace).await?;
+    preview_thread_worktree(&dir, &workspace, &target_branch).await
+}
+
 #[tauri::command]
 pub async fn git_merge_thread_worktree(
     app: tauri::AppHandle,
     dir: String,
     workspace: String,
     target_branch: String,
-) -> Result<(), String> {
-    let (project, dir) = super::checkpoints::require_open_checkout(&app, &dir).await?;
-    let (workspace_project, workspace) =
-        super::checkpoints::require_open_checkout(&app, &workspace).await?;
-    if project != dir || project != workspace_project || dir == workspace {
-        return Err("Select an active project and one of its thread worktrees".into());
+    heads: CheckoutHeads,
+) -> Result<bool, String> {
+    let (dir, workspace) = require_merge_checkouts(&app, &dir, &workspace).await?;
+    let source_branch = run_git(&workspace, &["branch", "--show-current"]).await?;
+    if !confirm_git_action(
+        app.clone(),
+        GitConfirmation::MergeWorktree {
+            source_branch: source_branch.trim().into(),
+            target_branch: target_branch.clone(),
+        },
+    )
+    .await?
+    {
+        return Ok(false);
     }
-    merge_thread_worktree(dir, workspace, target_branch).await
+    let state = app.state::<super::agent::AgentManagerState>();
+    let _lifecycle = state.lifecycle.write().await;
+    let (dir, workspace) = require_merge_checkouts(&app, &dir, &workspace).await?;
+    merge_thread_worktree(&dir, &workspace, &target_branch, &heads).await?;
+    Ok(true)
 }
 
-async fn merge_thread_worktree(
-    dir: String,
-    workspace: String,
-    target_branch: String,
-) -> Result<(), String> {
-    let current_branch = run_git(&dir, &["branch", "--show-current"]).await?;
+async fn merge_heads(
+    dir: &str,
+    workspace: &str,
+    target_branch: &str,
+) -> Result<CheckoutHeads, String> {
+    let current_branch = run_git(dir, &["branch", "--show-current"]).await?;
     if target_branch.is_empty() || current_branch.trim() != target_branch {
-        return Err(
-            "The project branch changed. Review the target branch before merging".to_string(),
-        );
+        return Err("The main project branch changed. Review it before applying changes.".into());
     }
-    let branch = run_git(&workspace, &["branch", "--show-current"]).await?;
-    let branch = branch.trim();
-    if !branch.starts_with("orchestratex/") {
-        return Err("Select an OrchestraTeX thread worktree".to_string());
+    let branch = run_git(workspace, &["branch", "--show-current"]).await?;
+    if !branch.trim().starts_with("orchestratex/") {
+        return Err("Select an OrchestraTeX separate copy.".into());
     }
-    for checkout in [&dir, &workspace] {
-        let status = run_git(checkout, &["status", "--porcelain"]).await?;
+    for checkout in [dir, workspace] {
+        let status = run_git(
+            checkout,
+            &["status", "--porcelain", "--untracked-files=all"],
+        )
+        .await?;
         if !status.trim().is_empty() {
             return Err(
-                "Commit or review pending changes in both checkouts before merging".to_string(),
+                "Commit or review pending changes in both folders before applying changes.".into(),
             );
         }
     }
-    if run_git(&dir, &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])
-        .await
-        .is_ok()
-    {
-        return Err("Finish the current merge first".to_string());
+    for state in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "REBASE_HEAD",
+    ] {
+        if run_git(dir, &["rev-parse", "--quiet", "--verify", state])
+            .await
+            .is_ok()
+        {
+            return Err("Finish the current Git operation first.".into());
+        }
     }
-    match run_git(&dir, &["merge", "--no-edit", "--", branch]).await {
+    Ok(CheckoutHeads {
+        project: run_git(dir, &["rev-parse", "HEAD"]).await?.trim().into(),
+        copy: run_git(workspace, &["rev-parse", "HEAD"])
+            .await?
+            .trim()
+            .into(),
+    })
+}
+
+async fn merged_tree(dir: &str, heads: &CheckoutHeads) -> Result<String, String> {
+    let output = checkout_git_command(dir)
+        .current_dir(dir)
+        .args(["merge-tree", "--write-tree", &heads.project, &heads.copy])
+        .output()
+        .await
+        .map_err(|error| error.to_string())?;
+    match output.status.code() {
+        Some(0) => Ok(String::from_utf8_lossy(&output.stdout).trim().into()),
+        Some(1) => {
+            Err("The changes conflict with the main project. No changes were applied.".into())
+        }
+        _ => Err(format!(
+            "Could not preview changes: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+async fn preview_thread_worktree(
+    dir: &str,
+    workspace: &str,
+    target_branch: &str,
+) -> Result<CheckoutMergePreview, String> {
+    let heads = merge_heads(dir, workspace, target_branch).await?;
+    let tree = merged_tree(dir, &heads).await?;
+    let diff = run_git(
+        dir,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            &heads.project,
+            &tree,
+            "--",
+        ],
+    )
+    .await?;
+    Ok(CheckoutMergePreview { heads, diff })
+}
+
+async fn merge_thread_worktree(
+    dir: &str,
+    workspace: &str,
+    target_branch: &str,
+    reviewed: &CheckoutHeads,
+) -> Result<(), String> {
+    let heads = merge_heads(dir, workspace, target_branch).await?;
+    if &heads != reviewed {
+        return Err("The main project or separate copy changed. Open a new preview.".into());
+    }
+    merged_tree(dir, &heads).await?;
+    match run_git(
+        dir,
+        &[
+            "merge",
+            "--no-edit",
+            "--no-overwrite-ignore",
+            "--",
+            &heads.copy,
+        ],
+    )
+    .await
+    {
         Ok(_) => Ok(()),
         Err(error) => {
-            if run_git(&dir, &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])
+            if run_git(dir, &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])
                 .await
                 .is_ok()
             {
-                run_git(&dir, &["merge", "--abort"])
+                run_git(dir, &["merge", "--abort"])
                     .await
                     .map_err(|abort_error| {
                         format!("Merge failed: {error}. Could not abort: {abort_error}")
                     })?;
-                return Err("The branches have conflicts. The merge was aborted".to_string());
             }
             Err(error)
         }
@@ -1360,13 +1505,13 @@ mod tests {
         let head = run_git(&project_path, &["rev-parse", "HEAD"])
             .await
             .unwrap();
-        let result = merge_thread_worktree(
-            project_path.to_string(),
-            worktree_path.to_string(),
-            "main".to_string(),
-        )
-        .await;
-        assert!(result.unwrap_err().contains("merge was aborted"));
+        let heads = merge_heads(&project_path, &worktree_path, "main")
+            .await
+            .unwrap();
+        let preview = preview_thread_worktree(&project_path, &worktree_path, "main").await;
+        assert!(preview.err().unwrap().contains("changes conflict"));
+        let result = merge_thread_worktree(&project_path, &worktree_path, "main", &heads).await;
+        assert!(result.unwrap_err().contains("changes conflict"));
         assert_eq!(
             run_git(&project_path, &["rev-parse", "HEAD"])
                 .await

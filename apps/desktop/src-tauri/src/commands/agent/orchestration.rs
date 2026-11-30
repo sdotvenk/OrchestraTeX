@@ -294,6 +294,15 @@ fn distance(
     None
 }
 
+fn validate_lineage_settings(parent: &ThreadSummary, child: &ThreadSummary) -> Result<(), String> {
+    if parent.workspace_path.is_none() && super::worktree::owns_workspace(child) {
+        let mut inherited = child.clone();
+        inherited.workspace_path = None;
+        return delegation::validate_child_settings(parent, &inherited);
+    }
+    delegation::validate_child_settings(parent, child)
+}
+
 fn validate_ancestry(threads: &[ThreadSummary], thread: &ThreadSummary) -> Result<usize, String> {
     let mut current = thread;
     for depth in 0..=MAX_DEPTH {
@@ -308,7 +317,7 @@ fn validate_ancestry(threads: &[ThreadSummary], thread: &ThreadSummary) -> Resul
         if parent.archived {
             return Err(CHILD_UNAVAILABLE.into());
         }
-        delegation::validate_child_settings(parent, current)?;
+        validate_lineage_settings(parent, current)?;
         current = parent;
     }
     Err(format!("Delegation is limited to {MAX_DEPTH} levels."))
@@ -397,7 +406,7 @@ pub(super) async fn validate_update(
         .iter()
         .filter(|child| distance(&threads, &next.project_path, &next.id, child) == Some(1))
     {
-        delegation::validate_child_settings(next, child)?;
+        validate_lineage_settings(next, child)?;
     }
     Ok(())
 }
@@ -426,8 +435,13 @@ fn authorize_child<'a>(
     scope: &SessionScope,
     id: &str,
 ) -> Result<&'a ThreadSummary, String> {
+    let parent = find_thread(threads, &scope.project, &scope.parent).ok_or(CHILD_UNAVAILABLE)?;
     let child = find_thread(threads, &scope.project, id)
-        .filter(|t| !t.archived && distance(threads, &scope.project, &scope.parent, t).is_some())
+        .filter(|t| {
+            !t.archived
+                && t.workspace_path == parent.workspace_path
+                && distance(threads, &scope.project, &scope.parent, t).is_some()
+        })
         .ok_or(CHILD_UNAVAILABLE)?;
     validate_ancestry(threads, child)?;
     Ok(child)
@@ -931,6 +945,7 @@ async fn dispatch(
                     attachments: None,
                     display_text: None,
                     display_label: None,
+                    separate_copy: false,
                 },
             )
             .await?;

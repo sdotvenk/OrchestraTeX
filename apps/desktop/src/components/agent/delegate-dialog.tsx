@@ -5,6 +5,7 @@ import { Modal } from "@/components/ui/modal";
 import { type DelegateDraft, delegateProviders } from "@/lib/agent/delegate-task";
 import { formatModelDisplayName } from "@/lib/agent/model-display";
 import type { ProviderStatus, ThreadSummary } from "@/lib/agent/types";
+import { CheckoutChoice } from "./checkout-choice";
 
 const field =
   "w-full min-w-0 rounded-lg border border-border-dark bg-panel px-2.5 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-accent";
@@ -122,6 +123,12 @@ export function DelegateDialog({
               </select>
             </label>
           </div>
+          <CheckoutChoice
+            projectPath={parent.projectPath}
+            parent={parent}
+            separate={Boolean(draft.separateCopy)}
+            onChange={(separateCopy) => setDraft({ ...draft, separateCopy })}
+          />
           {!loading && !available.length && (
             <p role="status" className="text-xs text-muted">
               No connected providers with available models.

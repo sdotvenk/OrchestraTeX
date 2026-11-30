@@ -904,16 +904,19 @@ pub async fn agent_create_thread(
     interaction_mode: Option<InteractionMode>,
     runtime_mode: Option<RuntimeMode>,
     title: Option<String>,
+    separate_copy: Option<bool>,
 ) -> Result<AgentThread, String> {
     provider_id.require_enabled()?;
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     if runtime_mode == Some(RuntimeMode::FullAccess) {
         confirm_full_access(&app, &project_path).await?;
     }
+    let _lifecycle = state.lifecycle.write().await;
+    super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
-    let thread = store
+    let mut thread = store
         .create_thread(
-            project_path,
+            project_path.clone(),
             provider_id,
             model,
             reasoning_effort,
@@ -922,6 +925,25 @@ pub async fn agent_create_thread(
             title,
         )
         .await?;
+    if separate_copy.unwrap_or(false) {
+        thread.summary = match worktree::create_worktree_core(
+            None,
+            &store,
+            &state.worktree_locks,
+            &project_path,
+            &thread.summary.id,
+        )
+        .await
+        {
+            Ok(summary) => summary,
+            Err(error) => {
+                store
+                    .delete_thread(&project_path, &thread.summary.id)
+                    .await?;
+                return Err(error);
+            }
+        };
+    }
     let _ = app.emit_to(
         "main",
         "agent-event",
@@ -963,6 +985,13 @@ pub async fn agent_update_thread(
         .await?
         .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
 
+    if archived == Some(false)
+        && store
+            .workspace_root(&project_path, &existing.summary)
+            .is_err()
+    {
+        return Err("This thread’s separate copy is unavailable.".into());
+    }
     if provider_id.is_some() || runtime_mode.is_some() || interaction_mode.is_some() {
         let mut next = existing.summary.clone();
         next.provider_id = provider_id.unwrap_or(next.provider_id);
@@ -1022,7 +1051,7 @@ pub async fn agent_update_thread(
     }
 
     if archived == Some(true) {
-        stop_subtree(&app, &state, &store, &project_path, &thread_id).await?;
+        stop_subtree(&app, &state, &store, &project_path, &thread_id, false).await?;
     }
     if allow_agent_delegation == Some(false) {
         state
@@ -1155,7 +1184,7 @@ pub async fn agent_delete_thread(
     let _lifecycle = state.lifecycle.write().await;
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
-    stop_subtree(&app, &state, &store, &project_path, &thread_id).await?;
+    stop_subtree(&app, &state, &store, &project_path, &thread_id, false).await?;
     store.delete_thread(&project_path, &thread_id).await?;
     let _ = app.emit_to(
         "main",
@@ -2061,7 +2090,15 @@ async fn stop_turn(
             .ok_or("Child thread is unavailable.")?;
         authorization.validate(&app, &store, &summary).await?;
     }
-    stop_subtree(&app, &state, &store, &project_path, &thread_id).await
+    stop_subtree(
+        &app,
+        &state,
+        &store,
+        &project_path,
+        &thread_id,
+        authorization.is_some(),
+    )
+    .await
 }
 
 async fn stop_subtree(
@@ -2070,9 +2107,19 @@ async fn stop_subtree(
     store: &ThreadStore,
     project: &str,
     id: &str,
+    same_checkout_only: bool,
 ) -> Result<(), String> {
     let threads = store.list_threads(project).await?;
-    let subtree = orchestration::subtree(&threads, id);
+    let mut subtree = orchestration::subtree(&threads, id);
+    if same_checkout_only {
+        let workspace = threads
+            .iter()
+            .find(|thread| thread.id == id)
+            .ok_or("Thread is unavailable.")?
+            .workspace_path
+            .as_deref();
+        subtree.retain(|thread| thread.workspace_path.as_deref() == workspace);
+    }
     if subtree.is_empty() {
         return Err("Thread is unavailable.".into());
     }
@@ -2449,6 +2496,7 @@ pub async fn agent_delegate_thread(
     attachments: Option<Vec<AttachmentInput>>,
     display_text: Option<String>,
     display_label: Option<String>,
+    separate_copy: Option<bool>,
 ) -> Result<delegation::ChildResult, String> {
     delegation::delegate_task(
         &app,
@@ -2465,6 +2513,7 @@ pub async fn agent_delegate_thread(
             attachments,
             display_text,
             display_label,
+            separate_copy: separate_copy.unwrap_or(false),
         },
     )
     .await
@@ -2766,4 +2815,100 @@ mod attachment_limit_tests {
                 .is_err()
         );
     }
+}
+
+#[tauri::command]
+pub async fn agent_checkout_storage(
+    app: AppHandle,
+    state: State<'_, AgentManagerState>,
+    project_path: String,
+    thread_id: Option<String>,
+) -> Result<worktree::CheckoutStorage, String> {
+    let project = super::fs::require_open_project(&app.state(), &project_path)?;
+    let store = state.get_store(&app).await?;
+    let thread = match thread_id {
+        Some(id) => store.get_thread_summary(&project, &id).await?,
+        None => None,
+    };
+    Ok(worktree::storage_info(&store, &project, thread.as_ref()).await)
+}
+
+#[tauri::command]
+pub async fn agent_remove_worktree(
+    app: AppHandle,
+    state: State<'_, AgentManagerState>,
+    project_path: String,
+    thread_id: String,
+) -> Result<Option<ThreadSummary>, String> {
+    let project = super::fs::require_open_project(&app.state(), &project_path)?;
+    let store = state.get_store(&app).await?;
+    let original = store
+        .get_thread_summary(&project, &thread_id)
+        .await?
+        .filter(worktree::owns_workspace)
+        .ok_or("Select a thread that owns a separate copy.")?;
+    let dialog = super::util::approval_dialog(
+        &app,
+        "Remove the separate copy and archive its thread?",
+        &[&original.title, original.effective_workspace_path()],
+    )?
+    .title("Remove separate copy")
+    .buttons(tauri_plugin_dialog::MessageDialogButtons::YesNo);
+    if !tokio::task::spawn_blocking(move || dialog.blocking_show())
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(None);
+    }
+    let _lifecycle = state.lifecycle.write().await;
+    super::fs::require_open_project(&app.state(), &project)?;
+    let _policy = state.orchestration.policy.lock().await;
+    let threads = store.list_threads(&project).await?;
+    let thread = threads
+        .iter()
+        .find(|thread| thread.id == thread_id)
+        .filter(|thread| {
+            thread.workspace_path == original.workspace_path && worktree::owns_workspace(thread)
+        })
+        .ok_or("The separate copy changed. Review it again.")?;
+    if orchestration::is_active(&thread.status)
+        || thread.schedule.is_some()
+        || thread.queued_agent_turns > 0
+    {
+        return Err(
+            "Finish active, queued, or scheduled work before removing the separate copy.".into(),
+        );
+    }
+    if threads
+        .iter()
+        .any(|other| other.id != thread_id && other.workspace_path == thread.workspace_path)
+    {
+        return Err("Another thread still uses this separate copy.".into());
+    }
+    let workspace = store.workspace_root(&project, thread)?;
+    if let Some(record) = store.get_thread(&project, &thread_id).await? {
+        kill_thread_provider(&state, &record).await;
+    }
+    state.orchestration.mcp.revoke(&project, &thread_id).await;
+    worktree::remove_finished_copy(
+        std::path::Path::new(&project),
+        &workspace,
+        thread.workspace_branch.as_deref().ok_or("Missing branch")?,
+    )
+    .await?;
+    let thread = store
+        .mutate_thread(&project, &thread_id, |thread| {
+            thread.summary.archived = true;
+            thread.summary.updated_at = now_millis();
+        })
+        .await?
+        .ok_or("Thread is unavailable.")?;
+    let _ = app.emit_to(
+        "main",
+        "agent-event",
+        AgentStreamEvent::ThreadUpdated {
+            thread: thread.summary.clone(),
+        },
+    );
+    Ok(Some(thread.summary))
 }

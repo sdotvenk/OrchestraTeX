@@ -65,6 +65,7 @@ export interface CreateThreadOptions {
   interactionMode?: InteractionMode;
   runtimeMode?: RuntimeMode;
   title?: string;
+  separateCopy?: boolean;
 }
 
 export interface UpdateThreadPatch {
@@ -446,6 +447,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
           interactionMode: opts?.interactionMode ?? settingsRef.current.defaultInteractionMode,
           runtimeMode: opts?.runtimeMode ?? settingsRef.current.defaultRuntimeMode,
           title: opts?.title,
+          separateCopy: opts?.separateCopy,
         }),
       );
       setState((prev) => ({

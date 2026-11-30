@@ -75,6 +75,7 @@ interface AgentPanelProps {
   chatMode?: boolean;
   messageSearchTarget?: MessageSearchTarget | null;
   lineageThreads: ThreadSummary[];
+  onNewThread: (onCreated?: () => void) => void;
   onOpenDelegate?: (onCreated: () => void) => void;
   score?: React.ComponentProps<typeof ChatScore>["score"];
   scoreDock?: HTMLDivElement | null;
@@ -114,6 +115,7 @@ export const AgentPanel = memo(function AgentPanel({
   messageSearchTarget,
   chatMode = false,
   lineageThreads,
+  onNewThread,
   onOpenDelegate,
   score,
   scoreDock,
@@ -560,10 +562,7 @@ export const AgentPanel = memo(function AgentPanel({
               <button
                 type="button"
                 disabled={!projectPath}
-                onClick={() => {
-                  void agent.createThread();
-                  setView("chat");
-                }}
+                onClick={() => onNewThread(() => setView("chat"))}
                 className="size-7 rounded-lg inline-flex items-center justify-center text-muted hover:text-foreground hover:bg-subtle disabled:opacity-40 transition-colors"
                 title="New chat"
                 aria-label="New chat"
@@ -797,8 +796,9 @@ export const AgentPanel = memo(function AgentPanel({
                                     model: source.summary.model ?? undefined,
                                   }),
                               );
-                              const thread = await agent.createThread();
-                              if (thread && seed) setThreadSeed({ id: Date.now(), text: seed });
+                              onNewThread(() => {
+                                if (seed) setThreadSeed({ id: Date.now(), text: seed });
+                              });
                             } finally {
                               setSummarizing(false);
                             }

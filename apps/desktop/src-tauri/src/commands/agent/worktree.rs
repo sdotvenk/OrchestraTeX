@@ -27,8 +27,10 @@ async fn validate_project_dir(project_path: &str) -> Result<PathBuf, String> {
     if project_path.trim().is_empty() {
         return Err("projectPath is required".to_string());
     }
-    let canonical = tokio::fs::canonicalize(project_path)
+    let project = PathBuf::from(project_path);
+    let canonical = tokio::task::spawn_blocking(move || dunce::canonicalize(project))
         .await
+        .map_err(|e| e.to_string())?
         .map_err(|e| format!("Invalid projectPath: {}", e))?;
     let meta = tokio::fs::metadata(&canonical)
         .await
@@ -85,6 +87,15 @@ pub async fn acquire_thread_lock(
     thread_lock.lock_owned().await
 }
 
+pub(super) fn owns_workspace(thread: &ThreadSummary) -> bool {
+    thread.workspace_branch.as_deref() == Some(&format!("orchestratex/{}", thread.id))
+        && thread
+            .workspace_path
+            .as_deref()
+            .and_then(|path| Path::new(path).file_name())
+            == Some(std::ffi::OsStr::new(&thread.id))
+}
+
 pub async fn create_worktree_core(
     app: Option<&AppHandle>,
     store: &ThreadStore,
@@ -102,6 +113,7 @@ pub async fn create_worktree_core(
         .await?
         .ok_or_else(|| format!("Thread not found: {}", thread_id))?;
 
+    thread.summary.provider_id.require_enabled()?;
     if thread.summary.workspace_path.is_some() {
         return Err("Thread already has a worktree".to_string());
     }
@@ -120,8 +132,9 @@ pub async fn create_worktree_core(
 
     // Verify project is a Git repository with at least one commit.
     let root = run_git(&canonical_project, &["rev-parse", "--show-toplevel"]).await?;
-    let root = tokio::fs::canonicalize(root.trim())
+    let root = tokio::task::spawn_blocking(move || dunce::canonicalize(root.trim()))
         .await
+        .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
     if root != canonical_project {
         return Err("Open the Git checkout root to create a worktree".to_string());
@@ -175,7 +188,13 @@ pub async fn create_worktree_core(
         return Err(err);
     }
 
-    let canonical_worktree = match tokio::fs::canonicalize(&worktree_dir).await {
+    let canonical_worktree = match tokio::task::spawn_blocking({
+        let worktree_dir = worktree_dir.clone();
+        move || dunce::canonicalize(worktree_dir)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    {
         Ok(p) => p,
         Err(e) => {
             cleanup_failed_worktree(&canonical_project, &worktree_dir, &branch_name).await;
@@ -254,6 +273,47 @@ mod tests {
             .await
             .expect("git commit");
         assert!(commit.status.success(), "git commit failed");
+    }
+
+    #[tokio::test]
+    async fn worktree_cleanup_refuses_local_files_and_unmerged_commits() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("repo");
+        let copy = temp.path().join("copy");
+        tokio::fs::create_dir(&project).await.unwrap();
+        setup_temp_git_repo(&project).await;
+        let branch = "orchestratex/cleanup";
+        run_git(
+            &project,
+            &["worktree", "add", "-b", branch, copy.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+
+        tokio::fs::write(copy.join("notes.tex"), "local notes")
+            .await
+            .unwrap();
+        assert!(remove_finished_copy(&project, &copy, branch)
+            .await
+            .unwrap_err()
+            .contains("local files"));
+        assert!(copy.join("notes.tex").exists());
+
+        run_git(&copy, &["add", "notes.tex"]).await.unwrap();
+        run_git(&copy, &["commit", "-m", "notes"]).await.unwrap();
+        assert!(remove_finished_copy(&project, &copy, branch)
+            .await
+            .unwrap_err()
+            .contains("commits"));
+        assert!(copy.exists());
+
+        run_git(&project, &["merge", "--ff-only", branch])
+            .await
+            .unwrap();
+        remove_finished_copy(&project, &copy, branch).await.unwrap();
+        assert!(!copy.exists());
+        assert!(project.join("notes.tex").exists());
+        assert!(run_git(&project, &["rev-parse", branch]).await.is_ok());
     }
 
     #[tokio::test]
@@ -345,4 +405,124 @@ mod tests {
 
         let _ = tokio::fs::remove_dir_all(&base).await;
     }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutStorage {
+    estimated_bytes: Option<u64>,
+    free_bytes: Option<u64>,
+    copy_bytes: Option<u64>,
+}
+
+pub(super) async fn storage_info(
+    store: &ThreadStore,
+    project: &str,
+    thread: Option<&ThreadSummary>,
+) -> CheckoutStorage {
+    let estimated_bytes = async {
+        let entries = run_git(Path::new(project), &["ls-tree", "-rlz", "HEAD"])
+            .await
+            .ok()?;
+        Some(
+            entries
+                .split('\0')
+                .filter_map(|entry| {
+                    let (metadata, _) = entry.split_once('\t')?;
+                    metadata.split_whitespace().nth(3)?.parse::<u64>().ok()
+                })
+                .fold(0u64, u64::saturating_add),
+        )
+    };
+    let mut storage = store.worktrees_dir(project);
+    while !tokio::fs::try_exists(&storage).await.unwrap_or(false) && storage.pop() {}
+    let free_bytes = free_bytes(&storage);
+    let copy_bytes = async {
+        let thread = thread.filter(|thread| thread.workspace_path.is_some())?;
+        let path = store.workspace_root(project, thread).ok()?;
+        tokio::task::spawn_blocking(move || {
+            walkdir::WalkDir::new(path)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_file())
+                .filter_map(|entry| entry.metadata().ok())
+                .map(|metadata| metadata.len())
+                .fold(0u64, u64::saturating_add)
+        })
+        .await
+        .ok()
+    };
+    let (estimated_bytes, free_bytes, copy_bytes) =
+        tokio::join!(estimated_bytes, free_bytes, copy_bytes);
+    CheckoutStorage {
+        estimated_bytes,
+        free_bytes,
+        copy_bytes,
+    }
+}
+
+#[cfg(unix)]
+async fn free_bytes(path: &Path) -> Option<u64> {
+    let output = super::super::util::command("df")
+        .arg("-Pk")
+        .arg(path)
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let table = String::from_utf8_lossy(&output.stdout);
+    let blocks: u64 = table
+        .lines()
+        .last()?
+        .split_whitespace()
+        .nth(3)?
+        .parse()
+        .ok()?;
+    blocks.checked_mul(1024)
+}
+
+#[cfg(windows)]
+async fn free_bytes(path: &Path) -> Option<u64> {
+    let output = super::super::util::command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "(New-Object System.IO.DriveInfo ([IO.Path]::GetPathRoot($env:OX_CHECKOUT_STORAGE))).AvailableFreeSpace"])
+        .env("OX_CHECKOUT_STORAGE", path)
+        .output().await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+pub(super) async fn remove_finished_copy(
+    project: &Path,
+    workspace: &Path,
+    branch: &str,
+) -> Result<(), String> {
+    if run_git(workspace, &["branch", "--show-current"]).await? != branch {
+        return Err("The separate copy changed branches.".into());
+    }
+    let status = run_git(
+        workspace,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ],
+    )
+    .await?;
+    if !status.is_empty() {
+        return Err("Save or remove local files in the separate copy before removing it.".into());
+    }
+    let head = run_git(workspace, &["rev-parse", "HEAD"]).await?;
+    run_git(project, &["merge-base", "--is-ancestor", &head, "HEAD"])
+        .await
+        .map_err(|_| "Apply the separate copy’s commits to the main project before removing it.")?;
+    let workspace = workspace.to_str().ok_or("Invalid separate copy path")?;
+    run_git(project, &["worktree", "remove", "--", workspace]).await?;
+    // Keep the branch as a recovery reference.
+    Ok(())
 }

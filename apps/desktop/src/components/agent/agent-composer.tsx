@@ -44,6 +44,7 @@ import { BUILTIN_SLASH_COMMANDS } from "@/lib/agent/use-agent";
 import { useSystemDictation } from "@/lib/dictation/use-system-dictation";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import { attachmentLimitError } from "./attachment-limits";
+import { CheckoutChip, CheckoutChoice } from "./checkout-choice";
 import { ProviderIcon } from "./icons";
 import { fileToAttachmentInput, flattenFileNodes } from "./utils";
 
@@ -1240,7 +1241,14 @@ export function AgentComposer({
                 <span className="shrink-0">{destination.reasoningEffort}</span>
               )
             )}
-            <span className="shrink-0 text-muted">New subthread</span>
+            <CheckoutChoice
+              key={activeThread?.summary.id}
+              projectPath={projectPath}
+              parent={activeThread?.summary}
+              separate={Boolean(destination.separateCopy)}
+              onChange={(separateCopy) => setDestination({ ...destination, separateCopy })}
+              compact
+            />
             <button
               type="button"
               aria-label="Remove delegation destination"
@@ -1418,6 +1426,11 @@ export function AgentComposer({
               </span>
               <CaretDown className="size-2.5 opacity-75 shrink-0" aria-hidden="true" />
             </button>
+            {projectPath && (
+              <CheckoutChip
+                separate={Boolean(destination?.separateCopy || activeThread?.summary.workspacePath)}
+              />
+            )}
             {isRunning && activeThread ? (
               <div className="flex items-center gap-1.5 shrink-0">
                 <button

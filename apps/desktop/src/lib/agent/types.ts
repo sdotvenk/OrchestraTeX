@@ -363,6 +363,7 @@ export interface MessageDisplay {
 }
 
 export interface DelegateDestination {
+  separateCopy?: boolean;
   providerId: string;
   model: string;
   reasoningEffort: string;

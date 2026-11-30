@@ -20,6 +20,7 @@ pub struct DelegateTask {
     pub attachments: Option<Vec<AttachmentInput>>,
     pub display_text: Option<String>,
     pub display_label: Option<String>,
+    pub separate_copy: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -151,6 +152,9 @@ async fn delegate(
     let generation = state
         .lifecycle_generation
         .load(std::sync::atomic::Ordering::Relaxed);
+    if task.separate_copy && (session.is_some() || approved_settings.workspace_path.is_some()) {
+        return Err("A separate copy can only be requested from the main project.".into());
+    }
     let requested_runtime = task.runtime_mode.unwrap_or(approved_settings.runtime_mode);
     let mut requested = approved_settings.clone();
     requested.provider_id = task.provider_id;
@@ -160,7 +164,9 @@ async fn delegate(
         .unwrap_or(approved_settings.interaction_mode);
     validate_child_settings(&approved_settings, &requested)?;
 
-    if requires_provider_approval(&approved_settings, &task, session.is_some()) {
+    if task.separate_copy
+        || requires_provider_approval(&approved_settings, &task, session.is_some())
+    {
         let _approval = state
             .orchestration
             .provider_approval
@@ -186,7 +192,11 @@ async fn delegate(
                 &model,
                 &effort,
                 &access,
-                approved_settings.effective_workspace_path(),
+                if task.separate_copy {
+                    "Checkout: Separate copy"
+                } else {
+                    approved_settings.effective_workspace_path()
+                },
             ],
         )?
         .title("Approve delegated provider")
@@ -256,7 +266,7 @@ async fn delegate(
         return Err("A child thread cannot have more access than its parent.".to_string());
     }
 
-    let summary = store
+    let mut summary = store
         .create_thread_with_status(
             project_path.clone(),
             task.provider_id,
@@ -270,6 +280,23 @@ async fn delegate(
         )
         .await?
         .summary;
+    if task.separate_copy {
+        summary = match worktree::create_worktree_core(
+            None,
+            &store,
+            &state.worktree_locks,
+            &project_path,
+            &summary.id,
+        )
+        .await
+        {
+            Ok(summary) => summary,
+            Err(error) => {
+                store.delete_thread(&project_path, &summary.id).await?;
+                return Err(error);
+            }
+        };
+    }
     drop(parent_guard);
     drop(policy);
 
@@ -370,6 +397,7 @@ mod tests {
             attachments: None,
             display_text: None,
             display_label: None,
+            separate_copy: false,
         };
         assert!(!requires_provider_approval(&parent, &task, true));
         task.reasoning_effort = Some("high".into());

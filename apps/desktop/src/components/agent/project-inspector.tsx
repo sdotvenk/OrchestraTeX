@@ -4,6 +4,7 @@ import type { GitStatus } from "@orchestratex/shared";
 import { invoke } from "@tauri-apps/api/core";
 import { type FormEvent, type ReactNode, useState } from "react";
 import type { AgentProviderId } from "@/lib/agent/types";
+import { CheckoutChip, formatSize, useCheckoutStorage } from "./checkout-choice";
 import { ProviderIcon } from "./icons";
 import {
   type BranchPullRequest,
@@ -51,6 +52,7 @@ export interface ProjectInspectorProps {
   onSchedule?: (input: ScheduleThreadInput) => Promise<void> | void;
   onCreateWorktree?: () => Promise<void>;
   onCancelSchedule?: () => Promise<void>;
+  onRemoveWorktree?: () => Promise<void>;
   onMergeWorktree?: () => Promise<void>;
   lastBuild?: {
     mainFile?: string | null;
@@ -112,6 +114,7 @@ export function ProjectInspector({
   onSchedule,
   onCreateWorktree,
   onCancelSchedule,
+  onRemoveWorktree,
   onMergeWorktree,
   lastBuild,
   fileVoiceByPath,
@@ -131,6 +134,10 @@ export function ProjectInspector({
   const [submitting, setSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [checkoutPending, setCheckoutPending] = useState(false);
+  const copyBytes = useCheckoutStorage(
+    workspacePath && tab === "project" ? projectPath : undefined,
+    activeThread?.id,
+  )?.copyBytes;
 
   const runCheckoutAction = async (action: () => Promise<void>) => {
     setCheckoutError(null);
@@ -247,7 +254,10 @@ export function ProjectInspector({
         <div className="flex-1 space-y-2 overflow-y-auto pr-0.5">
           <section className="rounded-xl border border-[var(--border)] bg-[var(--panel)] p-3">
             <div className="flex items-center gap-2">
-              <span className="text-[12.5px] font-medium">Checkout</span>
+              <CheckoutChip separate={Boolean(workspacePath)} />
+              {workspacePath && copyBytes != null && (
+                <span className="shrink-0 text-[11px] text-muted">{formatSize(copyBytes)}</span>
+              )}
               {!isWritable && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[var(--warn)] bg-[var(--warn-bg)] px-1.5 py-0.5 text-[10.5px] text-[var(--warn)]">
                   <svg
@@ -373,9 +383,9 @@ export function ProjectInspector({
                 )}
               </div>
             )}
-            {(onCreateWorktree || onMergeWorktree) && (
+            {(onCreateWorktree || onMergeWorktree || onRemoveWorktree) && (
               <details className="mt-2 text-xs">
-                <summary className="cursor-pointer font-medium">Branch actions</summary>
+                <summary className="cursor-pointer font-medium">Checkout actions</summary>
                 <div className="flex flex-wrap items-center gap-2">
                   {onCreateWorktree && (
                     <button
@@ -384,7 +394,17 @@ export function ProjectInspector({
                       disabled={checkoutPending}
                       onClick={() => void runCheckoutAction(onCreateWorktree)}
                     >
-                      Create isolated workspace
+                      Create separate copy
+                    </button>
+                  )}
+                  {onRemoveWorktree && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm mt-2"
+                      disabled={checkoutPending}
+                      onClick={() => void runCheckoutAction(onRemoveWorktree)}
+                    >
+                      Remove separate copy
                     </button>
                   )}
                   {onMergeWorktree && (
@@ -394,7 +414,7 @@ export function ProjectInspector({
                       disabled={checkoutPending}
                       onClick={() => void runCheckoutAction(onMergeWorktree)}
                     >
-                      Merge thread changes
+                      Review changes for main project
                     </button>
                   )}
                 </div>
