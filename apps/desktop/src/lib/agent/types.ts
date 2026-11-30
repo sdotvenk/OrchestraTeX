@@ -376,12 +376,23 @@ export interface DelegateDestination {
   reasoningEffort: string;
 }
 
+export interface QueuedTarget {
+  id: string;
+  providerId: AgentProviderId;
+  workspace: string;
+  model: string | null;
+  reasoningEffort: string | null;
+}
+
 export interface QueueMessageOptions extends MessageDisplay {
   destination?: Readonly<DelegateDestination>;
+  target?: QueuedTarget;
 }
 
 export interface QueuedMessage {
   readonly destination?: Readonly<DelegateDestination>;
+  readonly target?: Readonly<QueuedTarget>;
+  error?: string;
   id: string;
   threadId: string;
   content: string;

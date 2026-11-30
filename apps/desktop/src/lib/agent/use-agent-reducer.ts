@@ -453,6 +453,7 @@ export function enqueueThreadMessage(
     content,
     attachments: attachments.map((attachment) => ({ ...attachment })),
     destination: opts?.destination ? { ...opts.destination } : undefined,
+    target: opts?.target ? { ...opts.target } : undefined,
     createdAt: Date.now(),
     displayText: opts?.displayText ?? null,
     displayLabel: opts?.displayLabel ?? null,
@@ -492,7 +493,9 @@ export function updateQueuedThreadMessage(
     ...state,
     queuesByThread: {
       ...state.queuesByThread,
-      [threadId]: existing.map((q) => (q.id === queueId ? { ...q, content } : q)),
+      [threadId]: existing.map((q) =>
+        q.id === queueId ? { ...q, content, displayText: null, error: undefined } : q,
+      ),
     },
   };
 }

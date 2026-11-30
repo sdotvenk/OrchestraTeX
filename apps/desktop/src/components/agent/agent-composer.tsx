@@ -107,9 +107,13 @@ interface AgentComposerProps {
     content: string,
     attachments?: AttachmentInput[],
     opts?: QueueMessageOptions,
+  ) => Promise<void>;
+  onChangeQueue: (
+    threadId: string,
+    queueId: string,
+    action: "remove" | "edit" | "up" | "retry",
+    content?: string,
   ) => void;
-  onRemoveQueuedMessage: (threadId: string, queueId: string) => void;
-  onSteerQueuedMessage: (threadId: string, item: QueuedMessage) => Promise<void>;
   onSteerActiveTurn: (
     threadId: string,
     content: string,
@@ -182,8 +186,7 @@ export function AgentComposer({
   onSendMessage,
   onQueueMessage,
   onDelegateMessage,
-  onRemoveQueuedMessage,
-  onSteerQueuedMessage,
+  onChangeQueue,
   onSteerActiveTurn,
   onInterruptTurn,
   onChangeProvider,
@@ -604,7 +607,7 @@ export function AgentComposer({
         if (destination) {
           if (!activeThread) throw new Error("Open an active thread to delegate.");
           if (isRunning) {
-            onQueueMessage(activeThread.summary.id, composedContent, currentAtts, {
+            await onQueueMessage(activeThread.summary.id, composedContent, currentAtts, {
               ...displayOpts,
               destination,
             });
@@ -632,17 +635,22 @@ export function AgentComposer({
         }
 
         if (mode === "queue" && activeThread) {
-          onQueueMessage(activeThread.summary.id, composedContent, currentAtts, displayOpts);
+          await onQueueMessage(activeThread.summary.id, composedContent, currentAtts, displayOpts);
           return;
         }
 
         await onSendMessage(composedContent, currentAtts, displayOpts);
       } catch (err) {
-        if (destination) {
+        const queueing = mode === "queue" || (mode === "auto" && isRunning);
+        if (destination || queueing) {
           setDelegateError(err instanceof Error ? err.message : String(err));
           setDestination((current) => current ?? destination);
         }
-        if (destination || (err instanceof Error && err.name === "ThreadModeUpdateError")) {
+        if (
+          destination ||
+          queueing ||
+          (err instanceof Error && err.name === "ThreadModeUpdateError")
+        ) {
           setText((curr) => curr || savedText);
           setFigureKind((curr) => curr ?? savedFigureKind);
           setAttachments((curr) => (curr.length > 0 ? curr : savedAttachments));
@@ -1102,81 +1110,6 @@ export function AgentComposer({
         </div>
       )}
 
-      {/* Queued Messages Strip */}
-      {queuedMessages.length > 0 && activeThread && (
-        <div className="space-y-1">
-          {queuedMessages.map((q) => (
-            <div key={q.id} className="flex items-center gap-2 px-1 pb-2 text-[12px] text-muted">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-foreground-strong shrink-0">
-                Queued
-              </span>
-              {q.destination && (
-                <span
-                  className="max-w-[30%] shrink-0 truncate text-accent"
-                  title={`New subthread · ${q.destination.providerId} · ${q.destination.model} · ${q.destination.reasoningEffort}`}
-                >
-                  New subthread
-                </span>
-              )}
-              <span className="truncate flex-1">
-                {q.displayText
-                  ? q.displayLabel
-                    ? `${q.displayLabel}: ${q.displayText}`
-                    : q.displayText
-                  : q.content || `${q.attachments.length} attachment(s)`}
-              </span>
-              <div className="ml-auto flex items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void onSteerQueuedMessage(activeThread.summary.id, q)}
-                  className="hover:text-foreground transition-colors"
-                >
-                  Send now
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onRemoveQueuedMessage(activeThread.summary.id, q.id);
-                    setText(q.content);
-                    setCursor(q.content.length);
-                    setDestination(q.destination ?? null);
-                    setMentionChoice(null);
-                    setActivePopoverIdx(0);
-                    if (q.attachments.length > 0) {
-                      setAttachments((prev) => [
-                        ...prev,
-                        ...q.attachments.map((input, idx) => ({
-                          id: `requeue-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
-                          input,
-                        })),
-                      ]);
-                    }
-                    requestAnimationFrame(() => {
-                      adjustTextareaHeight();
-                      textareaRef.current?.focus();
-                    });
-                  }}
-                  className="hover:text-foreground transition-colors"
-                  title="Edit queued message"
-                  aria-label="Edit queued message"
-                >
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRemoveQueuedMessage(activeThread.summary.id, q.id)}
-                  className="hover:text-foreground transition-colors"
-                  title="Remove from queue"
-                  aria-label="Remove from queue"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
       {/* Raised Rounded Composer Card */}
       <div
         className={`rounded-[12px] border-[1.5px] border-[var(--composer-border)] bg-[var(--composer-bg)] shadow-[var(--composer-shadow)] px-3 pt-2.5 pb-2 transition-colors ${
@@ -1546,6 +1479,17 @@ export function AgentComposer({
                 >
                   <Stop className="size-3" weight="fill" aria-hidden="true" />
                 </button>
+                {providerObj?.supportsSteer && !destination && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!canSend}
+                    onClick={() => void handleSubmit("queue")}
+                    title="Send after the running turn"
+                  >
+                    Queue
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={!canSend}
@@ -1555,8 +1499,8 @@ export function AgentComposer({
                     destination
                       ? "Queue delegation"
                       : providerObj?.supportsSteer
-                        ? "Send instructions"
-                        : "Queue message"
+                        ? "Codex adds instructions to the running turn"
+                        : "Claude sends this after the running turn"
                   }
                   aria-label={
                     destination
@@ -1600,6 +1544,83 @@ export function AgentComposer({
         <span>/ command</span>
         <span>⇧↵ newline</span>
       </div>
+
+      {queuedMessages.length > 0 && activeThread && (
+        <ul aria-label="Queued messages" className="mt-1 max-h-32 space-y-1 overflow-y-auto">
+          {queuedMessages.map((item, index) => (
+            <li
+              key={item.id}
+              className="flex h-8 min-w-0 items-center gap-1 rounded-lg border border-border bg-panel px-2 text-xs"
+            >
+              <span
+                className="shrink-0 text-muted"
+                title={
+                  item.error ??
+                  [
+                    item.destination ? "New subthread" : item.target?.workspace,
+                    item.destination?.model ?? item.target?.model,
+                    item.attachments.length ? `${item.attachments.length} attachments` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                }
+              >
+                {item.error ? "Send failed" : item.destination ? "Queued subthread" : "Queued"}
+              </span>
+              <input
+                className="min-w-0 flex-1 truncate bg-transparent px-1 text-foreground"
+                aria-label="Edit queued message"
+                title="Edit queued message"
+                key={item.content}
+                defaultValue={item.content}
+                onBlur={(event) => {
+                  const content = event.currentTarget.value;
+                  if (content !== item.content && (content.trim() || item.attachments.length)) {
+                    onChangeQueue(activeThread.summary.id, item.id, "edit", content);
+                  } else {
+                    event.currentTarget.value = item.content;
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                  if (event.key === "Escape") {
+                    event.currentTarget.value = item.content;
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+              {item.error && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => onChangeQueue(activeThread.summary.id, item.id, "retry")}
+                >
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={index === 0}
+                aria-label="Move queued message up"
+                title="Move up"
+                onClick={() => onChangeQueue(activeThread.summary.id, item.id, "up")}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                aria-label="Remove queued message"
+                title="Remove"
+                onClick={() => onChangeQueue(activeThread.summary.id, item.id, "remove")}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
 
       {/* Image Lightbox Preview */}
       {lightboxImage?.input.dataUrl && (

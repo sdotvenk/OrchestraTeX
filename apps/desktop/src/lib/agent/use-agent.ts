@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { approvedFirstTurnPrompt, projectInstructionsPrompt } from "@/lib/memory";
 import { type DelegateDraft, type DelegateResult, validateDelegateTask } from "./delegate-task";
+import { readThreadQueues, type ThreadQueues } from "./queue-storage";
 import type {
   AgentProviderId,
   AgentSettings,
@@ -15,7 +16,7 @@ import type {
   InteractionResponse,
   MessageDisplay,
   ProviderStatus,
-  QueuedMessage,
+  QueuedTarget,
   QueueMessageOptions,
   RateLimitsSnapshot,
   RuntimeMode,
@@ -134,7 +135,27 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
 
   const pendingDeltasRef = useRef<Map<string, BufferedDelta>>(new Map());
   const rafIdRef = useRef<number | null>(null);
-  const dispatchingQueueIdsRef = useRef<Set<string>>(new Set());
+  const dispatchingQueueThreads = useRef(new Set<string>());
+  const [queuesProject, setQueuesProject] = useState<string | null>(null);
+
+  const saveQueues = useCallback(
+    async (project: string, update?: (queues: ThreadQueues) => ThreadQueues) => {
+      const queues = await readThreadQueues(project, update);
+      if (project === projectPathRef.current) {
+        setState((previous) => ({ ...previous, queuesByThread: queues }));
+        setQueuesProject(project);
+      }
+    },
+    [],
+  );
+
+  const showQueueError = useCallback((error: unknown) => {
+    setState((previous) => ({ ...previous, error: String(error) }));
+  }, []);
+
+  useEffect(() => {
+    if (projectPath) void saveQueues(projectPath).catch(showQueueError);
+  }, [projectPath, saveQueues, showQueueError]);
   const threadLoadGeneration = useRef(0);
 
   const drainPendingDeltas = useCallback((): BufferedDelta[] => {
@@ -500,14 +521,14 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       });
       const remaining = stateRef.current.threads.filter((t) => t.id !== threadId);
       const wasActive = stateRef.current.activeThread?.summary.id === threadId;
+      await saveQueues(targetProject, ({ [threadId]: _removed, ...remaining }) => remaining).catch(
+        showQueueError,
+      );
       setState((prev) => {
-        const nextQueues = { ...prev.queuesByThread };
-        delete nextQueues[threadId];
         return {
           ...prev,
           threads: prev.threads.filter((t) => t.id !== threadId),
           activeThread: wasActive ? null : prev.activeThread,
-          queuesByThread: nextQueues,
         };
       });
       if (wasActive) {
@@ -517,7 +538,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
         }
       }
     },
-    [loadThread],
+    [loadThread, saveQueues, showQueueError],
   );
 
   const forkThread = useCallback(async (threadId: string): Promise<AgentThread | null> => {
@@ -583,6 +604,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       draft: DelegateDraft,
       attachments: AttachmentInput[] = [],
       display?: MessageDisplay,
+      queue?: QueuedTarget,
     ) => {
       const project = projectPathRef.current;
       if (parent.projectPath !== project) throw new Error("Open a parent thread in this project.");
@@ -598,6 +620,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
         throw new Error("The project changed before sending.");
       const child = await invoke<DelegateResult>("agent_delegate_thread", {
         ...target,
+        queue,
         brief,
         attachments: attachments.length ? attachments : undefined,
         displayText: display?.displayText ?? (brief !== prompt ? prompt : undefined),
@@ -610,32 +633,80 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
   );
 
   const queueMessage = useCallback(
-    (
+    async (
       threadId: string,
       content: string,
       attachments: AttachmentInput[] = [],
       opts?: QueueMessageOptions,
     ) => {
-      const trimmed = content.trim();
-      if (!trimmed && attachments.length === 0) return;
-      const id = `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const snapshot = opts && {
-        ...opts,
-        destination: opts.destination && { ...opts.destination },
+      if (!content.trim() && attachments.length === 0) return;
+      const project = projectPathRef.current;
+      const { activeThread, threads } = stateRef.current;
+      const thread =
+        activeThread?.summary.id === threadId
+          ? activeThread.summary
+          : threads.find((item) => item.id === threadId);
+      if (!project || thread?.projectPath !== project)
+        throw new Error("Open a thread to queue a message.");
+      const destination = opts?.destination && { ...opts.destination };
+      const target = {
+        id: crypto.randomUUID(),
+        providerId: thread.providerId,
+        workspace: thread.workspacePath ?? project,
+        model: thread.model ?? null,
+        reasoningEffort: thread.reasoningEffort ?? null,
       };
-      const images = attachments.map((attachment) => ({ ...attachment }));
-      setState((prev) => enqueueThreadMessage(prev, threadId, content, images, id, snapshot));
+      const inputs = attachments.map((attachment) => ({ ...attachment }));
+      const snapshot = inputs.some((input) => input.filePath)
+        ? await invoke<AttachmentInput[]>("agent_snapshot_attachments", {
+            projectPath: project,
+            providerId: destination?.providerId ?? target.providerId,
+            attachments: inputs,
+          })
+        : inputs;
+      await saveQueues(
+        project,
+        (queuesByThread) =>
+          enqueueThreadMessage(
+            { ...createInitialAgentState(), queuesByThread },
+            threadId,
+            content,
+            snapshot,
+            target.id,
+            { ...opts, destination, target },
+          ).queuesByThread,
+      );
     },
-    [],
+    [saveQueues],
   );
 
-  const removeQueuedMessage = useCallback((threadId: string, queueId: string) => {
-    setState((prev) => removeQueuedThreadMessage(prev, threadId, queueId));
-  }, []);
-
-  const updateQueuedMessage = useCallback((threadId: string, queueId: string, content: string) => {
-    setState((prev) => updateQueuedThreadMessage(prev, threadId, queueId, content));
-  }, []);
+  const changeQueue = useCallback(
+    (
+      threadId: string,
+      queueId: string,
+      action: "remove" | "edit" | "up" | "retry",
+      content = "",
+    ) => {
+      const project = projectPathRef.current;
+      if (!project || dispatchingQueueThreads.current.has(threadId)) return;
+      void saveQueues(project, (queuesByThread) => {
+        const state = { ...createInitialAgentState(), queuesByThread };
+        if (action === "remove")
+          return removeQueuedThreadMessage(state, threadId, queueId).queuesByThread;
+        if (action === "edit")
+          return updateQueuedThreadMessage(state, threadId, queueId, content).queuesByThread;
+        const items = [...(queuesByThread[threadId] ?? [])];
+        const index = items.findIndex((item) => item.id === queueId);
+        const item = items[index];
+        if (!item) return queuesByThread;
+        const previous = items[index - 1];
+        if (action === "up" && previous) [items[index - 1], items[index]] = [item, previous];
+        if (action === "retry") items[index] = { ...item, error: undefined };
+        return { ...queuesByThread, [threadId]: items };
+      }).catch(showQueueError);
+    },
+    [saveQueues, showQueueError],
+  );
 
   const steerTurn = useCallback(
     async (
@@ -666,7 +737,12 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       threadId: string,
       content: string,
       attachments: AttachmentInput[] = [],
-      opts?: { displayText?: string; displayLabel?: string; reviewMessageId?: string },
+      opts?: {
+        displayText?: string;
+        displayLabel?: string;
+        reviewMessageId?: string;
+        queue?: QueuedTarget;
+      },
     ) => {
       const targetProject = projectPathRef.current;
       if (!targetProject) return;
@@ -681,6 +757,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
           threadId,
           content: outgoing,
           reviewMessageId: opts?.reviewMessageId,
+          queue: opts?.queue,
           attachments: attachments.length > 0 ? attachments : undefined,
           displayText: opts?.displayText ?? (outgoing !== content ? content : undefined),
           displayLabel: opts?.displayLabel,
@@ -704,76 +781,6 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       }
     },
     [],
-  );
-
-  const dispatchQueuedDelegation = useCallback(
-    async (item: QueuedMessage) => {
-      if (!item.destination) return;
-      const project = projectPathRef.current;
-      const { activeThread, threads } = stateRef.current;
-      const parent =
-        activeThread?.summary.id === item.threadId
-          ? activeThread.summary
-          : threads.find((thread) => thread.id === item.threadId);
-      try {
-        if (!parent) throw new Error("Open an active thread to delegate.");
-        const child = await delegateMessage(
-          parent,
-          { ...item.destination, prompt: item.content, title: "" },
-          item.attachments,
-          {
-            displayText: item.displayText ?? undefined,
-            displayLabel: item.displayLabel ?? undefined,
-          },
-        );
-        if (child.dispatchError) throw new Error(child.dispatchError);
-      } catch (error) {
-        if (
-          projectPathRef.current === project &&
-          stateRef.current.activeThread?.summary.id === item.threadId
-        ) {
-          setState((previous) => ({
-            ...previous,
-            error: error instanceof Error ? error.message : String(error),
-          }));
-        }
-      }
-    },
-    [delegateMessage],
-  );
-
-  const steerQueuedMessage = useCallback(
-    async (threadId: string, item: QueuedMessage) => {
-      if (threadId !== item.threadId || dispatchingQueueIdsRef.current.has(item.id)) return;
-      dispatchingQueueIdsRef.current.add(item.id);
-      setState((prev) => removeQueuedThreadMessage(prev, threadId, item.id));
-      try {
-        if (item.destination) {
-          await dispatchQueuedDelegation(item);
-          return;
-        }
-        const threadSummary =
-          stateRef.current.activeThread?.summary.id === threadId
-            ? stateRef.current.activeThread.summary
-            : stateRef.current.threads.find((t) => t.id === threadId);
-        const provider = threadSummary
-          ? stateRef.current.providers.find((p) => p.id === threadSummary.providerId)
-          : undefined;
-        const displayOpts = {
-          displayText: item.displayText ?? undefined,
-          displayLabel: item.displayLabel ?? undefined,
-        };
-        if (provider?.supportsSteer) {
-          await steerTurn(threadId, item.content, item.attachments, displayOpts);
-        } else {
-          await interruptTurn(threadId);
-          await dispatchMessageToThread(threadId, item.content, item.attachments, displayOpts);
-        }
-      } finally {
-        dispatchingQueueIdsRef.current.delete(item.id);
-      }
-    },
-    [dispatchMessageToThread, dispatchQueuedDelegation, interruptTurn, steerTurn],
   );
 
   const sendMessage = useCallback(
@@ -875,7 +882,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       // If this thread is currently mid-turn, queue rather than failing
       if (thread.summary.status === "running" || thread.summary.status === "waiting_input") {
         if (opts?.requireIdle) throw new Error("This thread already has a turn in progress");
-        queueMessage(thread.summary.id, finalText, attachments, {
+        await queueMessage(thread.summary.id, finalText, attachments, {
           displayText: opts?.displayText,
           displayLabel: opts?.displayLabel,
         });
@@ -905,40 +912,67 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
     ],
   );
 
-  // Auto-dispatch next queued message when active thread returns to idle
-  const activeId = state.activeThread?.summary.id;
-  const activeStatus = state.activeThread?.summary.status;
-  const hasPendingInteraction = Boolean(state.activeThread?.pendingInteraction);
-  const activeQueue = activeId ? (state.queuesByThread[activeId] ?? []) : [];
-
   useEffect(() => {
-    if (!activeId || activeStatus !== "idle" || hasPendingInteraction) return;
-    const nextItem = activeQueue[0];
-    if (!nextItem) return;
-    if (dispatchingQueueIdsRef.current.has(nextItem.id)) return;
-
-    dispatchingQueueIdsRef.current.add(nextItem.id);
-    setState((prev) => removeQueuedThreadMessage(prev, activeId, nextItem.id));
-    const dispatch = nextItem.destination
-      ? dispatchQueuedDelegation(nextItem)
-      : dispatchMessageToThread(nextItem.threadId, nextItem.content, nextItem.attachments, {
-          displayText: nextItem.displayText ?? undefined,
-          displayLabel: nextItem.displayLabel ?? undefined,
-        });
-    void dispatch
-      .catch(() => {
-        // The dispatch handler surfaces the error on the thread.
-      })
-      .finally(() => {
-        dispatchingQueueIdsRef.current.delete(nextItem.id);
-      });
+    if (!projectPath || queuesProject !== projectPath) return;
+    for (const thread of state.threads) {
+      if (
+        thread.projectPath !== projectPath ||
+        thread.archived ||
+        !["idle", "error"].includes(thread.status)
+      )
+        continue;
+      if (dispatchingQueueThreads.current.has(thread.id)) continue;
+      const item = state.queuesByThread[thread.id]?.[0];
+      if (!item?.target || item.error) continue;
+      if (item.destination && state.providers.length === 0) continue;
+      dispatchingQueueThreads.current.add(thread.id);
+      const target = item.target;
+      const display = {
+        displayText: item.displayText ?? undefined,
+        displayLabel: item.displayLabel ?? undefined,
+      };
+      void (async () => {
+        let failure: string | undefined;
+        try {
+          if (item.destination) {
+            await delegateMessage(
+              thread,
+              { ...item.destination, prompt: item.content, title: "" },
+              item.attachments,
+              display,
+              target,
+            );
+          } else {
+            await dispatchMessageToThread(thread.id, item.content, item.attachments, {
+              ...display,
+              queue: target,
+            });
+          }
+        } catch (error) {
+          failure = error instanceof Error ? error.message : String(error);
+        }
+        try {
+          await saveQueues(projectPath, (queues) => ({
+            ...queues,
+            [thread.id]: (queues[thread.id] ?? []).flatMap((queued) =>
+              queued.id !== item.id ? [queued] : failure ? [{ ...queued, error: failure }] : [],
+            ),
+          }));
+        } finally {
+          dispatchingQueueThreads.current.delete(thread.id);
+        }
+      })().catch(showQueueError);
+    }
   }, [
-    activeId,
-    activeQueue,
-    activeStatus,
+    projectPath,
+    queuesProject,
+    state.providers.length,
+    state.threads,
+    state.queuesByThread,
+    delegateMessage,
     dispatchMessageToThread,
-    dispatchQueuedDelegation,
-    hasPendingInteraction,
+    saveQueues,
+    showQueueError,
   ]);
 
   const runOneShotPrompt = useCallback(
@@ -1006,7 +1040,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       activeThread: state.activeThread,
       activeProviderStatus,
       availableSlashCommands,
-      queuesByThread: state.queuesByThread,
+      queuesByThread: queuesProject === projectPath ? state.queuesByThread : {},
       providerLogs: state.providerLogs,
       loadingProviders: state.loadingProviders,
       loadingThreads: state.loadingThreads,
@@ -1032,9 +1066,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       interruptTurn,
       respondInteraction,
       queueMessage,
-      removeQueuedMessage,
-      updateQueuedMessage,
-      steerQueuedMessage,
+      changeQueue,
       runOneShotPrompt,
     }),
     [
@@ -1045,6 +1077,8 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       activeProviderStatus,
       availableSlashCommands,
       state.queuesByThread,
+      queuesProject,
+      projectPath,
       state.providerLogs,
       state.loadingProviders,
       state.loadingThreads,
@@ -1069,9 +1103,7 @@ export function useAgent({ projectPath, settings, onOpenUsage }: UseAgentOptions
       interruptTurn,
       respondInteraction,
       queueMessage,
-      removeQueuedMessage,
-      updateQueuedMessage,
-      steerQueuedMessage,
+      changeQueue,
       runOneShotPrompt,
     ],
   );

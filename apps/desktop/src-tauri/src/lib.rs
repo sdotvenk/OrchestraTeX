@@ -164,6 +164,7 @@ pub fn run() {
             commands::agent::agent_delete_thread,
             commands::agent::agent_fork_thread,
             commands::agent::agent_send_message,
+            commands::agent::agent_snapshot_attachments,
             commands::agent::agent_steer_turn,
             commands::agent::agent_interrupt_turn,
             commands::agent::agent_compact_thread,

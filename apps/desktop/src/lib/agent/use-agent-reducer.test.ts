@@ -220,6 +220,40 @@ describe("use-agent-reducer", () => {
     expect(state.queuesByThread["thread-1"]?.map((q) => q.id)).toEqual(["q-2"]);
   });
 
+  it("preserves queued routing and attachment bytes across serialization and edits", () => {
+    const target = {
+      id: "queue-id",
+      providerId: "codex" as const,
+      workspace: "/paper/copy",
+      model: "original",
+      reasoningEffort: "high",
+    };
+    const attachment = { filename: "notes.tex", mime: "application/x-tex", dataUrl: "original" };
+    const state = enqueueThreadMessage(
+      createInitialAgentState(),
+      "thread-1",
+      "Draft",
+      [attachment],
+      target.id,
+      { target },
+    );
+    target.model = "changed";
+    attachment.dataUrl = "replaced";
+    const restored: typeof state.queuesByThread = JSON.parse(JSON.stringify(state.queuesByThread));
+    const edited = updateQueuedThreadMessage(
+      { ...state, queuesByThread: restored },
+      "thread-1",
+      target.id,
+      "Edited",
+    );
+    expect(edited.queuesByThread["thread-1"]?.[0]).toMatchObject({
+      id: target.id,
+      content: "Edited",
+      target: { model: "original", workspace: "/paper/copy" },
+      attachments: [{ dataUrl: "original" }],
+    });
+  });
+
   it("normalizes partial thread payloads missing tasks, messages, or parts", () => {
     const partial = {
       summary: makeSummary(),

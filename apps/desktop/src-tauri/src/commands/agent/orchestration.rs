@@ -946,6 +946,7 @@ async fn dispatch(
                     display_text: None,
                     display_label: None,
                     separate_copy: false,
+                    queue: None,
                 },
             )
             .await?;

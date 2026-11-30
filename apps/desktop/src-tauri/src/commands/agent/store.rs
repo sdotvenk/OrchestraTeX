@@ -622,6 +622,7 @@ impl ThreadStore {
             title,
             parent,
             "idle",
+            None,
         )
         .await
     }
@@ -638,12 +639,13 @@ impl ThreadStore {
         title: Option<String>,
         parent: Option<&ThreadSummary>,
         status: &str,
+        id: Option<uuid::Uuid>,
     ) -> Result<AgentThread, String> {
         let now = now_millis();
         let thread = AgentThread {
             full_access_approved: runtime_mode == RuntimeMode::FullAccess,
             summary: ThreadSummary {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: id.unwrap_or_else(uuid::Uuid::new_v4).to_string(),
                 project_path,
                 title: title.unwrap_or_else(|| "New Chat".to_string()),
                 provider_id,

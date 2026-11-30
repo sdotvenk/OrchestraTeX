@@ -21,6 +21,7 @@ pub struct DelegateTask {
     pub display_text: Option<String>,
     pub display_label: Option<String>,
     pub separate_copy: bool,
+    pub queue: Option<super::QueuedTarget>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -145,6 +146,24 @@ async fn delegate(
     let state = app.state::<AgentManagerState>();
     task.provider_id.require_enabled()?;
     let store = state.get_store(app).await?;
+    let queue_id = task.queue.as_ref().map(super::QueuedTarget::message_id).transpose()?;
+    let queued_child = || async {
+        let Some(id) = queue_id else { return Ok(None) };
+        let Some(summary) = store.get_thread_summary(&project_path, &id.to_string()).await? else {
+            return Ok(None);
+        };
+        if summary.parent_thread_id.as_deref() != Some(task.parent_thread_id.as_str()) {
+            return Err("Queue identifier already belongs to another thread.".to_string());
+        }
+        Ok::<_, String>(Some(ChildResult {
+            status: ChildStatus::from(&summary),
+            summary,
+            dispatch_error: None,
+        }))
+    };
+    if let Some(child) = queued_child().await? {
+        return Ok(child);
+    }
     let approved_settings = store
         .get_thread_summary(&project_path, &task.parent_thread_id)
         .await?
@@ -225,6 +244,9 @@ async fn delegate(
         return Err("The delegation was interrupted. Try again from the open thread.".into());
     }
     let policy = state.orchestration.policy.lock().await;
+    if let Some(child) = queued_child().await? {
+        return Ok(child);
+    }
     let parent_guard =
         worktree::acquire_thread_lock(&state.worktree_locks, &project_path, &task.parent_thread_id)
             .await;
@@ -233,6 +255,9 @@ async fn delegate(
         .await?
         .ok_or_else(|| format!("Parent thread '{}' not found", task.parent_thread_id))?;
 
+    if let Some(request) = &task.queue {
+        request.validate_checkout(&parent.summary)?;
+    }
     store.workspace_root(&project_path, &parent.summary)?;
     if parent.summary.archived {
         return Err("Open an active thread to delegate.".into());
@@ -277,6 +302,7 @@ async fn delegate(
             task.title,
             Some(&parent.summary),
             "starting",
+            queue_id,
         )
         .await?
         .summary;
@@ -325,6 +351,7 @@ async fn delegate(
             session,
             parent: &task.parent_thread_id,
         }),
+        None,
     )
     .await
     .err();
@@ -398,6 +425,7 @@ mod tests {
             display_text: None,
             display_label: None,
             separate_copy: false,
+            queue: None,
         };
         assert!(!requires_provider_approval(&parent, &task, true));
         task.reasoning_effort = Some("high".into());

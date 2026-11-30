@@ -1524,6 +1524,43 @@ fn normalize_optional_text(value: Option<String>) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedTarget {
+    id: String,
+    provider_id: AgentProviderId,
+    workspace: String,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+}
+
+impl QueuedTarget {
+    fn message_id(&self) -> Result<uuid::Uuid, String> {
+        uuid::Uuid::parse_str(&self.id)
+            .ok()
+            .filter(|id| id.to_string() == self.id)
+            .ok_or_else(|| "Invalid queued message ID".into())
+    }
+
+    fn validate_checkout(&self, summary: &types::ThreadSummary) -> Result<(), String> {
+        if summary.effective_workspace_path() != self.workspace {
+            return Err("The thread moved to another folder after this message was queued.".into());
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn agent_snapshot_attachments(
+    app: AppHandle,
+    project_path: String,
+    provider_id: AgentProviderId,
+    attachments: Vec<AttachmentInput>,
+) -> Result<Vec<AttachmentInput>, String> {
+    provider_id.require_enabled()?;
+    resolve_attachments(&app.state(), &project_path, provider_id, attachments).await
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_send_message(
@@ -1536,6 +1573,7 @@ pub async fn agent_send_message(
     review_message_id: Option<String>,
     display_text: Option<String>,
     display_label: Option<String>,
+    queue: Option<QueuedTarget>,
 ) -> Result<(), String> {
     dispatch_message(
         app,
@@ -1548,6 +1586,7 @@ pub async fn agent_send_message(
         display_text,
         display_label,
         None,
+        queue.as_ref(),
     )
     .await
 }
@@ -1572,6 +1611,7 @@ async fn dispatch_queued_child(
         None,
         Some("Parent agent".into()),
         Some((session, queue_id)),
+        None,
     )
     .await
 }
@@ -1588,6 +1628,7 @@ async fn dispatch_message(
     display_text: Option<String>,
     display_label: Option<String>,
     queued: Option<(&orchestration::Session, &str)>,
+    queue: Option<&QueuedTarget>,
 ) -> Result<(), String> {
     let _lifecycle = state.lifecycle.read().await;
     let project_path = super::fs::require_open_project(&app.state(), &project_path)?;
@@ -1605,6 +1646,7 @@ async fn dispatch_message(
         display_label,
         queued,
         None,
+        queue,
     )
     .await
 }
@@ -1622,15 +1664,19 @@ async fn dispatch_message_in_thread(
     display_label: Option<String>,
     queued: Option<(&orchestration::Session, &str)>,
     claim: Option<orchestration::DispatchClaim<'_>>,
+    queue: Option<&QueuedTarget>,
 ) -> Result<(), String> {
     super::fs::require_open_project(&app.state(), &project_path)?;
     let store = state.get_store(&app).await?;
-    let provider = store
+    let initial = store
         .get_thread(&project_path, &thread_id)
         .await?
-        .ok_or("Thread not found")?
-        .summary
-        .provider_id;
+        .ok_or("Thread not found")?;
+    let queue_id = queue.map(QueuedTarget::message_id).transpose()?;
+    if queue.is_some_and(|request| initial.messages.iter().any(|message| message.id == request.id)) {
+        return Ok(());
+    }
+    let provider = initial.summary.provider_id;
     let atts = resolve_attachments(
         &app.state(),
         &project_path,
@@ -1661,6 +1707,7 @@ async fn dispatch_message_in_thread(
 
     let user_msg = AgentMessage {
         id: review_message_id
+            .or(queue_id)
             .unwrap_or_else(uuid::Uuid::new_v4)
             .to_string(),
         role: "user".to_string(),
@@ -1680,7 +1727,7 @@ async fn dispatch_message_in_thread(
         thread_id: thread_id.clone(),
         message_id: user_msg.id.clone(),
     });
-    let thread = {
+    let mut thread = {
         let _policy = state.orchestration.policy.lock().await;
         let _restore_guard = super::checkpoints::RESTORE_GATE.lock().await;
         let _wt_guard =
@@ -1689,6 +1736,12 @@ async fn dispatch_message_in_thread(
             .get_thread(&project_path, &thread_id)
             .await?
             .ok_or_else(|| format!("Thread '{}' not found", thread_id))?;
+        if let Some(request) = queue {
+            request.validate_checkout(&current.summary)?;
+            if current.summary.provider_id != request.provider_id {
+                return Err("The provider changed after this message was queued.".into());
+            }
+        }
         for attachment in &atts {
             attachment_size_limit(current.summary.provider_id, &attachment.mime)?;
         }
@@ -1778,6 +1831,11 @@ async fn dispatch_message_in_thread(
             error: None,
         },
     );
+
+    if let Some(request) = queue {
+        thread.summary.model = request.model.clone();
+        thread.summary.reasoning_effort = request.reasoning_effort.clone();
+    }
 
     capture_turn_checkpoint(&thread.summary, &user_msg_id, "before").await;
 
@@ -2156,6 +2214,7 @@ async fn steer_turn(
         display_label,
         None,
         authorization.map(|auth| orchestration::DispatchClaim::Steered(auth.session)),
+        None,
     )
     .await
 }
@@ -2327,6 +2386,7 @@ pub async fn agent_compact_thread(
                 project_path,
                 thread_id,
                 "/compact".into(),
+                None,
                 None,
                 None,
                 None,
@@ -2603,6 +2663,7 @@ pub async fn agent_delegate_thread(
     display_text: Option<String>,
     display_label: Option<String>,
     separate_copy: Option<bool>,
+    queue: Option<QueuedTarget>,
 ) -> Result<delegation::ChildResult, String> {
     delegation::delegate_task(
         &app,
@@ -2619,6 +2680,7 @@ pub async fn agent_delegate_thread(
             attachments,
             display_text,
             display_label,
+            queue,
             separate_copy: separate_copy.unwrap_or(false),
         },
     )
@@ -2679,6 +2741,7 @@ pub async fn agent_run_due_schedules(
             project_path.clone(),
             thread_id.clone(),
             sched.prompt,
+            None,
             None,
             None,
             None,

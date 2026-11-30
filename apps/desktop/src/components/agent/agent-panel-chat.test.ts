@@ -90,10 +90,8 @@ function makeAgent(activeThread: AgentThread, threads: ThreadSummary[]): UseAgen
     steerTurn: vi.fn(async () => {}),
     interruptTurn: vi.fn(async () => {}),
     respondInteraction: vi.fn(async () => {}),
-    queueMessage: vi.fn(),
-    removeQueuedMessage: vi.fn(),
-    updateQueuedMessage: vi.fn(),
-    steerQueuedMessage: vi.fn(async () => {}),
+    queueMessage: vi.fn(async () => {}),
+    changeQueue: vi.fn(),
     runOneShotPrompt: vi.fn(async () => ""),
   };
 }
