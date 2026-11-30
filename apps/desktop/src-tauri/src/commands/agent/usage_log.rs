@@ -965,8 +965,8 @@ mod tests {
 
     #[tokio::test]
     async fn persistence_query_scoping_and_cache_share() {
-        let dir = std::env::temp_dir().join(format!("ox_usage_test_{}", now_millis()));
-        let log_path = dir.join("usage_log.jsonl");
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("usage_log.jsonl");
         let store = UsageLogStore::new(log_path);
 
         let claude_res = json!({
@@ -989,24 +989,20 @@ mod tests {
             .await
             .unwrap();
 
-        let acp_res = json!({
-            "inputTokens": 500,
-            "outputTokens": 100
+        let codex_usage = json!({
+            "total": {
+                "inputTokens": 500,
+                "outputTokens": 100
+            }
         });
         store
-            .record_acp_update(
-                AgentProviderId::Antigravity,
-                "/proj/b",
-                "t2",
-                None,
-                &acp_res,
-            )
+            .record_codex_cumulative("/proj/b", "t2", None, None, &codex_usage)
             .await
             .unwrap();
 
         let all = store.query(None, None, None).await.unwrap();
         assert_eq!(all.entry_count, 2);
-        // Claude normalized input = 1000 + 500 = 1500; ACP = 500; total = 2000
+        // Claude normalized input = 1000 + 500 = 1500; Codex = 500; total = 2000
         assert_eq!(all.total.input_tokens, Some(2000));
         assert_eq!(all.total.output_tokens, Some(300));
         assert_eq!(all.total.cache_read_tokens, Some(500));
@@ -1020,8 +1016,6 @@ mod tests {
         let proj_a = store.query(None, None, Some("/proj/a")).await.unwrap();
         assert_eq!(proj_a.entry_count, 1);
         assert_eq!(proj_a.total.threads_count, 1);
-
-        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
