@@ -166,6 +166,7 @@ pub fn run() {
             commands::agent::agent_fork_thread,
             commands::agent::agent_send_message,
             commands::agent::agent_snapshot_attachments,
+            commands::agent::word::agent_import_word,
             commands::agent::agent_steer_turn,
             commands::agent::agent_interrupt_turn,
             commands::agent::agent_compact_thread,
@@ -218,6 +219,7 @@ pub fn run() {
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(960.0, 640.0)
                 .resizable(true)
+                .disable_drag_drop_handler()
                 .center();
 
             // Draw the traffic lights inside the top bar (h-10, so y = 20 centres them).

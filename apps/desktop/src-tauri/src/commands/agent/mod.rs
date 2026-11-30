@@ -8,6 +8,7 @@ mod orchestration_mcp;
 pub mod store;
 pub mod types;
 pub mod usage_log;
+pub(crate) mod word;
 pub mod worktree;
 
 use acp::{probe_acp, AcpClient};

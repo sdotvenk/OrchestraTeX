@@ -13,6 +13,7 @@ import {
   Stop,
   X,
 } from "@phosphor-icons/react";
+import { invoke } from "@tauri-apps/api/core";
 import Image from "next/image";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -42,6 +43,13 @@ import type {
   ThreadSummary,
 } from "@/lib/agent/types";
 import { BUILTIN_SLASH_COMMANDS } from "@/lib/agent/use-agent";
+import {
+  buildWordFillPrompt,
+  FILL_FROM_WORD,
+  WORD_MIME,
+  type WordImport,
+  wordSourceNote,
+} from "@/lib/agent/word-import";
 import { useSystemDictation } from "@/lib/dictation/use-system-dictation";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import {
@@ -58,6 +66,8 @@ import { fileToAttachmentInput, flattenFileNodes } from "./utils";
 interface LocalAttachment {
   id: string;
   input: AttachmentInput;
+  word?: WordImport;
+  sourceBytes?: number;
 }
 
 export interface AgentDraftInjection {
@@ -220,6 +230,7 @@ export function AgentComposer({
   const [contextChip, setContextChip] = useState<{ label: string; snippet?: string } | null>(null);
   const [lightboxImage, setLightboxImage] = useState<LocalAttachment | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [wordPreviewId, setWordPreviewId] = useState<string | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [readingAttachments, setReadingAttachments] = useState(false);
   const readingAttachmentsRef = useRef(false);
@@ -453,14 +464,14 @@ export function AgentComposer({
   };
 
   const readAttachments = useCallback(
-    async (read: () => Promise<AttachmentInput[]>) => {
+    async (read: () => Promise<Omit<LocalAttachment, "id">[]>) => {
       if (!projectPath || readingAttachmentsRef.current) return;
       readingAttachmentsRef.current = true;
       setReadingAttachments(true);
       setAttachmentError(null);
       try {
         const inputs = await read();
-        const added = inputs.map((input) => ({ id: crypto.randomUUID(), input }));
+        const added = inputs.map((item) => ({ ...item, id: crypto.randomUUID() }));
         setAttachments((previous) => [...previous, ...added]);
       } catch (error) {
         setAttachmentError(String(error));
@@ -473,7 +484,7 @@ export function AgentComposer({
   );
 
   const attachmentBytes = attachments.reduce(
-    (sum, { input }) => sum + attachmentInputSize(input),
+    (sum, { input, sourceBytes }) => sum + (sourceBytes ?? attachmentInputSize(input)),
     0,
   );
   const checkAttachmentLimits = useCallback(
@@ -492,57 +503,92 @@ export function AgentComposer({
         size: file.size,
       }));
       await readAttachments(async () => {
-        if (files.some(({ mime }) => !fromPicker && !mime.startsWith("image/"))) {
+        if (
+          files.some(({ mime }) => !fromPicker && mime !== WORD_MIME && !mime.startsWith("image/"))
+        ) {
           throw new Error("Use Attach files to choose documents.");
         }
         if (files.some(({ mime }) => !supportsAttachment(currentProviderId, mime))) {
           throw new Error(
             files.some(({ mime }) => mime === "application/pdf")
               ? "PDF attachments require Claude Code."
-              : "Choose a Markdown, TeX, plain text, PNG, JPEG, GIF, or WebP file.",
+              : "Choose a Word, Markdown, TeX, plain text, PNG, JPEG, GIF, or WebP file.",
           );
         }
         checkAttachmentLimits(files);
-        return Promise.all(files.map(({ file, mime }) => fileToAttachmentInput(file, mime)));
+        const added: Omit<LocalAttachment, "id">[] = [];
+        for (const { file, mime, size } of files) {
+          const input = await fileToAttachmentInput(file, mime);
+          if (mime !== WORD_MIME) {
+            added.push({ input });
+            continue;
+          }
+          const word = await invoke<WordImport>("agent_import_word", {
+            projectPath,
+            dataUrl: input.dataUrl,
+          });
+          const note = new File([wordSourceNote(word)], file.name, { type: "text/plain" });
+          added.push({
+            input: await fileToAttachmentInput(note, note.type),
+            word,
+            sourceBytes: size,
+          });
+        }
+        return added;
       });
     },
-    [checkAttachmentLimits, currentProviderId, readAttachments],
+    [checkAttachmentLimits, currentProviderId, projectPath, readAttachments],
   );
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      const imageFiles: File[] = [];
-      for (const item of Array.from(items)) {
-        if (item.kind === "file" && item.type.startsWith("image/")) {
-          const f = item.getAsFile();
-          if (f) imageFiles.push(f);
-        }
-      }
-      if (imageFiles.length > 0) {
+      const clipboard = e.clipboardData;
+      const items = Array.from(clipboard.items);
+      const files = (
+        clipboard.files.length
+          ? Array.from(clipboard.files)
+          : items.flatMap((item) => {
+              const file = item.getAsFile();
+              return file ? [file] : [];
+            })
+      ).filter((file) => {
+        const mime = attachmentMime(file);
+        return mime.startsWith("image/") || mime === WORD_MIME;
+      });
+      if (files.length > 0) {
         e.preventDefault();
-        void handleAddFiles(imageFiles);
+        void handleAddFiles(files);
       }
     },
     [handleAddFiles],
   );
 
+  const hasWord = attachments.some(({ word }) => Boolean(word));
+  const wordPreview = attachments.find(({ id }) => id === wordPreviewId)?.word;
   const handleSubmit = useCallback(
-    async (mode: "auto" | "steer" | "queue" = "auto") => {
+    async (mode: "auto" | "steer" | "queue" = "auto", fillFromWord = false) => {
       if (delegatingRef.current || readingAttachmentsRef.current) return;
       const attachmentProvider = destination?.providerId ?? currentProviderId;
-      if (attachments.some(({ input }) => !supportsAttachment(attachmentProvider, input.mime))) {
+      if (fillFromWord && (destination || isRunning || !hasWord)) return;
+      if (hasWord && !destination && interactionMode === "plan") return;
+      if (
+        attachments.some(
+          ({ input, word }) =>
+            !supportsAttachment(attachmentProvider, word ? WORD_MIME : input.mime),
+        )
+      ) {
         setAttachmentError(
-          "PDF attachments require Claude Code. Remove the PDF or switch providers.",
+          attachments.some(({ input }) => input.mime === "application/pdf")
+            ? "PDF attachments require Claude Code. Remove the PDF or switch providers."
+            : "Word attachments require Claude Code or Codex.",
         );
         return;
       }
       const limit = attachmentLimitError(
         0,
-        attachments.map(({ input }) => ({
-          mime: input.mime,
-          size: attachmentInputSize(input),
+        attachments.map(({ input, sourceBytes, word }) => ({
+          mime: word ? WORD_MIME : input.mime,
+          size: sourceBytes ?? attachmentInputSize(input),
         })),
       );
       if (limit) {
@@ -564,22 +610,26 @@ export function AgentComposer({
         hasBuildLog && latestBuildLogExcerpt
           ? `Build log:\n\`\`\`\n${latestBuildLogExcerpt.trim()}\n\`\`\`\n\n`
           : "";
-      const request = figureKind
-        ? buildFigurePrompt({
-            description: text,
-            kind: figureKind,
-            activeFile,
-            // The chip prefix already carries the snippet; avoid sending it twice.
-            selection: activeChip ? { label: activeChip.label } : null,
-          })
-        : text;
+      const request = fillFromWord
+        ? buildWordFillPrompt(text)
+        : figureKind
+          ? buildFigurePrompt({
+              description: text,
+              kind: figureKind,
+              activeFile,
+              // The chip prefix already carries the snippet; avoid sending it twice.
+              selection: activeChip ? { label: activeChip.label } : null,
+            })
+          : text;
       const composedContent = `${chipPrefix}${buildLogPrefix}${request}`.trim();
-      const displayOpts = figureKind
-        ? {
-            displayText: trimmed,
-            displayLabel: "Figure request",
-          }
-        : undefined;
+      const displayOpts = fillFromWord
+        ? { displayText: FILL_FROM_WORD }
+        : figureKind
+          ? {
+              displayText: trimmed,
+              displayLabel: "Figure request",
+            }
+          : undefined;
       const currentAtts = attachments.map((a) => a.input);
 
       const savedFigureKind = figureKind;
@@ -674,6 +724,8 @@ export function AgentComposer({
       contextChip,
       currentProviderId,
       destination,
+      hasWord,
+      interactionMode,
       isRunning,
       onDelegateMessage,
       onQueueMessage,
@@ -754,6 +806,7 @@ export function AgentComposer({
     Boolean(projectPath) &&
     !sendingDelegation &&
     !readingAttachments &&
+    (!hasWord || Boolean(destination) || interactionMode !== "plan") &&
     (!figureKind || text.trim().length > 0) &&
     (text.trim().length > 0 ||
       attachments.length > 0 ||
@@ -1175,7 +1228,7 @@ export function AgentComposer({
                     checkAttachmentLimits([{ size: 0 }]);
                     const input = await captureCurrentPdf();
                     checkAttachmentLimits([{ size: attachmentInputSize(input), mime: input.mime }]);
-                    return [input];
+                    return [{ input }];
                   })
                 }
                 className="btn-ghost inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs disabled:opacity-40"
@@ -1204,9 +1257,25 @@ export function AgentComposer({
                 ) : (
                   <FileText className="size-3.5 shrink-0" aria-hidden="true" />
                 )}
-                <span className="truncate font-mono" title={att.input.filename}>
-                  {att.input.filename}
-                </span>
+                {att.word ? (
+                  <button
+                    type="button"
+                    className="min-w-0 truncate rounded px-1 hover:bg-panel"
+                    onClick={() => setWordPreviewId(wordPreviewId === att.id ? null : att.id)}
+                    aria-expanded={wordPreviewId === att.id}
+                    title={`Preview ${att.input.filename}`}
+                  >
+                    <span className="font-mono">{att.input.filename}</span>
+                    <span className="ml-2 text-muted">
+                      {att.word.words.toLocaleString()} words
+                      {att.word.pages ? ` · ~${att.word.pages} p.` : ""}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="truncate font-mono" title={att.input.filename}>
+                    {att.input.filename}
+                  </span>
+                )}
                 <button
                   type="button"
                   disabled={readingAttachments}
@@ -1224,6 +1293,41 @@ export function AgentComposer({
           </div>
         )}
 
+        {wordPreview && (
+          <textarea
+            aria-label="Word document preview"
+            readOnly
+            rows={4}
+            value={wordPreview.preview}
+            className="mb-2 w-full resize-none rounded-lg border border-border bg-subtle p-2 text-xs text-foreground"
+          />
+        )}
+        {hasWord && !destination && (
+          <div className="mb-1 flex h-7 min-w-0 items-center gap-2 text-xs">
+            {interactionMode === "plan" ? (
+              <>
+                <span className="truncate text-muted">Switch to Build to edit LaTeX.</span>
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => void onChangeInteractionMode("default")}
+                  className="btn-secondary h-6 shrink-0 rounded-md px-2"
+                >
+                  Switch to Build
+                </button>
+              </>
+            ) : !figureKind ? (
+              <button
+                type="button"
+                disabled={!projectPath || readingAttachments || isRunning}
+                onClick={() => void handleSubmit("auto", true)}
+                className="btn-secondary h-6 max-w-full truncate rounded-md px-2"
+              >
+                {FILL_FROM_WORD}
+              </button>
+            ) : null}
+          </div>
+        )}
         {attachmentError && (
           <p role="alert" className="pb-1 text-[12px] text-foreground">
             {attachmentError}

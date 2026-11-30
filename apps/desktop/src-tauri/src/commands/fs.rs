@@ -755,6 +755,32 @@ pub(crate) fn write_project_file(project: &Path, path: &Path, content: &[u8]) ->
     write_file_relative(&root, relative, content, true)
 }
 
+pub(crate) fn write_attachment_bundle(
+    project: &Path,
+    id: &str,
+    files: impl IntoIterator<Item = (String, Vec<u8>)>,
+) -> io::Result<()> {
+    let root = open_absolute_directory(project)?;
+    let parent = open_relative_directory(&root, Path::new(".orchestratex/attachments"), true)?;
+    parent.create_dir(id)?;
+    let result = (|| {
+        let bundle = parent.open_dir_nofollow(id)?;
+        for (name, bytes) in files {
+            let mut file = open_regular_file(
+                &bundle,
+                OsStr::new(&name),
+                OpenOptions::new().write(true).create_new(true),
+            )?;
+            file.write_all(&bytes)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = parent.remove_dir_all(id);
+    }
+    result
+}
+
 #[tauri::command]
 pub async fn copy_file_to_path(
     state: tauri::State<'_, Mutex<ProjectState>>,

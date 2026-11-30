@@ -1,4 +1,5 @@
 import type { AttachmentInput } from "@/lib/agent/types";
+import { WORD_MIME } from "@/lib/agent/word-import";
 
 export const MAX_ATTACHMENTS = 10;
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -11,6 +12,7 @@ const attachmentTypes: Readonly<Record<string, string>> = {
   ltx: "application/x-tex",
   txt: "text/plain",
   pdf: "application/pdf",
+  docx: WORD_MIME,
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
