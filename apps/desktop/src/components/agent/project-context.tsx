@@ -20,6 +20,9 @@ import {
   setMemoryEnabled,
 } from "@/lib/memory";
 
+import { ensureProjectReadme } from "@/lib/project-data/readme";
+import { ArtifactList } from "./artifact-list";
+
 type ContextPath = typeof INSTRUCTIONS_PATH | typeof MEMORY_PATH;
 type ContextFile = Awaited<ReturnType<typeof readContextFile>>;
 
@@ -163,6 +166,7 @@ export function ProjectContext({
   }, [projectPath]);
 
   useEffect(() => {
+    void ensureProjectReadme(projectPath).catch(() => {});
     setEnabled(memoryEnabled(projectPath));
     void refresh();
     const onFocus = () => void refresh();
@@ -322,6 +326,10 @@ export function ProjectContext({
                 />
               );
             })}
+            <section className="space-y-2 border-t border-border pt-3">
+              <h3 className="text-sm font-medium text-foreground-strong">Artifacts</h3>
+              {open && <ArtifactList projectPath={projectPath} activeThread={thread} />}
+            </section>
             {suggestions.length > 0 && (
               <section className="space-y-2 border-t border-border pt-3">
                 <h3 className="text-sm font-medium text-foreground-strong">Memory suggestions</h3>

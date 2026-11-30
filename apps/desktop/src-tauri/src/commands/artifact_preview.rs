@@ -1,5 +1,9 @@
 use super::fs::{open_project_path, read_bounded_project_file, ProjectState};
-use std::{collections::HashMap, path::Path, sync::Mutex};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use tauri::{
     http::{header, Method, Request, Response, StatusCode},
     webview::{NewWindowResponse, WebviewWindowBuilder},
@@ -236,7 +240,7 @@ pub(crate) async fn open_html_artifact(
     state: tauri::State<'_, Mutex<ProjectState>>,
     project_path: String,
     path: String,
-    thread_id: String,
+    thread_id: Option<String>,
     run_scripts: Option<bool>,
 ) -> Result<(), String> {
     if open_project_path(&state)? != project_path {
@@ -259,7 +263,10 @@ pub(crate) async fn open_html_artifact(
     if !has_slot {
         return Err("HTML preview capacity reached. Close another preview and try again.".into());
     }
-    let read_root = super::agent::thread_workspace(&app, &project_path, &thread_id).await?;
+    let read_root = match thread_id {
+        Some(id) => super::agent::thread_workspace(&app, &project_path, &id).await?,
+        None => PathBuf::from(&project_path),
+    };
     let content = tokio::task::spawn_blocking(move || {
         let path = Path::new(&path);
         #[cfg(target_os = "macos")]
