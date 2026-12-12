@@ -1,6 +1,6 @@
 [package]
 name = "orchestratex"
-version = "0.2.1"
+version = "0.3.0"
 description = "OrchestraTeX — Local-first multi-provider AI agent & live LaTeX workspace"
 authors = ["OrchestraTeX Contributors", "LMMs Lab"]
 edition = "2021"
