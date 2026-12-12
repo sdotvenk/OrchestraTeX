@@ -60,6 +60,13 @@ async fn compute_enriched_path() -> String {
 
         if let Ok(home) = std::env::var("HOME") {
             candidates.push(format!("{}/.local/bin", home));
+            // Claude Code's older per-user install and the Grok and OpenCode installers.
+            candidates.push(format!("{}/.claude/local", home));
+            candidates.push(format!("{}/.grok/bin", home));
+            candidates.push(format!("{}/.opencode/bin", home));
+            candidates.push(format!("{}/.volta/bin", home));
+            candidates.push(format!("{}/Library/pnpm", home));
+            candidates.push(format!("{}/.local/share/pnpm", home));
             candidates.push(format!("{}/.cargo/bin", home));
             candidates.push(format!("{}/.npm-global/bin", home));
             candidates.push(format!("{}/.bun/bin", home));
@@ -74,17 +81,37 @@ async fn compute_enriched_path() -> String {
 
     #[cfg(target_os = "windows")]
     {
+        // Claude Code's native installer puts claude.exe in %USERPROFILE%\.local\bin; npm puts a
+        // claude.cmd wrapper in %APPDATA%\npm (unwrapped in spawn_cli_command, not run via cmd).
         if let Ok(appdata) = std::env::var("APPDATA") {
             candidates.push(format!("{}\\npm", appdata));
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
             candidates.push(format!("{}\\.local\\bin", profile));
+            candidates.push(format!("{}\\.claude\\local", profile));
+            candidates.push(format!("{}\\.grok\\bin", profile));
+            candidates.push(format!("{}\\.opencode\\bin", profile));
             candidates.push(format!("{}\\.bun\\bin", profile));
+            let scoop = std::env::var("SCOOP").unwrap_or_else(|_| format!("{}\\scoop", profile));
+            candidates.push(format!("{}\\shims", scoop));
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             candidates.push(format!("{}\\Programs", local));
             candidates.push(format!("{}\\pnpm", local));
+            candidates.push(format!("{}\\Volta\\bin", local));
+            candidates.push(format!("{}\\Microsoft\\WinGet\\Links", local));
         }
+        let chocolatey = std::env::var("ChocolateyInstall")
+            .unwrap_or_else(|_| "C:\\ProgramData\\chocolatey".to_string());
+        candidates.push(format!("{}\\bin", chocolatey));
+    }
+    if let Ok(grok_home) = std::env::var("GROK_HOME") {
+        candidates.push(
+            Path::new(&grok_home)
+                .join("bin")
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
 
     let mut seen = HashSet::new();
@@ -209,14 +236,30 @@ pub async fn spawn_cli_command(binary_path: &str, args: &[String], cwd: &str) ->
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let lower = binary_path.to_ascii_lowercase();
-        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
-            let mut c = command("cmd.exe");
-            c.arg("/C").arg(binary_path).args(args);
-            c
-        } else {
-            let mut c = command(binary_path);
-            c.args(args);
-            c
+        let wrapper = lower.ends_with(".cmd") || lower.ends_with(".bat");
+        match wrapper
+            .then(|| {
+                let shim = std::fs::read_to_string(binary_path).ok()?;
+                unwrap_npm_shim(binary_path, &shim, path_env, |path| path.is_file())
+            })
+            .flatten()
+        {
+            Some((program, prefix)) => {
+                let mut c = command(&program);
+                c.args(prefix).args(args);
+                c
+            }
+            // An unrecognized wrapper still runs, through cmd.exe, as before.
+            None if wrapper => {
+                let mut c = command("cmd.exe");
+                c.arg("/C").arg(binary_path).args(args);
+                c
+            }
+            None => {
+                let mut c = command(binary_path);
+                c.args(args);
+                c
+            }
         }
     };
 
@@ -232,6 +275,47 @@ pub async fn spawn_cli_command(binary_path: &str, args: &[String], cwd: &str) ->
     }
     cmd.env("PATH", path_env);
     cmd
+}
+
+/// Resolve an npm `cmd-shim` wrapper (`claude.cmd`, `opencode.cmd`, …) to what it launches.
+///
+/// Going through `cmd.exe /C` re-parses every argument as shell text, so prompts with quotes,
+/// `%`, `^`, `&` or newlines are mangled. The wrapper names its target as
+/// `"%dp0%\node_modules\<package>\…"`: a native `.exe` (Claude Code's npm package ships one)
+/// runs directly, and a script runs under `node.exe` beside the wrapper or on PATH.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn unwrap_npm_shim(
+    wrapper: &str,
+    shim: &str,
+    path_env: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<(String, Vec<String>)> {
+    let target = shim.split('"').find_map(|quoted| {
+        let lower = quoted.to_ascii_lowercase();
+        let rest = ["%~dp0\\", "%dp0%\\"]
+            .iter()
+            .find_map(|prefix| lower.starts_with(prefix).then(|| &quoted[prefix.len()..]))?;
+        // Skip the wrapper's own `%dp0%\node.exe` probe; the target lives in node_modules.
+        if !rest.to_ascii_lowercase().starts_with("node_modules\\") {
+            return None;
+        }
+        let ext = Path::new(rest)
+            .extension()?
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        matches!(ext.as_str(), "exe" | "js" | "cjs" | "mjs").then(|| rest.to_string())
+    })?;
+    let dir = wrapper.rsplit_once(['\\', '/']).map_or("", |(dir, _)| dir);
+    let script = format!("{dir}\\{target}");
+    if script.to_ascii_lowercase().ends_with(".exe") {
+        return exists(Path::new(&script)).then(|| (script, Vec::new()));
+    }
+    std::iter::once(dir)
+        .chain(path_env.split(';'))
+        .filter(|dir| !dir.trim().is_empty())
+        .map(|dir| format!("{}\\node.exe", dir.trim_end_matches(['\\', '/'])))
+        .find(|node| exists(Path::new(node)))
+        .map(|node| (node, vec![script]))
 }
 
 pub(super) fn isolate_process_group(command: &mut TokioCommand) {
@@ -433,5 +517,37 @@ mod process_group_tests {
         .unwrap()
         .unwrap();
         assert!(remainder.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod shim_tests {
+    use super::unwrap_npm_shim;
+    use std::path::Path;
+
+    #[test]
+    fn unwraps_npm_wrappers_instead_of_running_cmd() {
+        let wrapper = r"C:\Users\a\AppData\Roaming\npm\claude.cmd";
+        let native = "@ECHO off\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n";
+        let exe =
+            r"C:\Users\a\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+        assert_eq!(
+            unwrap_npm_shim(wrapper, native, "", |p| p == Path::new(exe)),
+            Some((exe.to_string(), vec![]))
+        );
+
+        let script = "@IF EXIST \"%~dp0\\node.exe\" (\r\n  \"%~dp0\\node.exe\"  \"%~dp0\\node_modules\\opencode-ai\\bin\\opencode.js\" %*\r\n)";
+        let js = r"C:\Users\a\AppData\Roaming\npm\node_modules\opencode-ai\bin\opencode.js";
+        let node = r"C:\Program Files\nodejs\node.exe";
+        assert_eq!(
+            unwrap_npm_shim(
+                wrapper,
+                script,
+                r"C:\Windows;C:\Program Files\nodejs\",
+                |p| p == Path::new(node)
+            ),
+            Some((node.to_string(), vec![js.to_string()]))
+        );
+        assert_eq!(unwrap_npm_shim(wrapper, "@echo hi", "", |_| true), None);
     }
 }
