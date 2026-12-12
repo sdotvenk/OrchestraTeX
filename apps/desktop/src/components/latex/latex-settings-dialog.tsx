@@ -1200,6 +1200,12 @@ export function LaTeXSettingsDialog({
                   };
                 })}
               />
+              <p className={`${ROW_HINT} -mt-1 pb-1`}>
+                Live preview works with every engine: a quick single pass between full builds, then
+                a full{" "}
+                {settings.compiler === "auto" ? "build" : COMPILER_DISPLAY_NAMES[settings.compiler]}{" "}
+                build refreshes references.
+              </p>
 
               {(settings.compiler === "latexmk" || settings.compiler === "auto") && (
                 <SelectField

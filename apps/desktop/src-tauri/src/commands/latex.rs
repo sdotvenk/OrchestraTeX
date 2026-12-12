@@ -774,26 +774,108 @@ async fn stop_process(process: &mut CompilationProcess) -> bool {
     true
 }
 
-/// Run the same Tectonic build arguments as the live compiler in an isolated tree.
+fn mirror_source_dirs(source: &Path, target: &Path) -> Result<(), String> {
+    for entry in walkdir::WalkDir::new(source)
+        .max_depth(6)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0 || {
+                let name = entry.file_name().to_string_lossy();
+                entry.file_type().is_dir() && !name.starts_with('.') && name != "node_modules"
+            }
+        })
+        .filter_map(Result::ok)
+        .filter(|entry| entry.depth() > 0)
+    {
+        let relative = entry.path().strip_prefix(source).map_err(|e| e.to_string())?;
+        let destination = target.join(relative);
+        if !destination.starts_with(target) || entry.path().starts_with(target) {
+            continue;
+        }
+        std::fs::create_dir_all(destination).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Pick the single-pass engine for a live draft of `engine`.
+///
+/// Drafts rerun one TeX pass against the auxiliary files of the last full build, so any
+/// engine that can read those files from its output directory can preview live:
+/// Tectonic, pdfLaTeX, XeLaTeX and LuaLaTeX directly, and latexmk through the TeX engine
+/// it drives, taken from the same distribution so formats match.
+async fn draft_engine(
+    engine: &str,
+    compiler_bin: &str,
+    latexmk_engine: &str,
+    custom_args: &[String],
+    lua_draft: Option<&str>,
+    env_path: &str,
+) -> Option<(String, String)> {
+    match engine {
+        "tectonic" => (!custom_args.iter().any(|arg| arg == "--untrusted"))
+            .then(|| (engine.to_string(), compiler_bin.to_string())),
+        "pdflatex" | "xelatex" | "lualatex" => {
+            Some((engine.to_string(), compiler_bin.to_string()))
+        }
+        "latexmk" if custom_args.is_empty() => {
+            if let Some(lua) = lua_draft {
+                return Some(("lualatex".into(), lua.to_string()));
+            }
+            let child = match latexmk_engine {
+                "xelatex" | "lualatex" => latexmk_engine,
+                _ => "pdflatex",
+            };
+            // Prefer the engine beside this latexmk so the draft uses the same TeX tree.
+            let sibling_dir = Path::new(compiler_bin).parent()?.to_path_buf();
+            let pinned = std::env::join_paths(
+                std::iter::once(sibling_dir).chain(std::env::split_paths(env_path)),
+            )
+            .ok()?
+            .to_string_lossy()
+            .into_owned();
+            let found = find_compiler_on_path(child, &pinned).await;
+            found.path.map(|path| (child.to_string(), path))
+        }
+        _ => None,
+    }
+}
+
+/// Run the same build arguments as the live compiler in an isolated tree.
+///
+/// Tectonic is preferred because it never runs shell escape. Without it, the first
+/// installed pdfLaTeX, XeLaTeX or LuaLaTeX runs with shell escape disabled.
 pub(crate) async fn build_proposal(
     main: &Path,
     output: &Path,
     cancelled: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
     let env_path = build_tex_env_path();
-    let compiler = find_compiler_on_path("tectonic", &env_path)
-        .await
-        .path
-        .ok_or("Tectonic is required for proposal previews")?;
+    let mut engine = "tectonic";
+    let mut compiler = find_compiler_on_path(engine, &env_path).await.path;
+    for candidate in ["pdflatex", "xelatex", "lualatex"] {
+        if compiler.is_some() {
+            break;
+        }
+        engine = candidate;
+        compiler = find_compiler_on_path(candidate, &env_path).await.path;
+    }
+    let compiler = compiler.ok_or("Install a TeX engine to preview proposals")?;
     let name = main
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("Invalid main file")?;
     let work_dir = main.parent().ok_or("Invalid main file")?;
     let profile = profile::BuildProfile::default();
+    if engine != "tectonic" {
+        // TeX writes the .aux of each \include beside it inside the output directory.
+        let (source, target) = (work_dir.to_path_buf(), output.to_path_buf());
+        tokio::task::spawn_blocking(move || mirror_source_dirs(&source, &target))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
     // The draft path needs the auxiliary files produced by a full build.
     for mode in [BuildMode::Full, BuildMode::Draft] {
-        let args = live::build_args("tectonic", "pdflatex", &profile, name, output, mode, &[]);
+        let args = live::build_args(engine, "pdflatex", &profile, name, output, mode, &[]);
         if *cancelled.borrow() {
             return Err("Proposal preview cancelled".into());
         }
@@ -808,7 +890,7 @@ pub(crate) async fn build_proposal(
         cmd.process_group(0);
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to start Tectonic: {e}"))?;
+            .map_err(|e| format!("Failed to start {engine}: {e}"))?;
         let mut stderr = child.stderr.take().ok_or("Missing compiler stderr")?;
         let reader = tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
@@ -988,9 +1070,16 @@ pub async fn latex_compile(
         profile: profile.clone(),
         latexmk_engine: latexmk_engine.clone(),
     });
-    let draft_supported = (engine == "tectonic"
-        && !profile.custom_args.iter().any(|arg| arg == "--untrusted"))
-        || (lua_draft.is_some() && profile.custom_args.is_empty());
+    let draft = draft_engine(
+        &engine,
+        &compiler_bin,
+        &latexmk_engine,
+        &profile.custom_args,
+        lua_draft.as_deref(),
+        &env_path,
+    )
+    .await;
+    let draft_supported = draft.is_some();
     let seed_dir = if mode == BuildMode::Draft {
         if !draft_supported {
             return Ok(cancelled());
@@ -1033,14 +1122,11 @@ pub async fn latex_compile(
                 .map_err(|e| e.to_string())?;
         }
     }
-    let (run_engine, run_bin) = if mode == BuildMode::Draft {
-        lua_draft
-            .as_deref()
-            .map_or((engine.as_str(), compiler_bin.as_str()), |bin| {
-                ("lualatex", bin)
-            })
-    } else {
-        (engine.as_str(), compiler_bin.as_str())
+    let (run_engine, run_bin) = match (&draft, mode) {
+        (Some((draft_engine, draft_bin)), BuildMode::Draft) => {
+            (draft_engine.as_str(), draft_bin.as_str())
+        }
+        _ => (engine.as_str(), compiler_bin.as_str()),
     };
     let cmd_args = live::build_args(
         run_engine,
@@ -2454,6 +2540,63 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_engine_family_gets_a_live_draft_engine() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let texlive = scratch.path().join("texlive");
+        let other = scratch.path().join("other");
+        std::fs::create_dir_all(&texlive).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        for file in [
+            texlive.join("latexmk"),
+            texlive.join("xelatex"),
+            other.join("xelatex"),
+            other.join("pdflatex"),
+        ] {
+            std::fs::write(&file, "#!/bin/sh\necho TeX 3.14\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let env_path = std::env::join_paths([&other, &texlive]).unwrap();
+        let env_path = env_path.to_str().unwrap();
+        let latexmk = texlive.join("latexmk");
+        let latexmk = latexmk.to_str().unwrap();
+
+        for engine in ["pdflatex", "xelatex", "lualatex"] {
+            let draft = draft_engine(engine, "/bin/tex", "pdflatex", &[], None, env_path).await;
+            assert_eq!(draft, Some((engine.to_string(), "/bin/tex".to_string())));
+        }
+        let tectonic = draft_engine("tectonic", "/bin/t", "pdflatex", &[], None, env_path).await;
+        assert_eq!(tectonic.map(|(engine, _)| engine).as_deref(), Some("tectonic"));
+        let untrusted = ["--untrusted".to_string()];
+        assert!(draft_engine("tectonic", "/bin/t", "pdflatex", &untrusted, None, env_path)
+            .await
+            .is_none());
+
+        // latexmk drafts with the engine it drives, from its own distribution first.
+        let (child, path) = draft_engine("latexmk", latexmk, "xelatex", &[], None, env_path)
+            .await
+            .unwrap();
+        assert_eq!(child, "xelatex");
+        assert_eq!(Path::new(&path), texlive.join("xelatex"));
+        let (child, path) = draft_engine("latexmk", latexmk, "pdflatex", &[], None, env_path)
+            .await
+            .unwrap();
+        assert_eq!(child, "pdflatex");
+        assert_eq!(Path::new(&path), other.join("pdflatex"));
+        let lua = draft_engine("latexmk", latexmk, "pdflatex", &[], Some("/lua"), env_path).await;
+        assert_eq!(lua, Some(("lualatex".into(), "/lua".into())));
+        assert!(draft_engine("latexmk", latexmk, "lualatex", &[], None, env_path)
+            .await
+            .is_none());
+        let custom = ["-bibtex".to_string()];
+        assert!(draft_engine("latexmk", latexmk, "pdflatex", &custom, None, env_path)
+            .await
+            .is_none());
+    }
 
     #[cfg(unix)]
     #[tokio::test]

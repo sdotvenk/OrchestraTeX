@@ -110,7 +110,7 @@ export const COMPILER_DISPLAY_NAMES: Record<LaTeXCompiler, string> = {
 };
 
 export const COMPILER_DESCRIPTIONS: Record<LaTeXCompiler, string> = {
-  auto: "Uses Tectonic by default and system LuaLaTeX for documents that require it",
+  auto: "Prefers Tectonic, then your TeX distribution, and LuaLaTeX for documents that require it",
   latexmk: "Automated multi-pass build tool for references & BibTeX/Biber",
   pdflatex: "Standard fast LaTeX compiler",
   xelatex: "Recommended for Unicode, custom system fonts, and CJK documents",
