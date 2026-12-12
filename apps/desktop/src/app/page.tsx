@@ -6827,6 +6827,7 @@ export default function EditorPage() {
                     height={chatScoreHeight}
                     maxHeight={maxChatScoreHeight}
                     onHeightChange={resizeChatScore}
+                    onMinimize={toggleChatScore}
                     contentRef={setChatScoreDock}
                   />
                 )}
