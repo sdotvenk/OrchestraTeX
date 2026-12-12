@@ -9,6 +9,7 @@ import { Microphone } from "@phosphor-icons/react";
 import type { editor, IDisposable, Position } from "monaco-editor";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { AttributedEdit } from "@/lib/agent/edit-attribution";
+import { agentProviderName } from "@/lib/agent/types";
 import type { AnchoredComment, CommentRange } from "@/lib/comments";
 import { useSystemDictation } from "@/lib/dictation/use-system-dictation";
 import { resolveMonoFontFamily } from "@/lib/editor/font-stacks";
@@ -818,7 +819,10 @@ export const MonacoEditor = memo(function MonacoEditor({
         >
           {pendingEdits.map((edit) => {
             const voice = VOICE_COLORS[edit.thread.providerId] ?? VOICE_COLORS.you;
-            const providerName = edit.thread.providerId === "claude" ? "Claude" : "Codex";
+            const providerName =
+              edit.thread.providerId === "claude"
+                ? "Claude"
+                : agentProviderName(edit.thread.providerId);
             const lineCount = Math.max(1, edit.endLine - edit.startLine + 1);
             const changeSummary =
               edit.endLine > edit.startLine ? `+${lineCount} lines` : "1 change";

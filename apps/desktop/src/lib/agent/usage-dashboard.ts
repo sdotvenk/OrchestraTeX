@@ -64,6 +64,18 @@ export const VOICE_TOKENS: Record<AgentProviderId, VoiceTokenStyle> = {
     text: "var(--voice-codex-text)",
     label: "Codex",
   },
+  grok: {
+    ink: "var(--voice-grok-ink)",
+    tint: "var(--voice-grok-tint)",
+    text: "var(--voice-grok-text)",
+    label: "Grok",
+  },
+  opencode: {
+    ink: "var(--voice-opencode-ink)",
+    tint: "var(--voice-opencode-tint)",
+    text: "var(--voice-opencode-text)",
+    label: "OpenCode",
+  },
 };
 
 export function computeDateRange(

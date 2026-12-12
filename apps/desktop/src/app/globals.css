@@ -150,6 +150,12 @@
   --voice-custom-ink: #8e4cc4;
   --voice-custom-tint: #eee0f7;
   --voice-custom-text: #773ca9;
+  --voice-grok-ink: #12806f;
+  --voice-grok-tint: #d9f0ea;
+  --voice-grok-text: #0b6253;
+  --voice-opencode-ink: #a6711a;
+  --voice-opencode-tint: #f6ead3;
+  --voice-opencode-text: #7f5410;
   --voice-you-ink: var(--text);
   --voice-you-tint: var(--sunken);
   --toast-bg: #17212b;
@@ -189,6 +195,8 @@
   --voice-claude-line: #f1b898;
   --voice-codex-line: #afc0ee;
   --voice-custom-line: #cdaee6;
+  --voice-grok-line: #9fd6c9;
+  --voice-opencode-line: #e2c48f;
 }
 
 :root.dark,
@@ -260,9 +268,15 @@
   --voice-codex-tint: #252e4b;
   --voice-custom-ink: #c99aef;
   --voice-custom-tint: #35243f;
+  --voice-grok-ink: #5fd4bd;
+  --voice-grok-tint: #17342f;
+  --voice-opencode-ink: #f0bd62;
+  --voice-opencode-tint: #3a2e17;
   --voice-claude-text: var(--voice-claude-ink);
   --voice-codex-text: var(--voice-codex-ink);
   --voice-custom-text: var(--voice-custom-ink);
+  --voice-grok-text: var(--voice-grok-ink);
+  --voice-opencode-text: var(--voice-opencode-ink);
   --toast-bg: #222a34;
   --toast-hover: rgb(255 255 255 / 14%);
   --toast-info: #bedcf4;
@@ -300,6 +314,8 @@
   --voice-claude-line: #6d3a22;
   --voice-codex-line: #3d4e80;
   --voice-custom-line: #5a3b73;
+  --voice-grok-line: #2b6b5f;
+  --voice-opencode-line: #7a5a22;
 }
 
 :root {

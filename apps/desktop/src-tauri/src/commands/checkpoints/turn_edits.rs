@@ -168,7 +168,12 @@ pub(super) async fn attribute_text_edits<'a>(
                         _ => return Err(UNATTRIBUTED.into()),
                     }
                 }
-                Some(AgentProviderId::Antigravity | AgentProviderId::CustomAcp) => {
+                Some(
+                    AgentProviderId::Antigravity
+                    | AgentProviderId::CustomAcp
+                    | AgentProviderId::Grok
+                    | AgentProviderId::OpenCode,
+                ) => {
                     let Some(diffs) = input["_orchestraDiffs"]
                         .as_array()
                         .filter(|diffs| !diffs.is_empty())

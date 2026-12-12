@@ -19,7 +19,14 @@ import { changedFigurePaths } from "@/lib/agent/figure-prompt";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
 import type { MessageSearchTarget } from "@/lib/agent/thread-search";
 import { hasPendingAfterCheckpoint, threadTurnCheckpoints } from "@/lib/agent/turn-checkpoints";
-import type { AgentMessage, AgentPart, AgentThread, InteractionResponse } from "@/lib/agent/types";
+import {
+  type AgentMessage,
+  type AgentPart,
+  type AgentThread,
+  agentProviderName,
+  type InteractionResponse,
+  isAgentProviderId,
+} from "@/lib/agent/types";
 import { type TurnBuilds, turnBuildAnchors } from "@/lib/agent/use-turn-builds";
 import { parseMemoryProposals } from "@/lib/memory";
 import { ApprovalCard } from "./approval-card";
@@ -336,14 +343,11 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
 
   const artifacts = findArtifactPaths(message.parts, figureRoot);
 
-  const voice =
-    message.providerId === "claude" || message.providerId === "codex"
-      ? message.providerId
-      : undefined;
+  const voice = isAgentProviderId(message.providerId) ? message.providerId : undefined;
   const voiceInk = voice ? `var(--voice-${voice}-ink)` : "var(--line)";
   const voiceText = voice ? `var(--voice-${voice}-text)` : "var(--muted)";
   const providerDisplayName =
-    voice === "claude" ? "Claude" : voice === "codex" ? "Codex" : "Assistant";
+    voice === "claude" ? "Claude" : voice ? agentProviderName(voice) : "Assistant";
 
   const lastVisibleTextIdx = (() => {
     for (let i = message.parts.length - 1; i >= 0; i -= 1) {
@@ -920,8 +924,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                   providerLabel={
                     thread?.summary.providerId === "claude"
                       ? "Claude"
-                      : thread?.summary.providerId === "codex"
-                        ? "Codex"
+                      : thread && isAgentProviderId(thread.summary.providerId)
+                        ? agentProviderName(thread.summary.providerId)
                         : "Agent"
                   }
                   onDecide={(decision) =>

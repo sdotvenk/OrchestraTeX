@@ -81,12 +81,13 @@ import type { ScoreMark } from "@/lib/agent/score";
 import { getThreadFamily } from "@/lib/agent/thread-lineage";
 import type { MessageSearchHit, MessageSearchTarget } from "@/lib/agent/thread-search";
 import type { ThreadHandoff } from "@/lib/agent/thread-seed";
-import type {
-  AgentProviderId,
-  AgentThread,
-  AttachmentInput,
-  ThreadSummary,
-  WorkspaceMode,
+import {
+  type AgentProviderId,
+  type AgentThread,
+  type AttachmentInput,
+  agentProviderName,
+  type ThreadSummary,
+  type WorkspaceMode,
 } from "@/lib/agent/types";
 import { computeDateRange, queryUsageLog } from "@/lib/agent/usage-dashboard";
 import { useAgentEdits } from "@/lib/agent/use-agent-edits";
@@ -416,6 +417,11 @@ function SidebarRailButton({
       </span>
     </button>
   );
+}
+
+/** "Claude" rather than "Claude Code" where space is tight. */
+function shortProviderName(id: AgentProviderId) {
+  return id === "claude" ? "Claude" : agentProviderName(id);
 }
 
 export default function EditorPage() {
@@ -5199,12 +5205,9 @@ export default function EditorPage() {
                     activeProviderId={
                       agent.activeProviderStatus?.id ?? agentSettings.settings.defaultProvider
                     }
-                    activeProviderName={
-                      (agent.activeProviderStatus?.id ?? agentSettings.settings.defaultProvider) ===
-                      "claude"
-                        ? "Claude"
-                        : "Codex"
-                    }
+                    activeProviderName={shortProviderName(
+                      agent.activeProviderStatus?.id ?? agentSettings.settings.defaultProvider,
+                    )}
                     onCursorChange={setCursorPosition}
                     editorSettings={editorSettings.settings}
                     editorTheme={editorSettings.editorTheme}
@@ -6911,7 +6914,7 @@ export default function EditorPage() {
                       .filter((t) => !t.archived)
                       .slice(0, 3)
                       .map((t) => {
-                        const name = t.providerId === "claude" ? "Claude" : "Codex";
+                        const name = shortProviderName(t.providerId);
                         const state =
                           t.status === "running"
                             ? "editing"

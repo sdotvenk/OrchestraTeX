@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  AGENT_PROVIDER_IDS,
   type AgentProviderId,
   type AgentSettings,
   type InteractionMode,
@@ -15,20 +16,12 @@ const AGENT_SETTINGS_KEY = "orchestratex:agent-settings:v1";
 const LEGACY_AGENT_SETTINGS_KEY = "lmms-lab-writer:agent-settings:v1";
 
 function createDefaultCustomProviders(): Record<AgentProviderId, ProviderCustomSettings> {
-  return {
-    claude: {
-      binaryPath: "",
-      customCommand: "",
-      customArgs: "",
-      customName: "",
-    },
-    codex: {
-      binaryPath: "",
-      customCommand: "",
-      customArgs: "",
-      customName: "",
-    },
-  };
+  return Object.fromEntries(
+    AGENT_PROVIDER_IDS.map((id) => [
+      id,
+      { binaryPath: "", customCommand: "", customArgs: "", customName: "" },
+    ]),
+  ) as Record<AgentProviderId, ProviderCustomSettings>;
 }
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
@@ -46,8 +39,7 @@ function parseCustomProviders(raw: unknown): Record<AgentProviderId, ProviderCus
     return defaults;
   }
   const rec = raw as Record<string, unknown>;
-  const providerIds: AgentProviderId[] = ["claude", "codex"];
-  for (const id of providerIds) {
+  for (const id of AGENT_PROVIDER_IDS) {
     const entry = rec[id];
     if (entry && typeof entry === "object") {
       const e = entry as Record<string, unknown>;
@@ -158,8 +150,7 @@ export function splitArgsString(raw: string): string[] {
 export function buildProviderCustomConfigs(
   settings: Pick<AgentSettings, "customProviders">,
 ): ProviderCustomConfig[] {
-  const ids: AgentProviderId[] = ["claude", "codex"];
-  return ids.map((providerId) => {
+  return AGENT_PROVIDER_IDS.map((providerId) => {
     const cfg = settings.customProviders[providerId];
     return {
       providerId,

@@ -23,13 +23,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import type {
-  AgentProviderId,
-  AgentSettings,
-  InteractionMode,
-  ProviderCustomSettings,
-  ProviderStatus,
-  RuntimeMode,
+import {
+  AGENT_PROVIDERS,
+  type AgentProviderId,
+  type AgentSettings,
+  type InteractionMode,
+  type ProviderCustomSettings,
+  type ProviderStatus,
+  type RuntimeMode,
 } from "@/lib/agent/types";
 import { buildProviderCustomConfigs, splitArgsString } from "@/lib/agent/use-agent-settings";
 import {
@@ -81,10 +82,7 @@ const SETTINGS_TABS = [
   { id: "about", label: "About" },
 ] as const;
 
-const CLI_PATH_FIELDS = [
-  { id: "claude", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
-] as const;
+const CLI_PATH_FIELDS = AGENT_PROVIDERS.map(({ id, name }) => ({ id, label: name }));
 
 const TRANSPORT_LABELS: Partial<Record<string, string>> = {
   "cli-stream": "CLI stream",
@@ -1483,10 +1481,10 @@ export function LaTeXSettingsDialog({
                       onChange={(v) =>
                         onUpdateAgentSettings({ defaultProvider: v as AgentProviderId })
                       }
-                      options={[
-                        { value: "claude", label: "Claude Code" },
-                        { value: "codex", label: "OpenAI Codex" },
-                      ]}
+                      options={AGENT_PROVIDERS.map(({ id, name }) => ({
+                        value: id,
+                        label: id === "codex" ? "OpenAI Codex" : name,
+                      }))}
                     />
 
                     <SelectField

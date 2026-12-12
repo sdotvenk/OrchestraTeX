@@ -103,6 +103,7 @@ const AUTHOR_FILTERS: { id: AuthorFilter; label: string }[] = [
   { id: "you", label: "You" },
   { id: "claude", label: "Claude" },
   { id: "codex", label: "Codex" },
+  { id: "agent", label: "Other agents" },
 ];
 
 const AUTHOR_DOT_CLASS: Record<CheckpointAuthorKind, string> = {

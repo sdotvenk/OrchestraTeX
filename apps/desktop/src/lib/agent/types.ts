@@ -1,7 +1,52 @@
-export type AgentProviderId = "claude" | "codex";
+export type AgentProviderId = "claude" | "codex" | "grok" | "opencode";
+
+/** Every harness OrchestraTeX can drive, in display order. */
+export const AGENT_PROVIDERS: readonly {
+  id: AgentProviderId;
+  name: string;
+  /** Short transport label shown when the CLI does not report one. */
+  transport: string;
+  install: string;
+  login: string;
+}[] = [
+  {
+    id: "claude",
+    name: "Claude Code",
+    transport: "claude",
+    install: "npm i -g @anthropic-ai/claude-code",
+    login: "claude auth login",
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    transport: "app-server",
+    install: "npm i -g @openai/codex",
+    login: "codex login",
+  },
+  {
+    id: "grok",
+    name: "Grok",
+    transport: "acp",
+    install: "curl -fsSL https://x.ai/cli/install.sh | bash",
+    login: "grok login",
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    transport: "acp",
+    install: "npm i -g opencode-ai",
+    login: "opencode auth login",
+  },
+];
+
+export const AGENT_PROVIDER_IDS: readonly AgentProviderId[] = AGENT_PROVIDERS.map((p) => p.id);
+
+export function agentProviderName(id: string): string {
+  return AGENT_PROVIDERS.find((provider) => provider.id === id)?.name ?? id;
+}
 
 export function isAgentProviderId(value: unknown): value is AgentProviderId {
-  return value === "claude" || value === "codex";
+  return AGENT_PROVIDER_IDS.includes(value as AgentProviderId);
 }
 
 export type InteractionMode = "default" | "plan";

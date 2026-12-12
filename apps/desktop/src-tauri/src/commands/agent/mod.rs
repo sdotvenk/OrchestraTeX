@@ -714,12 +714,14 @@ async fn list_providers(
     let codex_custom =
         find_custom_config(&configs, AgentProviderId::Codex).and_then(|c| c.binary_path.as_deref());
     let agy_cfg = find_custom_config(&configs, AgentProviderId::Antigravity);
+    let grok_cfg = find_custom_config(&configs, AgentProviderId::Grok);
+    let opencode_cfg = find_custom_config(&configs, AgentProviderId::OpenCode);
     let custom_acp_cfg = find_custom_config(&configs, AgentProviderId::CustomAcp);
 
     let probe_cwd = super::fs::open_project_path(&app.state()).unwrap_or_default();
     let cached_claude = state.claude_rate_limits(app).await;
 
-    let (claude_st, codex_st, agy_st, custom_st) = tokio::join!(
+    let (claude_st, codex_st, agy_st, custom_st, grok_st, opencode_st) = tokio::join!(
         probe_claude(claude_custom, cached_claude),
         probe_codex(
             app.clone(),
@@ -742,8 +744,17 @@ async fn list_providers(
                 None
             }
         },
+        probe_acp(AgentProviderId::Grok, grok_cfg, &probe_cwd),
+        probe_acp(AgentProviderId::OpenCode, opencode_cfg, &probe_cwd),
     );
-    let list = [Some(claude_st), Some(codex_st), agy_st, custom_st]
+    let list = [
+        Some(claude_st),
+        Some(codex_st),
+        Some(grok_st),
+        Some(opencode_st),
+        agy_st,
+        custom_st,
+    ]
         .into_iter()
         .flatten()
         .filter(|status| status.id.enabled())
@@ -1030,7 +1041,10 @@ pub async fn agent_update_thread(
     let acp_runtime_changed = !provider_changed
         && matches!(
             existing.summary.provider_id,
-            AgentProviderId::Antigravity | AgentProviderId::CustomAcp
+            AgentProviderId::Antigravity
+                | AgentProviderId::CustomAcp
+                | AgentProviderId::Grok
+                | AgentProviderId::OpenCode
         )
         && runtime_mode
             .map(|rm| rm != existing.summary.runtime_mode)
@@ -1943,7 +1957,10 @@ async fn dispatch_message_in_thread(
                     .start_turn(&app, &store, &thread, &content, &atts, review_turn.clone())
                     .await
             }
-            AgentProviderId::Antigravity | AgentProviderId::CustomAcp => {
+            AgentProviderId::Antigravity
+            | AgentProviderId::CustomAcp
+            | AgentProviderId::Grok
+            | AgentProviderId::OpenCode => {
                 let client =
                     ensure_acp_client_for_thread(&app, &state, &store, &thread, &configs).await?;
                 super::fs::require_open_project(&app.state(), &project_path)?;
@@ -2022,15 +2039,34 @@ async fn ensure_acp_client_for_thread(
 
     let cfg = find_custom_config(configs, thread.summary.provider_id);
     let (bin_path, args) = match thread.summary.provider_id {
-        AgentProviderId::Antigravity => {
+        provider @ (AgentProviderId::Antigravity
+        | AgentProviderId::Grok
+        | AgentProviderId::OpenCode) => {
+            let (names, default_args) = provider
+                .acp_launch()
+                .ok_or("Unsupported ACP provider")?;
             let custom_bin = cfg.and_then(|c| c.binary_path.as_deref());
             let custom_bin = approved_custom_binary(app, state, custom_bin).await?;
-            let bin = find_cli_binary(&["agy"], custom_bin.as_deref())
+            let bin = find_cli_binary(names, custom_bin.as_deref())
                 .await
-                .ok_or_else(|| "Antigravity CLI ('agy') not found.".to_string())?;
-            let mut args = vec!["acp".to_string(), "--stdio".to_string()];
+                .ok_or_else(|| {
+                    format!(
+                        "{} CLI ('{}') not found. Install it, then run `{}`.",
+                        provider.display_name(),
+                        names[0],
+                        provider.login_command()
+                    )
+                })?;
+            let mut args: Vec<String> = default_args.iter().map(|arg| arg.to_string()).collect();
             if thread.summary.runtime_mode == RuntimeMode::FullAccess {
-                args.push("--dangerously-skip-permissions".to_string());
+                match provider {
+                    AgentProviderId::Antigravity => {
+                        args.push("--dangerously-skip-permissions".to_string())
+                    }
+                    // Grok takes its approval flag before the transport subcommand.
+                    AgentProviderId::Grok => args.insert(1, "--always-approve".to_string()),
+                    _ => {}
+                }
             }
             (bin, args)
         }
@@ -2421,7 +2457,10 @@ pub async fn agent_compact_thread(
             let codex_tid = client.ensure_thread(&app, &store, &thread).await?;
             client.compact_thread(&codex_tid).await
         }
-        AgentProviderId::Antigravity | AgentProviderId::CustomAcp => {
+        AgentProviderId::Antigravity
+            | AgentProviderId::CustomAcp
+            | AgentProviderId::Grok
+            | AgentProviderId::OpenCode => {
             Err("Compact is not supported by this ACP provider.".to_string())
         }
     }
@@ -2508,7 +2547,10 @@ pub async fn agent_respond_interaction(
                 .respond_interaction(&project_path, &thread_id, &interaction_id, &response)
                 .await?;
         }
-        AgentProviderId::Antigravity | AgentProviderId::CustomAcp => {
+        AgentProviderId::Antigravity
+            | AgentProviderId::CustomAcp
+            | AgentProviderId::Grok
+            | AgentProviderId::OpenCode => {
             let key = format!("{:?}:{}", thread.summary.provider_id, thread.summary.id);
             let client = state
                 .acp_clients
@@ -2633,6 +2675,41 @@ pub async fn agent_one_shot_prompt(
                 }
             }
             Ok(raw.trim().to_string())
+        }
+        AgentProviderId::Grok | AgentProviderId::OpenCode => {
+            let (names, _) = provider_id
+                .acp_launch()
+                .ok_or("Unsupported ACP provider")?;
+            let bin = find_cli_binary(names, custom_binary_path.as_deref())
+                .await
+                .ok_or_else(|| format!("{} CLI not found.", provider_id.display_name()))?;
+            let mut args = if provider_id == AgentProviderId::Grok {
+                vec!["-p".to_string(), prompt]
+            } else {
+                vec!["run".to_string(), prompt]
+            };
+            if let Some(m) = model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty() && *m != acp::PROVIDER_DEFAULT_MODEL)
+            {
+                args.push("--model".to_string());
+                args.push(m.to_string());
+            }
+            let out = tokio::time::timeout(
+                tokio::time::Duration::from_secs(90),
+                binary::spawn_cli_command(&bin, &args, &project_path)
+                    .await
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await
+            .map_err(|_| format!("{} prompt timed out", provider_id.display_name()))?
+            .map_err(|e| format!("Failed to run {}: {e}", names[0]))?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
         }
         AgentProviderId::CustomAcp => {
             Err("One-shot prompt is not supported for Custom ACP.".to_string())

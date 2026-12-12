@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   activeMention,
   mentionToken,
+  referencedThreadIds,
   replaceMention,
   resolveMentionTarget,
   suggestMentions,
+  threadContextBlock,
 } from "./composer-mentions";
-import type { ModelInfo, ProviderStatus } from "./types";
+import type { AgentThread, ModelInfo, ProviderStatus, ThreadSummary } from "./types";
 import {
   createInitialAgentState,
   enqueueThreadMessage,
@@ -86,5 +88,53 @@ describe("composer mentions", () => {
       content: "Edited",
       destination: { providerId: "codex", model: model.id, reasoningEffort: "high" },
     });
+  });
+});
+
+describe("thread mentions", () => {
+  const summary = (id: string, title: string, extra: Partial<ThreadSummary> = {}): ThreadSummary =>
+    ({
+      id,
+      title,
+      projectPath: "/p",
+      providerId: "opencode",
+      mode: "chat",
+      status: "idle",
+      createdAt: 0,
+      updatedAt: 0,
+      messageCount: 1,
+      ...extra,
+    }) as ThreadSummary;
+
+  it("suggests live threads by title and gives them a stable token", () => {
+    const threads = [
+      summary("t1", "Fix the bibliography"),
+      summary("t2", "Old work", { archived: true }),
+      summary("t3", "Proofread intro"),
+    ];
+    const items = suggestMentions("bib", [], [], threads);
+    expect(items.map((item) => item.label)).toEqual(["Fix the bibliography"]);
+    const [first] = items;
+    expect(first && mentionToken(first)).toBe("@thread/fix-the-bibliography");
+    expect(suggestMentions("old", [], [], threads)).toEqual([]);
+  });
+
+  it("only resolves tokens still present in the prompt", () => {
+    const refs = { "@thread/a": "t1", "@thread/b": "t2" };
+    expect(referencedThreadIds("compare @thread/a with this", refs)).toEqual(["t1"]);
+    expect(referencedThreadIds("@thread/ab", refs)).toEqual([]);
+  });
+
+  it("summarizes a thread's latest reply for another agent", () => {
+    const thread = {
+      summary: summary("t1", "Fix the bibliography", { providerId: "grok" }),
+      messages: [
+        { id: "u", role: "user", parts: [{ type: "text", id: "1", text: "go" }] },
+        { id: "a", role: "assistant", parts: [{ type: "text", id: "2", text: "Merged 3 entries." }] },
+      ],
+    } as unknown as AgentThread;
+    expect(threadContextBlock(thread)).toBe(
+      "### thread/fix-the-bibliography: Fix the bibliography (Grok, idle)\nMerged 3 entries.",
+    );
   });
 });
