@@ -130,7 +130,11 @@ describe("thread mentions", () => {
       summary: summary("t1", "Fix the bibliography", { providerId: "grok" }),
       messages: [
         { id: "u", role: "user", parts: [{ type: "text", id: "1", text: "go" }] },
-        { id: "a", role: "assistant", parts: [{ type: "text", id: "2", text: "Merged 3 entries." }] },
+        {
+          id: "a",
+          role: "assistant",
+          parts: [{ type: "text", id: "2", text: "Merged 3 entries." }],
+        },
       ],
     } as unknown as AgentThread;
     expect(threadContextBlock(thread)).toBe(

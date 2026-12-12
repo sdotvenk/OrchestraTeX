@@ -41,6 +41,8 @@ fn main_window_invokes(
     }
 }
 
+// TeXpresso's Supervisor is a unit struct on platforms without TeXpresso.
+#[allow(clippy::default_constructed_unit_structs)]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -235,6 +237,15 @@ pub fn run() {
                     .title_bar_style(tauri::TitleBarStyle::Overlay)
                     .hidden_title(true)
                     .traffic_light_position(tauri::LogicalPosition::new(14.0, 22.0));
+            }
+
+            // Windows and Linux draw their window controls in the top bar, as macOS does with
+            // its traffic lights, so the app has one title bar on every platform. Set
+            // ORCHESTRATEX_NATIVE_TITLEBAR=1 to keep the system decorations (for example on
+            // tiling window managers).
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            if std::env::var_os("ORCHESTRATEX_NATIVE_TITLEBAR").is_none() {
+                builder = builder.decorations(false);
             }
 
             let opener_handle = app_handle.clone();

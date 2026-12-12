@@ -63,6 +63,10 @@ describe("top bar layout", () => {
     expect(sideWidth - layout.rightInset).toBeGreaterThanOrEqual(338);
   });
 
+  it("puts drawn Windows and Linux controls flush with the edge", () => {
+    expect(titleBarLayout(false, true)).toMatchObject({ leftInset: 14, rightInset: 0 });
+  });
+
   it("reserves native traffic lights without shifting the center track", () => {
     expect(titleBarLayout(true)).toMatchObject({ leftInset: 78, rightInset: 14 });
     expect(titleBarLayout(false)).toEqual({

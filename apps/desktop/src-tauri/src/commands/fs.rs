@@ -999,18 +999,32 @@ pub async fn open_project_terminal(
         {
             return Ok(());
         }
-        return tokio::process::Command::new("cmd.exe")
+        tokio::process::Command::new("cmd.exe")
             .current_dir(&path)
             .creation_flags(0x00000010) // CREATE_NEW_CONSOLE
             .spawn()
             .map(|_| ())
-            .map_err(|e| e.to_string());
+            .map_err(|e| e.to_string())
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = app;
-        for program in ["gnome-terminal", "konsole", "xfce4-terminal", "xterm"] {
+        // The Debian alternative first, then the defaults of common desktops.
+        for program in [
+            "x-terminal-emulator",
+            "ptyxis",
+            "kgx",
+            "gnome-terminal",
+            "konsole",
+            "xfce4-terminal",
+            "tilix",
+            "alacritty",
+            "kitty",
+            "wezterm",
+            "foot",
+            "xterm",
+        ] {
             if tokio::process::Command::new(program)
                 .current_dir(&path)
                 .spawn()

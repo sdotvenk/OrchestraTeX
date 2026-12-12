@@ -58,11 +58,6 @@ impl AgentProviderId {
         }
     }
 
-    /// Whether this provider is driven through the shared Agent Client Protocol adapter.
-    pub fn is_acp(self) -> bool {
-        !matches!(self, AgentProviderId::Claude | AgentProviderId::Codex)
-    }
-
     /// Built-in ACP launch recipe: executable names to look up and the stdio arguments.
     pub fn acp_launch(self) -> Option<(&'static [&'static str], &'static [&'static str])> {
         match self {

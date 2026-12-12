@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use tokio::process::Command as TokioCommand;
 use tokio::sync::OnceCell;
+#[cfg(not(target_os = "windows"))]
 use tokio::time::{timeout, Duration};
 
 static ENRICHED_PATH_CACHE: OnceCell<String> = OnceCell::const_new();

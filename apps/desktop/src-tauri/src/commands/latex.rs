@@ -324,6 +324,7 @@ pub async fn latex_detect_compilers() -> Result<LaTeXCompilersStatus, String> {
     })
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn has_any_compiler(status: &LaTeXCompilersStatus) -> bool {
     status.pdflatex.available
         || status.xelatex.available
@@ -332,6 +333,7 @@ fn has_any_compiler(status: &LaTeXCompilersStatus) -> bool {
         || status.tectonic.available
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 async fn is_compiler_detectable_after_install() -> bool {
     match latex_detect_compilers().await {
         Ok(status) => has_any_compiler(&status),
@@ -787,7 +789,10 @@ fn mirror_source_dirs(source: &Path, target: &Path) -> Result<(), String> {
         .filter_map(Result::ok)
         .filter(|entry| entry.depth() > 0)
     {
-        let relative = entry.path().strip_prefix(source).map_err(|e| e.to_string())?;
+        let relative = entry
+            .path()
+            .strip_prefix(source)
+            .map_err(|e| e.to_string())?;
         let destination = target.join(relative);
         if !destination.starts_with(target) || entry.path().starts_with(target) {
             continue;
@@ -814,9 +819,7 @@ async fn draft_engine(
     match engine {
         "tectonic" => (!custom_args.iter().any(|arg| arg == "--untrusted"))
             .then(|| (engine.to_string(), compiler_bin.to_string())),
-        "pdflatex" | "xelatex" | "lualatex" => {
-            Some((engine.to_string(), compiler_bin.to_string()))
-        }
+        "pdflatex" | "xelatex" | "lualatex" => Some((engine.to_string(), compiler_bin.to_string())),
         "latexmk" if custom_args.is_empty() => {
             if let Some(lua) = lua_draft {
                 return Some(("lualatex".into(), lua.to_string()));
@@ -901,8 +904,10 @@ pub(crate) async fn build_proposal(
         let status = tokio::select! {
             result = child.wait() => result.map_err(|e| e.to_string())?,
             _ = cancelled.changed() => {
-                let mut process = CompilationProcess::default();
-                process.child = Some(child);
+                let mut process = CompilationProcess {
+                    child: Some(child),
+                    ..Default::default()
+                };
                 stop_process(&mut process).await;
                 reader.abort();
                 return Err("Proposal preview cancelled".into());
@@ -2570,11 +2575,16 @@ mod tests {
             assert_eq!(draft, Some((engine.to_string(), "/bin/tex".to_string())));
         }
         let tectonic = draft_engine("tectonic", "/bin/t", "pdflatex", &[], None, env_path).await;
-        assert_eq!(tectonic.map(|(engine, _)| engine).as_deref(), Some("tectonic"));
+        assert_eq!(
+            tectonic.map(|(engine, _)| engine).as_deref(),
+            Some("tectonic")
+        );
         let untrusted = ["--untrusted".to_string()];
-        assert!(draft_engine("tectonic", "/bin/t", "pdflatex", &untrusted, None, env_path)
-            .await
-            .is_none());
+        assert!(
+            draft_engine("tectonic", "/bin/t", "pdflatex", &untrusted, None, env_path)
+                .await
+                .is_none()
+        );
 
         // latexmk drafts with the engine it drives, from its own distribution first.
         let (child, path) = draft_engine("latexmk", latexmk, "xelatex", &[], None, env_path)
@@ -2589,13 +2599,17 @@ mod tests {
         assert_eq!(Path::new(&path), other.join("pdflatex"));
         let lua = draft_engine("latexmk", latexmk, "pdflatex", &[], Some("/lua"), env_path).await;
         assert_eq!(lua, Some(("lualatex".into(), "/lua".into())));
-        assert!(draft_engine("latexmk", latexmk, "lualatex", &[], None, env_path)
-            .await
-            .is_none());
+        assert!(
+            draft_engine("latexmk", latexmk, "lualatex", &[], None, env_path)
+                .await
+                .is_none()
+        );
         let custom = ["-bibtex".to_string()];
-        assert!(draft_engine("latexmk", latexmk, "pdflatex", &custom, None, env_path)
-            .await
-            .is_none());
+        assert!(
+            draft_engine("latexmk", latexmk, "pdflatex", &custom, None, env_path)
+                .await
+                .is_none()
+        );
     }
 
     #[cfg(unix)]
