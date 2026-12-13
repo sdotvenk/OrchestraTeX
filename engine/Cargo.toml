@@ -1,7 +1,7 @@
 # Live preview engine for OrchestraTeX, built separately from the desktop app.
 [workspace]
 resolver = "2"
-members = ["xetex", "helper"]
+members = ["xetex", "helper", "xdv"]
 
 [profile.release]
 debug = 1

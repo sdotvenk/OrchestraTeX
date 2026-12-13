@@ -210,3 +210,32 @@ How it works:
 - Peak RSS was 420 MB on the heavy fixture (194 MB for a clean run) with 64 snapshots holding 149 MiB.
 
 Not yet done: memory reclamation for deferred frees, snapshot pruning for long documents, macOS and Windows write barriers, SyncTeX (disabled in the spike), edits before the first page ships, streaming pages to the app with mid-run cancellation, and the in-app XDV renderer. Phase 3 wraps this engine in a helper process using the existing TeXpresso supervisor protocol.
+
+## H5 MIT XDV-to-PDF preview
+
+`engine/xdv` converts the helper's XDV stream to PDF without xdvipdfmx, so the
+whole live path (engine, helper, converter) is permissively licensed. The app
+renders a PDF when the edited page arrives and again when the document finishes,
+and in between at most every 120 ms. Pages after the edit come from the last
+complete run until the engine reaches them, so the preview keeps its length.
+
+Fidelity against xdvipdfmx (TeX Live 2023, pdftoppm rasters, pixels differing by
+more than 25%):
+
+| Document | Pages | Mean | Worst page | Notes |
+| --- | ---: | ---: | ---: | --- |
+| 64-page fixture (`/tmp/tt/heavy.tex`) | 64 | 0.10% | 2.7% | Only hyperref link borders differ |
+| Math, colors, rotation, fontspec, PNG/JPEG/PDF pictures, TikZ with shadings and opacity, pgfplots surface with colorbar | 1 | 0.18% | 0.18% | Grayscale PNG drawn without xdvipdfmx's calibrated color space |
+
+The same corpus typeset by the live helper converts to the same result.
+
+Speed on the 64-page fixture, edit on page 34 (`examples/live_latency.rs`):
+
+| Step | Median |
+| --- | ---: |
+| Engine rollback and retypeset to the edited page, with IPC | ~23 ms |
+| XDV to PDF, all 64 pages (cached pages reused) | 18.6 ms |
+| Edit sent to PDF bytes ready | 41.7 ms |
+
+Converting the whole fixture cold takes 120 ms; the PDF is about 1.5 MB with
+uncompressed page content.
