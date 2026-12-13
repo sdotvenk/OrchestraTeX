@@ -370,13 +370,13 @@ export function useLatexCompiler({
     };
   }, []);
 
+  // Tectonic alone still counts: it is XeTeX too, and the live engine is far faster.
   const noInstalledTex =
     compilersStatus !== null &&
     !compilersStatus.pdflatex.available &&
     !compilersStatus.xelatex.available &&
     !compilersStatus.lualatex.available &&
-    !compilersStatus.latexmk.available &&
-    !compilersStatus.tectonic.available;
+    !compilersStatus.latexmk.available;
   const liveEngineWanted =
     liveEnabled &&
     !!projectPath &&

@@ -27,7 +27,8 @@ const ARTIFACT_PREFIX = "live-engine:";
 /** The live engine typesets XeLaTeX documents built with default options. */
 /**
  * Whether the built-in engine can preview these settings. With the "auto" compiler
- * it runs only when no TeX is installed, since then it is the only way to build.
+ * it runs only when no TeX distribution is installed (Tectonic alone may be), so
+ * documents written for pdfLaTeX keep their engine.
  */
 export function liveEngineEligible(settings: LaTeXSettings, noInstalledTex = false): boolean {
   if (settings.liveEngine === false) return false;
