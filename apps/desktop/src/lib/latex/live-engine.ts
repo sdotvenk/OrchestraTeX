@@ -25,12 +25,17 @@ export const LIVE_ENGINE_EDIT_DELAY_MS = 25;
 const ARTIFACT_PREFIX = "live-engine:";
 
 /** The live engine typesets XeLaTeX documents built with default options. */
-export function liveEngineEligible(settings: LaTeXSettings): boolean {
+/**
+ * Whether the built-in engine can preview these settings. With the "auto" compiler
+ * it runs only when no TeX is installed, since then it is the only way to build.
+ */
+export function liveEngineEligible(settings: LaTeXSettings, noInstalledTex = false): boolean {
   if (settings.liveEngine === false) return false;
   if (settings.shellEscape || settings.customArgs.length > 0 || settings.customCompilerPath)
     return false;
   return (
     settings.compiler === "xelatex" ||
+    (settings.compiler === "auto" && noInstalledTex) ||
     (settings.compiler === "latexmk" && settings.latexmkEngine === "xelatex")
   );
 }

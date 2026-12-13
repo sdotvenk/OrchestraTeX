@@ -8,13 +8,16 @@
 //!
 //! The helper lives in `engine/` and is found through `ORCHESTRATEX_TEX`, next to
 //! the app executable (where `scripts/build-live-engine.mjs` and
-//! `tauri.live-engine.conf.json` bundle it), in `engine/target/release` for
+//! the `live-engine.conf.json` it writes bundle it), in `engine/target/release` for
 //! development builds, or on the TeX PATH. Its XDV pages become preview PDFs through
 //! the MIT-licensed converter in `engine/xdv`. Its XeLaTeX format is built once per
-//! helper and TeX installation and cached in the app cache directory.
+//! helper and TeX file source and cached in the app cache directory. Without an
+//! installed TeX distribution, TeX files come from Tectonic's bundle, downloaded
+//! on demand into the app cache (see `engine/texfiles`).
 
 use crate::commands::{fs, util};
 use base64::Engine as _;
+use orchestratex_texfiles::{Choice, Kind, Options, TexFiles};
 use serde::{Deserialize, Serialize};
 use std::collections::{hash_map::DefaultHasher, BTreeMap};
 use std::hash::{Hash, Hasher};
@@ -210,6 +213,102 @@ pub struct LiveEngine {
     stream: Arc<std::sync::Mutex<XdvStream>>,
     epoch: std::sync::atomic::AtomicU64,
     preview: Arc<Previewer>,
+    /// TeX support files, opened once per TeX `PATH`.
+    tex: Mutex<Option<(String, Arc<TexFiles>)>>,
+}
+
+/// The TeX files the helper and the converter read: an installed distribution
+/// when there is one, otherwise Tectonic's bundle, downloaded on demand into the
+/// app cache so nothing has to be installed.
+async fn tex_files(
+    app: &AppHandle,
+    engine: &LiveEngine,
+    env_path: &str,
+) -> Result<Arc<TexFiles>, String> {
+    let mut guard = engine.tex.lock().await;
+    if let Some((path, files)) = guard.as_ref() {
+        if path == env_path {
+            return Ok(files.clone());
+        }
+    }
+    // Opening the bundle the first time downloads its index.
+    let _ = app.emit(EVENT, LiveEngineEvent::Preparing);
+    let options = Options {
+        choice: Choice::Auto,
+        path_env: Some(env_path.to_string()),
+        bundle: std::env::var(orchestratex_texfiles::ENV_BUNDLE)
+            .ok()
+            .filter(|v| !v.is_empty()),
+        cache_dir: Some(bundle_cache_dir(app)?),
+    };
+    let files = tauri::async_runtime::spawn_blocking(move || TexFiles::open(&options))
+        .await
+        .map_err(|e| e.to_string())??;
+    let files = Arc::new(files);
+    *guard = Some((env_path.to_string(), files.clone()));
+    Ok(files)
+}
+
+fn bundle_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("tex-bundle"))
+}
+
+/// Environment telling the helper to read the same TeX files as `files`.
+fn tex_env(app: &AppHandle, files: &TexFiles) -> Result<Vec<(&'static str, String)>, String> {
+    let mut env = vec![(
+        orchestratex_texfiles::ENV_SOURCE,
+        if files.is_bundle() {
+            "bundle"
+        } else {
+            "installed"
+        }
+        .to_string(),
+    )];
+    if files.is_bundle() {
+        env.push((
+            orchestratex_texfiles::ENV_CACHE,
+            bundle_cache_dir(app)?.to_string_lossy().into_owned(),
+        ));
+        if let Ok(bundle) = std::env::var(orchestratex_texfiles::ENV_BUNDLE) {
+            env.push((orchestratex_texfiles::ENV_BUNDLE, bundle));
+        }
+    }
+    Ok(env)
+}
+
+/// Converter file lookups: pictures in the project first, then the TeX files.
+struct TexResolver {
+    root: PathBuf,
+    files: Arc<TexFiles>,
+}
+
+impl orchestratex_xdv::Resolver for TexResolver {
+    fn read(
+        &self,
+        name: &str,
+        kind: orchestratex_xdv::FileKind,
+    ) -> Option<(PathBuf, Arc<Vec<u8>>)> {
+        use orchestratex_xdv::FileKind;
+        if kind == FileKind::Picture && !Path::new(name).is_absolute() {
+            let local = self.root.join(name);
+            if let Ok(bytes) = std::fs::read(&local) {
+                return Some((local, Arc::new(bytes)));
+            }
+        }
+        let kind = match kind {
+            FileKind::Tfm => Kind::Tfm,
+            FileKind::Type1 => Kind::Type1,
+            FileKind::Encoding => Kind::Encoding,
+            FileKind::Map => Kind::Map,
+            FileKind::OpenType => Kind::OpenType,
+            FileKind::Picture => Kind::Other,
+        };
+        self.files.read(name, kind)
+    }
 }
 
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(120);
@@ -234,8 +333,11 @@ impl Previewer {
         self.wake.notify_one();
     }
 
-    fn reset(&self, root: &Path, env_path: String) {
-        let resolver = orchestratex_xdv::kpse::KpseResolver::new(root, Some(env_path));
+    fn reset(&self, root: &Path, files: Arc<TexFiles>) {
+        let resolver = TexResolver {
+            root: root.to_path_buf(),
+            files,
+        };
         *self.converter.lock().unwrap() =
             Some(orchestratex_xdv::Converter::new(Box::new(resolver)));
         *self.latest.lock().unwrap() = None;
@@ -361,37 +463,24 @@ pub fn find_helper(env_path: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Cache key for the format: the helper build and the TeX installation it reads.
-fn format_key(helper: &Path, env_path: &str) -> u64 {
+/// Cache key for the format: the helper build and the TeX files it reads.
+fn format_key(helper: &Path, files: &TexFiles) -> u64 {
     let mut hasher = DefaultHasher::new();
     helper.hash(&mut hasher);
     std::fs::metadata(helper)
         .and_then(|m| m.modified())
         .ok()
         .hash(&mut hasher);
-    let kpsewhich = std::env::split_paths(env_path)
-        .map(|dir| {
-            dir.join(if cfg!(windows) {
-                "kpsewhich.exe"
-            } else {
-                "kpsewhich"
-            })
-        })
-        .find(|path| path.is_file());
-    kpsewhich.hash(&mut hasher);
-    if let Some(latex) = kpsewhich.as_ref().and_then(|k| {
-        k.parent()
-            .map(|dir| dir.join("../../texmf-dist/tex/latex/base/latex.ltx"))
-    }) {
-        std::fs::metadata(latex)
-            .and_then(|m| m.modified())
-            .ok()
-            .hash(&mut hasher);
-    }
+    files.identity().hash(&mut hasher);
     hasher.finish()
 }
 
-async fn ensure_format(app: &AppHandle, helper: &Path, env_path: &str) -> Result<PathBuf, String> {
+async fn ensure_format(
+    app: &AppHandle,
+    helper: &Path,
+    env_path: &str,
+    files: &TexFiles,
+) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_cache_dir()
@@ -400,7 +489,7 @@ async fn ensure_format(app: &AppHandle, helper: &Path, env_path: &str) -> Result
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
-    let format = dir.join(format!("xelatex-{:016x}.fmt", format_key(helper, env_path)));
+    let format = dir.join(format!("xelatex-{:016x}.fmt", format_key(helper, files)));
     if tokio::fs::try_exists(&format).await.unwrap_or(false) {
         return Ok(format);
     }
@@ -412,6 +501,7 @@ async fn ensure_format(app: &AppHandle, helper: &Path, env_path: &str) -> Result
             .args(["--make-format", "--format"])
             .arg(&format)
             .env("PATH", env_path)
+            .envs(tex_env(app, files)?)
             .kill_on_drop(true)
             .output(),
     )
@@ -467,7 +557,8 @@ async fn spawn(
 ) -> Result<Session, String> {
     let env_path = super::build_tex_env_path();
     let helper = find_helper(&env_path).ok_or("The live preview helper is not installed")?;
-    let format = ensure_format(app, &helper, &env_path).await?;
+    let files = tex_files(app, engine, &env_path).await?;
+    let format = ensure_format(app, &helper, &env_path, &files).await?;
     let mut command = util::command(helper.to_str().ok_or("Helper path must be valid Unicode")?);
     command
         .arg("--root")
@@ -478,6 +569,7 @@ async fn spawn(
         .arg(&format)
         .current_dir(root)
         .env("PATH", &env_path)
+        .envs(tex_env(app, &files)?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -666,7 +758,8 @@ pub async fn latex_live_engine_start(
     if let Some(old) = guard.take() {
         stop_child(&old).await;
     }
-    engine.preview.reset(&root, super::build_tex_env_path());
+    let files = tex_files(&app, &engine, &super::build_tex_env_path()).await?;
+    engine.preview.reset(&root, files);
     engine.preview.start(app.clone(), engine.stream.clone());
     *guard = Some(
         spawn(

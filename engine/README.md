@@ -15,8 +15,17 @@ byte-identical to a fresh run. See `docs/live-preview-spike.md` for numbers.
   (`xetex/xetex-live.c`). The xdvipdfmx-based `pdf_io` dependency, which is
   GPL, is removed: PDF and image dimensions for `\XeTeXpdffile` and
   `\XeTeXpicfile` come from `src/pic.rs` (lopdf, imagesize).
-- `helper/` is the `orchestratex-tex` binary. It reads TeX files from the
-  installed TeX Live or MiKTeX through `kpsewhich` and the `ls-R` index.
+- `helper/` is the `orchestratex-tex` binary.
+- `texfiles/` (`orchestratex-texfiles`) supplies TeX support files to the
+  helper and the converter. It uses an installed TeX Live or MiKTeX (through
+  `kpsewhich` and the `ls-R` index) when one is on `PATH`, and otherwise
+  Tectonic's TeX Live bundle: files download the first time a document needs
+  them and stay in a local cache, so no TeX install is needed and later builds
+  work offline. `ORCHESTRATEX_TEX_SOURCE` (`auto`, `installed`, `bundle`),
+  `ORCHESTRATEX_TEX_BUNDLE` (URL or local bundle) and `ORCHESTRATEX_TEX_CACHE`
+  override the choice; the app sets them for the helper so both read the same
+  files. The app keeps the bundle cache in its cache directory under
+  `tex-bundle/`.
 - `xdv/` (`orchestratex-xdv`) converts XDV to PDF for the preview, replacing
   xdvipdfmx (GPL) with MIT/Apache crates: lopdf, subsetter, ttf-parser, png and
   flate2. It handles OpenType/TrueType text (subset, CID-keyed), TFM fonts with
@@ -66,14 +75,24 @@ into preview PDFs with `orchestratex-xdv`.
 ## Building and bundling
 
 `node scripts/build-live-engine.mjs` builds a stripped helper for the host (or
-`--target <triple>`) and stages it in `apps/desktop/src-tauri/binaries/`.
-`tauri build --config src-tauri/tauri.live-engine.conf.json` then bundles it as a
-sidecar next to the app executable. Development builds of the app also find
+`--target <triple>`), stages it in `apps/desktop/src-tauri/binaries/` and writes
+`binaries/live-engine.conf.json`. `tauri build --config
+src-tauri/binaries/live-engine.conf.json` then bundles it as a sidecar next to
+the app executable. Development builds of the app also find
 `engine/target/release/orchestratex-tex`, and `ORCHESTRATEX_TEX` overrides both.
 
-The helper links HarfBuzz, ICU, FreeType, Fontconfig, graphite2 and libpng
-dynamically. Release bundles need those linked statically (or shipped) on each
-platform before the sidecar can go into the release workflow.
+The helper links ICU, FreeType, Fontconfig (Linux), graphite2 and libpng
+dynamically; HarfBuzz is compiled in.
+
+- macOS: the script copies the Homebrew copies of those libraries into
+  `binaries/frameworks`, relinks the helper and each library through `@rpath`,
+  ad-hoc signs them, and the generated config puts them in
+  `Contents/Frameworks`, so the app runs on Macs without Homebrew.
+- Linux: the libraries are system packages that WebKitGTK, and so the app,
+  already depends on.
+- Windows: not supported yet. The checkpoint write barrier uses `mprotect` and
+  POSIX signals, which need a `VirtualProtect` and vectored exception handler
+  port, and the libraries would come from vcpkg's static triplet.
 
 ## Licensing
 
