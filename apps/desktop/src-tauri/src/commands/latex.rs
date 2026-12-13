@@ -13,6 +13,7 @@ use tokio::process::Child;
 use tokio::sync::Mutex;
 
 pub(crate) mod live;
+pub(crate) mod live_engine;
 pub(crate) mod pdf_review;
 mod preamble_format;
 pub(crate) mod profile;
@@ -666,7 +667,7 @@ async fn project_diagnostic_paths<'a>(
     }
 }
 
-fn validate_relative_main_file(main_file: &str) -> Result<(), String> {
+pub(crate) fn validate_relative_main_file(main_file: &str) -> Result<(), String> {
     let rel = Path::new(main_file);
     for comp in rel.components() {
         match comp {

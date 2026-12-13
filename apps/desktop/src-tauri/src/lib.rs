@@ -58,6 +58,7 @@ pub fn run() {
         .manage(LaTeXCompilationState::default())
         .manage(commands::proposal_scratch::ProposalPreviews::default())
         .manage(commands::latex::texpresso::Supervisor::default())
+        .manage(commands::latex::live_engine::LiveEngine::default())
         .manage(Mutex::new(WatcherState::default()))
         .manage(Mutex::new(ProjectState::default()))
         .on_window_event(|window, event| {
@@ -187,6 +188,11 @@ pub fn run() {
             commands::latex::texpresso::latex_set_texpresso_opt_in,
             commands::latex::texpresso::latex_texpresso_update,
             commands::latex::texpresso::latex_texpresso_synctex,
+            commands::latex::live_engine::latex_live_engine_available,
+            commands::latex::live_engine::latex_live_engine_start,
+            commands::latex::live_engine::latex_live_engine_edit,
+            commands::latex::live_engine::latex_live_engine_stop,
+            commands::latex::live_engine::latex_live_engine_xdv,
             commands::latex::latex_detect_main_file,
             commands::latex::latex_compile,
             commands::latex::latex_stop_compilation,
@@ -278,6 +284,7 @@ pub fn run() {
             let state = app_handle.state::<AgentManagerState>();
             let latex = app_handle.state::<LaTeXCompilationState>();
             let texpresso = app_handle.state::<commands::latex::texpresso::Supervisor>();
+            let live_engine = app_handle.state::<commands::latex::live_engine::LiveEngine>();
             let proposals = app_handle.state::<commands::proposal_scratch::ProposalPreviews>();
             tauri::async_runtime::block_on(async {
                 tokio::join!(
@@ -287,6 +294,7 @@ pub fn run() {
                     },
                     latex.shutdown(),
                     texpresso.shutdown(),
+                    live_engine.shutdown(),
                     proposals.clear()
                 );
             });
