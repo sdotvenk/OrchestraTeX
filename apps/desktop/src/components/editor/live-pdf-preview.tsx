@@ -66,6 +66,10 @@ interface LivePdfPreviewProps {
   onTexpressoPage: (page: number) => void;
   onTexpressoPaint: (generation: number) => void;
   onToggleLive: () => void;
+  /** Built-in XeLaTeX engine: "preparing" while it downloads TeX files and builds its format. */
+  liveEngineStatus?: "idle" | "preparing" | "running";
+  /** Why the built-in engine is not running, when it should be. */
+  liveEngineNotice?: string | null;
   compileStatus: CompilationStatus;
   compileLog: CompileOutputEvent[];
   diagnostics: LatexDiagnostic[];
@@ -128,6 +132,8 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   onTexpressoClick,
   onTexpressoPaint,
   onToggleLive,
+  liveEngineStatus = "idle",
+  liveEngineNotice = null,
   compileStatus,
   compileLog,
   diagnostics,
@@ -677,6 +683,28 @@ export const LivePdfPreview = memo(function LivePdfPreview({
               <ChatCircle className="size-3.5" aria-hidden="true" />
             </button>
           )}
+          {liveEngineStatus === "preparing" ? (
+            <span
+              role="status"
+              className="badge min-w-0 max-w-full gap-1.5 whitespace-nowrap"
+              title="The first live preview downloads the TeX files it needs and builds the XeLaTeX format. Later previews start instantly and work offline."
+            >
+              <span
+                className="size-1.5 shrink-0 rounded-full bg-[var(--warn)]"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 truncate">Preparing live engine…</span>
+            </span>
+          ) : liveEngineNotice ? (
+            <span
+              role="status"
+              className="badge min-w-0 max-w-full gap-1.5 whitespace-nowrap text-error"
+              title={liveEngineNotice}
+            >
+              <WarningCircle className="size-3.5 shrink-0" weight="fill" aria-hidden="true" />
+              <span className="min-w-0 truncate">Live engine off</span>
+            </span>
+          ) : null}
           {previewLabel && (imageMode || displayedArtifact) && (
             <span
               className="badge min-w-0 max-w-full gap-1.5 whitespace-nowrap"

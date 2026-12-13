@@ -87,7 +87,12 @@ dynamically; HarfBuzz is compiled in.
 - macOS: the script copies the Homebrew copies of those libraries into
   `binaries/frameworks`, relinks the helper and each library through `@rpath`,
   ad-hoc signs them, and the generated config puts them in
-  `Contents/Frameworks`, so the app runs on Macs without Homebrew.
+  `Contents/Frameworks`, so the app runs on Macs without Homebrew. Tauri signs
+  the helper with the hardened runtime, which only loads libraries signed by
+  the same team, so the config also applies
+  `src-tauri/live-engine.entitlements.plist`
+  (`com.apple.security.cs.disable-library-validation`). The script signs the
+  staged helper the same way and runs `--version` to catch a broken signature.
 - Linux: the libraries are system packages that WebKitGTK, and so the app,
   already depends on.
 - Windows: not supported yet. The checkpoint write barrier uses `mprotect` and

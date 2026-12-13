@@ -6625,6 +6625,8 @@ export default function EditorPage() {
                               onTexpressoPage={latexCompiler.setTexpressoPage}
                               onTexpressoPaint={latexCompiler.onTexpressoPaint}
                               onToggleLive={handleToggleLive}
+                              liveEngineStatus={latexCompiler.liveEngineStatus}
+                              liveEngineNotice={latexCompiler.liveEngineNotice}
                               compileStatus={latexCompiler.compileStatus}
                               compileLog={latexCompiler.compileLog}
                               diagnostics={latexCompiler.diagnostics}
