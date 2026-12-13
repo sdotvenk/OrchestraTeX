@@ -62,7 +62,12 @@ typedef enum {
 #if !defined(__clang__)
 #error "The XeTeX engine must be built with clang for live checkpoints"
 #endif
+#if defined(__APPLE__)
+/* Mach-O section names are "segment,section". */
+#pragma clang section bss="__DATA,txp_bss" data="__DATA,txp_data"
+#else
 #pragma clang section bss="txp_bss" data="txp_data"
+#endif
 void txp_free(void *p);
 #define free(p) txp_free(p)
 #define mfree(p) (txp_free(p), (void *) NULL)
