@@ -5,6 +5,12 @@ document once, takes a snapshot of the engine's memory after every page, and
 when a source file changes it rolls back to the last page that did not read the
 changed text and typesets forward from there. Pages are streamed as XDV.
 
+Files TeX writes and reads back (`.aux`, `.toc`, `.out`) carry over between
+passes the way a second `xelatex` run reads the first one's: when a pass ends
+and one of them changed, the helper rolls back to before TeX read it and runs
+again, at most twice per edit. That is what resolves cross-references, the
+table of contents and TikZ `remember picture` overlays such as cover pages.
+
 On a 64-page test document an edit on page 36 reaches the changed page in about
 37 ms (engine plus IPC), and the stream after any number of edits is
 byte-identical to a fresh run. See `docs/live-preview-spike.md` for numbers.

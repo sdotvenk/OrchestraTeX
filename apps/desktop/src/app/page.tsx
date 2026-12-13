@@ -6627,6 +6627,7 @@ export default function EditorPage() {
                               onToggleLive={handleToggleLive}
                               liveEngineStatus={latexCompiler.liveEngineStatus}
                               liveEngineNotice={latexCompiler.liveEngineNotice}
+                              liveLatencyMs={latexCompiler.liveLatencyMs}
                               compileStatus={latexCompiler.compileStatus}
                               compileLog={latexCompiler.compileLog}
                               diagnostics={latexCompiler.diagnostics}

@@ -70,6 +70,8 @@ interface LivePdfPreviewProps {
   liveEngineStatus?: "idle" | "preparing" | "running";
   /** Why the built-in engine is not running, when it should be. */
   liveEngineNotice?: string | null;
+  /** Milliseconds from the last edit to its live preview appearing. */
+  liveLatencyMs?: number | null;
   compileStatus: CompilationStatus;
   compileLog: CompileOutputEvent[];
   diagnostics: LatexDiagnostic[];
@@ -134,6 +136,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
   onToggleLive,
   liveEngineStatus = "idle",
   liveEngineNotice = null,
+  liveLatencyMs = null,
   compileStatus,
   compileLog,
   diagnostics,
@@ -307,7 +310,9 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     : !showingProposal && isDraft
       ? "Draft"
       : !showingProposal && isLiveEngine
-        ? "Live"
+        ? liveLatencyMs === null
+          ? "Live"
+          : `Live · ${formatLatency(liveLatencyMs)}`
         : null;
   const previewDetail = usesLiveRenderer
     ? imageMode
@@ -319,7 +324,15 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           .filter(Boolean)
           .join(" ")
     : isLiveEngine
-      ? "Live preview from the built-in XeLaTeX engine. Press Compile for a full build with links, SyncTeX and an updated bibliography."
+      ? [
+          "Live preview from the built-in XeLaTeX engine.",
+          liveLatencyMs === null
+            ? null
+            : `Your last edit reached the preview in ${formatLatency(liveLatencyMs)}.`,
+          "Press Compile for a full build with links, SyncTeX and an updated bibliography.",
+        ]
+          .filter(Boolean)
+          .join(" ")
       : "Draft PDF. References update after the full build.";
 
   const canZoom = !imageMode && (displayedArtifact || showingProposal);
@@ -1097,3 +1110,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     </div>
   );
 });
+
+function formatLatency(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
