@@ -48,8 +48,9 @@ fn main() {
     cxx_cfg.cpp(true);
 
     // The live checkpoint code groups engine globals with `#pragma clang section`.
+    // On MSVC targets clang-cl takes the MSVC-style flags below.
     if env::var_os("CC").is_none() {
-        c_cfg.compiler("clang");
+        c_cfg.compiler(if target.contains("-msvc") { "clang-cl" } else { "clang" });
     }
 
     for flag in C_FLAGS {

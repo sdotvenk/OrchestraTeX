@@ -99,11 +99,16 @@ dynamically; HarfBuzz is compiled in.
   `src-tauri/live-engine.entitlements.plist`
   (`com.apple.security.cs.disable-library-validation`). The script signs the
   staged helper the same way and runs `--version` to catch a broken signature.
-- Linux: the libraries are system packages that WebKitGTK, and so the app,
-  already depends on.
-- Windows: not supported yet. The checkpoint write barrier uses `mprotect` and
-  POSIX signals, which need a `VirtualProtect` and vectored exception handler
-  port, and the libraries would come from vcpkg's static triplet.
+- Linux: the script links ICU, FreeType, Fontconfig and libpng statically
+  (ICU's soname changes with every distribution release), leaving only glibc,
+  libstdc++ and graphite2, and fails if anything else is left.
+- Windows: the libraries come from vcpkg's static triplet
+  (`x64-windows-static-release`) with a static C runtime, so the helper is one
+  `.exe`. Build with clang-cl and `VCPKG_ROOT` set. The engine's globals go in
+  one section through `#pragma clang section`; COFF has no start and stop
+  symbols, so `xetex-live.c` finds it in the PE section table through two
+  marker globals, and the write barrier uses `VirtualProtect` and a vectored
+  exception handler instead of `mprotect` and `SIGSEGV`.
 
 ## Licensing
 

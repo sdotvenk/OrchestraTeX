@@ -18,6 +18,13 @@
 // soname changes with every distribution release. The helper then needs only
 // glibc, libstdc++ and graphite2, so one build runs on any distribution the app
 // does. Set ORCHESTRATEX_DYNAMIC_LIBS=1 to link everything dynamically instead.
+//
+// On Windows the libraries come from vcpkg's x64-windows-static-release triplet
+// (or arm64-windows-static-release) and the C runtime is linked statically, so
+// the helper is one self-contained .exe. It needs clang-cl (Visual Studio's
+// "C++ Clang tools" component, or LLVM) and VCPKG_ROOT pointing at a vcpkg
+// checkout with icu, freetype, fontconfig, graphite2 and libpng installed for
+// that triplet.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -41,6 +48,7 @@ if (!target) {
 
 const apple = target.includes("apple");
 const linux = target.includes("linux");
+const windows = target.includes("windows");
 const cargoArgs = ["build", "--release", "-p", "orchestratex-tex", "--target", target];
 console.log(`[live-engine] cargo ${cargoArgs.join(" ")}`);
 const env = {
@@ -53,6 +61,15 @@ if (apple) {
   // Room to rewrite library paths after linking.
   const key = `CARGO_TARGET_${target.toUpperCase().replaceAll("-", "_")}_RUSTFLAGS`;
   env[key] = `${process.env[key] ?? ""} -C link-arg=-Wl,-headerpad_max_install_names`.trim();
+}
+if (windows) {
+  const triplet = target.startsWith("aarch64")
+    ? "arm64-windows-static-release"
+    : "x64-windows-static-release";
+  env.TECTONIC_DEP_BACKEND = "vcpkg";
+  env.VCPKGRS_TRIPLET = process.env.VCPKGRS_TRIPLET ?? triplet;
+  const key = `CARGO_TARGET_${target.toUpperCase().replaceAll("-", "_")}_RUSTFLAGS`;
+  env[key] = `${process.env[key] ?? ""} -C target-feature=+crt-static`.trim();
 }
 if (linux && !process.env.ORCHESTRATEX_DYNAMIC_LIBS) {
   // Tectonic's own recipe for portable Linux binaries: static where an archive
@@ -74,6 +91,8 @@ console.log(`[live-engine] Staged ${path.relative(repoRoot, staged)}`);
 
 const frameworks = apple ? bundleDylibs(staged) : [];
 if (linux) checkLinuxHelper(staged);
+// The relinked or statically linked helper must start.
+if (windows) execFileSync(staged, ["--version"], { stdio: "inherit" });
 const config = {
   bundle: {
     externalBin: ["binaries/orchestratex-tex"],
@@ -96,7 +115,8 @@ console.log(`[live-engine] Wrote ${path.relative(repoRoot, configPath)}`);
 /** Fail the build if the Linux helper loads a library that varies between distributions. */
 function checkLinuxHelper(helper) {
   if (!process.env.ORCHESTRATEX_DYNAMIC_LIBS) {
-    const stable = /^(linux-vdso|ld-linux[\w-]*|libc|libm|libdl|libpthread|librt|libgcc_s|libstdc\+\+|libgraphite2)\.so/;
+    const stable =
+      /^(linux-vdso|ld-linux[\w-]*|libc|libm|libdl|libpthread|librt|libgcc_s|libstdc\+\+|libgraphite2)\.so/;
     const needed = execFileSync("ldd", [helper], { encoding: "utf8" })
       .split("\n")
       .map((line) => line.trim().split(" ")[0])
