@@ -11,8 +11,13 @@
 //
 // On macOS those libraries come from Homebrew, which other Macs don't have, so
 // the script copies them into binaries/frameworks, points the helper and each
-// library at them through @rpath, and has Tauri copy them into Contents/Frameworks. Linux
-// packages get them from the system (WebKitGTK already depends on them).
+// library at them through @rpath, and has Tauri copy them into Contents/Frameworks.
+//
+// On Linux the libraries are linked statically where a static archive exists
+// (ICU, FreeType, Fontconfig, libpng and their dependencies), because ICU's
+// soname changes with every distribution release. The helper then needs only
+// glibc, libstdc++ and graphite2, so one build runs on any distribution the app
+// does. Set ORCHESTRATEX_DYNAMIC_LIBS=1 to link everything dynamically instead.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -35,6 +40,7 @@ if (!target) {
 }
 
 const apple = target.includes("apple");
+const linux = target.includes("linux");
 const cargoArgs = ["build", "--release", "-p", "orchestratex-tex", "--target", target];
 console.log(`[live-engine] cargo ${cargoArgs.join(" ")}`);
 const env = {
@@ -48,6 +54,13 @@ if (apple) {
   const key = `CARGO_TARGET_${target.toUpperCase().replaceAll("-", "_")}_RUSTFLAGS`;
   env[key] = `${process.env[key] ?? ""} -C link-arg=-Wl,-headerpad_max_install_names`.trim();
 }
+if (linux && !process.env.ORCHESTRATEX_DYNAMIC_LIBS) {
+  // Tectonic's own recipe for portable Linux binaries: static where an archive
+  // exists, dynamic for libc and for libraries without one (graphite2).
+  env.TECTONIC_PKGCONFIG_FORCE_SEMI_STATIC = "1";
+  env.PKG_CONFIG_ALL_STATIC = "1";
+  env.PKG_CONFIG_ALLOW_SYSTEM_LIBS = "1";
+}
 execFileSync("cargo", cargoArgs, { cwd: path.join(repoRoot, "engine"), stdio: "inherit", env });
 
 const exe = target.includes("windows") ? ".exe" : "";
@@ -60,6 +73,7 @@ fs.chmodSync(staged, 0o755);
 console.log(`[live-engine] Staged ${path.relative(repoRoot, staged)}`);
 
 const frameworks = apple ? bundleDylibs(staged) : [];
+if (linux) checkLinuxHelper(staged);
 const config = {
   bundle: {
     externalBin: ["binaries/orchestratex-tex"],
@@ -78,6 +92,24 @@ const config = {
 const configPath = path.join(binaries, "live-engine.conf.json");
 fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
 console.log(`[live-engine] Wrote ${path.relative(repoRoot, configPath)}`);
+
+/** Fail the build if the Linux helper loads a library that varies between distributions. */
+function checkLinuxHelper(helper) {
+  if (!process.env.ORCHESTRATEX_DYNAMIC_LIBS) {
+    const stable = /^(linux-vdso|ld-linux[\w-]*|libc|libm|libdl|libpthread|librt|libgcc_s|libstdc\+\+|libgraphite2)\.so/;
+    const needed = execFileSync("ldd", [helper], { encoding: "utf8" })
+      .split("\n")
+      .map((line) => line.trim().split(" ")[0])
+      .filter(Boolean);
+    const unstable = needed.filter((lib) => !stable.test(path.basename(lib)));
+    if (unstable.length > 0) {
+      throw new Error(
+        `The helper still loads ${unstable.join(", ")}. Install the static -dev packages, or set ORCHESTRATEX_DYNAMIC_LIBS=1.`,
+      );
+    }
+  }
+  execFileSync(helper, ["--version"], { stdio: "inherit" });
+}
 
 /** Libraries outside the OS that `file` loads, as [reference, resolved path]. */
 function foreignDeps(file) {
