@@ -173,3 +173,19 @@ Eight alternating edits to the included page produced the expected two image fin
 Forward search from `results.tex:2` moved the pane from physical page 1 to page 2 and marked the returned point. Clicking that point opened `results.tex` at line 2. The app maps the displayed image rectangle to MuPDF page points and checks the request, source sequence, frame revision and page for inverse results. Every published image also has its own ID so a restarted helper cannot accept a click meant for the preceding image. When the renderer supplies the clicked word, the app can correct the native line if that word identifies a single nearby source line. Otherwise navigation uses the native location. Image-mode comments keep the **switch to PDF to comment** hint because the line estimate cannot establish a persistent anchor. [Headless SyncTeX protocol](https://github.com/DominikPeters/texpresso/blob/89c61f4074790e39cb87fb31d236a6e568b9b83d/PREVIEW-PROTOCOL.md)
 
 Killing the helper launcher exposed a descendant that kept stdout open. The supervisor now observes child exit as well as stdout and reaps the process group on failure. A second trial killed the launcher with `SIGKILL` and separately suspended the helper group with `SIGSTOP` before a same-page render request. The latter hit the 350 ms warm watchdog. Both cases entered fallback and recovered on a new process group. The probe briefly suspended each replacement to verify the full H1 PDF painted in the pane before the image returned. An edit after crash recovery changed the image and saved the expected source. Both old process groups were gone before the trial finished.
+
+## H1b precompiled preamble
+
+**Decision (2026-12-13). Ship for pdfLaTeX drafts.** Loading the preamble is 50–70% of a single pass, so seeded pdfLaTeX drafts now load a format dumped from the seed's preamble with mylatexformat. XeLaTeX cannot use this yet: `xetex -ini` refuses to dump native fonts. LuaLaTeX keeps Lua state outside the format.
+
+Linux container, TeX Live 2023, median of five warm runs on the synthetic article and a heavy variant adding TikZ, pgfplots, microtype and cleveref.
+
+| Single pass, seconds | Synthetic | Heavy |
+| --- | ---: | ---: |
+| pdfLaTeX | 0.417 | 0.828 |
+| pdfLaTeX, preamble only | 0.219 | 0.579 |
+| pdfLaTeX with precompiled preamble | 0.323 | 0.446 |
+| XeLaTeX to XDV | 0.498 | 0.957 |
+| XeLaTeX, preamble only | 0.318 | 0.680 |
+
+The heavy fixture's draft PDF text and 50 dpi rasters of pages 1 and 34 matched a normal pass exactly. After a full pdfLaTeX build becomes the seed, the format is dumped in the background into that build directory, so it is discarded with the seed when the preamble, include structure, compiler or profile changes. Drafts hard-link or copy it into their own directory and pass `-fmt`. Shell escape and custom arguments opt out. A dump failure, such as missing mylatexformat, or a draft log that does not show the format loading disables it for that seed. Full builds and export never use the format. [Implementation](../apps/desktop/src-tauri/src/commands/latex/preamble_format.rs)
