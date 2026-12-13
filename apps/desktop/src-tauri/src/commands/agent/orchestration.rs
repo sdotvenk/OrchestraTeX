@@ -1348,7 +1348,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             delegate["inputSchema"]["properties"]["provider"]["enum"],
-            json!(["claude", "codex"])
+            json!(["claude", "codex", "grok", "opencode"])
         );
         assert!(AgentProviderId::Claude.require_enabled().is_ok());
         assert!(AgentProviderId::Codex.require_enabled().is_ok());

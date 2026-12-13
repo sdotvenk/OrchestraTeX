@@ -737,6 +737,7 @@ pub fn aggregate_entries(entries: &[UsageLogEntry]) -> UsageLogQueryResult {
 
     let mut by_provider_map: BTreeMap<String, (AgentProviderId, Vec<&UsageLogEntry>)> =
         BTreeMap::new();
+    #[allow(clippy::type_complexity)]
     let mut by_pm: BTreeMap<(String, Option<String>), (AgentProviderId, Vec<&UsageLogEntry>)> =
         BTreeMap::new();
     let mut by_day_map: BTreeMap<(String, String), (AgentProviderId, Vec<&UsageLogEntry>)> =

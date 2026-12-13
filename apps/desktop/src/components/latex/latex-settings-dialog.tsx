@@ -23,13 +23,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import type {
-  AgentProviderId,
-  AgentSettings,
-  InteractionMode,
-  ProviderCustomSettings,
-  ProviderStatus,
-  RuntimeMode,
+import {
+  AGENT_PROVIDERS,
+  type AgentProviderId,
+  type AgentSettings,
+  type InteractionMode,
+  type ProviderCustomSettings,
+  type ProviderStatus,
+  type RuntimeMode,
 } from "@/lib/agent/types";
 import { buildProviderCustomConfigs, splitArgsString } from "@/lib/agent/use-agent-settings";
 import {
@@ -81,10 +82,7 @@ const SETTINGS_TABS = [
   { id: "about", label: "About" },
 ] as const;
 
-const CLI_PATH_FIELDS = [
-  { id: "claude", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
-] as const;
+const CLI_PATH_FIELDS = AGENT_PROVIDERS.map(({ id, name }) => ({ id, label: name }));
 
 const TRANSPORT_LABELS: Partial<Record<string, string>> = {
   "cli-stream": "CLI stream",
@@ -1202,6 +1200,12 @@ export function LaTeXSettingsDialog({
                   };
                 })}
               />
+              <p className={`${ROW_HINT} -mt-1 pb-1`}>
+                Live preview works with every engine: a quick single pass between full builds, then
+                a full{" "}
+                {settings.compiler === "auto" ? "build" : COMPILER_DISPLAY_NAMES[settings.compiler]}{" "}
+                build refreshes references.
+              </p>
 
               {(settings.compiler === "latexmk" || settings.compiler === "auto") && (
                 <SelectField
@@ -1227,6 +1231,22 @@ export function LaTeXSettingsDialog({
                   id="settings-auto-compile"
                   checked={settings.autoCompile}
                   onCheckedChange={(v) => onUpdateSettings({ autoCompile: v })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 py-2">
+                <div>
+                  <label htmlFor="settings-live-engine" className={ROW_LABEL}>
+                    Instant XeLaTeX preview
+                  </label>
+                  <p className={ROW_HINT}>
+                    Live preview redraws as you type when the compiler is XeLaTeX
+                  </p>
+                </div>
+                <Switch
+                  id="settings-live-engine"
+                  checked={settings.liveEngine !== false}
+                  onCheckedChange={(v) => onUpdateSettings({ liveEngine: v })}
                 />
               </div>
 
@@ -1483,10 +1503,10 @@ export function LaTeXSettingsDialog({
                       onChange={(v) =>
                         onUpdateAgentSettings({ defaultProvider: v as AgentProviderId })
                       }
-                      options={[
-                        { value: "claude", label: "Claude Code" },
-                        { value: "codex", label: "OpenAI Codex" },
-                      ]}
+                      options={AGENT_PROVIDERS.map(({ id, name }) => ({
+                        value: id,
+                        label: id === "codex" ? "OpenAI Codex" : name,
+                      }))}
                     />
 
                     <SelectField

@@ -1,7 +1,7 @@
 use serde::Serialize;
 use tauri::AppHandle;
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const MAX_SPELLCHECK_TEXT_BYTES: usize = 64 * 1024;
 #[cfg(target_os = "macos")]
 const MAX_MISSPELLINGS_PER_REQUEST: usize = 100;

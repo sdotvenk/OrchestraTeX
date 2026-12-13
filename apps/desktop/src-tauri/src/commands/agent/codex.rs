@@ -1217,7 +1217,7 @@ async fn handle_codex_notification(
             {
                 if let Some(tu_val) = params.get("tokenUsage") {
                     if let Some(mgr) = app.try_state::<super::AgentManagerState>() {
-                        if let Ok(log) = mgr.get_usage_log(&app).await {
+                        if let Ok(log) = mgr.get_usage_log(app).await {
                             let model = store.get_thread_model(&project_path, &local_tid).await;
                             let _ = log
                                 .record_codex_cumulative(

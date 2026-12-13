@@ -1,0 +1,18 @@
+[package]
+name = "orchestratex-xdv"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Converts XeTeX's XDV output to PDF for OrchestraTeX's live preview"
+
+[dependencies]
+flate2 = "1"
+lopdf = { version = "0.48", default-features = false }
+imagesize = "0.15"
+png = "0.18"
+subsetter = "0.2"
+ttf-parser = "0.25"
+
+[dev-dependencies]
+base64 = "0.22"
+serde_json = "1"

@@ -11,8 +11,10 @@ import {
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
+import { invoke } from "@tauri-apps/api/core";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { threadContextBlock } from "@/lib/agent/composer-mentions";
 import { formatModelDisplayName, formatProviderDisplayName } from "@/lib/agent/model-display";
 import { type ScoreMark, scoreTurnId } from "@/lib/agent/score";
 import { getThreadFamily } from "@/lib/agent/thread-lineage";
@@ -25,6 +27,7 @@ import {
 import type {
   AgentProviderId,
   AgentSettings,
+  AgentThread,
   AttachmentInput,
   InteractionMode,
   RuntimeMode,
@@ -337,6 +340,32 @@ export const AgentPanel = memo(function AgentPanel({
       await sendMessage(content, attachments, opts);
     },
     [sendMessage],
+  );
+
+  const resolveThreadContext = useCallback(
+    async (threadIds: string[]) => {
+      if (!projectPath) return "";
+      const threads = await Promise.all(
+        threadIds.map((threadId) =>
+          invoke<AgentThread>("agent_load_thread", { projectPath, threadId }),
+        ),
+      );
+      return threads.map(threadContextBlock).join("\n\n");
+    },
+    [projectPath],
+  );
+
+  const handleSendToThread = useCallback(
+    async (threadId: string, content: string, attachments: AttachmentInput[]) => {
+      const target = agent.threads.find((thread) => thread.id === threadId);
+      if (!target || target.archived) throw new Error("That thread is no longer available.");
+      if (target.status === "running" || target.status === "waiting_input") {
+        await agent.queueMessage(threadId, content, attachments);
+      } else {
+        await agent.dispatchMessageToThread(threadId, content, attachments);
+      }
+    },
+    [agent],
   );
 
   const handleQuickPrompt = useCallback(
@@ -862,6 +891,9 @@ export const AgentPanel = memo(function AgentPanel({
                   onAgentInteraction={() => void agent.ensureProviders()}
                   onDelegateMessage={agent.delegateMessage}
                   onSendMessage={handleSend}
+                  mentionableThreads={agent.threads}
+                  resolveThreadContext={resolveThreadContext}
+                  onSendToThread={handleSendToThread}
                   onQueueMessage={agent.queueMessage}
                   onChangeQueue={agent.changeQueue}
                   onSteerActiveTurn={agent.steerTurn}

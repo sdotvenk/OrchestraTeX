@@ -41,6 +41,8 @@ fn main_window_invokes(
     }
 }
 
+// TeXpresso's Supervisor is a unit struct on platforms without TeXpresso.
+#[allow(clippy::default_constructed_unit_structs)]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -56,6 +58,7 @@ pub fn run() {
         .manage(LaTeXCompilationState::default())
         .manage(commands::proposal_scratch::ProposalPreviews::default())
         .manage(commands::latex::texpresso::Supervisor::default())
+        .manage(commands::latex::live_engine::LiveEngine::default())
         .manage(Mutex::new(WatcherState::default()))
         .manage(Mutex::new(ProjectState::default()))
         .on_window_event(|window, event| {
@@ -185,6 +188,12 @@ pub fn run() {
             commands::latex::texpresso::latex_set_texpresso_opt_in,
             commands::latex::texpresso::latex_texpresso_update,
             commands::latex::texpresso::latex_texpresso_synctex,
+            commands::latex::live_engine::latex_live_engine_available,
+            commands::latex::live_engine::latex_live_engine_start,
+            commands::latex::live_engine::latex_live_engine_edit,
+            commands::latex::live_engine::latex_live_engine_refresh,
+            commands::latex::live_engine::latex_live_engine_stop,
+            commands::latex::live_engine::latex_live_engine_pdf,
             commands::latex::latex_detect_main_file,
             commands::latex::latex_compile,
             commands::latex::latex_stop_compilation,
@@ -237,6 +246,15 @@ pub fn run() {
                     .traffic_light_position(tauri::LogicalPosition::new(14.0, 22.0));
             }
 
+            // Windows and Linux draw their window controls in the top bar, as macOS does with
+            // its traffic lights, so the app has one title bar on every platform. Set
+            // ORCHESTRATEX_NATIVE_TITLEBAR=1 to keep the system decorations (for example on
+            // tiling window managers).
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            if std::env::var_os("ORCHESTRATEX_NATIVE_TITLEBAR").is_none() {
+                builder = builder.decorations(false);
+            }
+
             let opener_handle = app_handle.clone();
             builder = builder.on_navigation(move |url| {
                 if is_app_url(url, tauri::is_dev()) {
@@ -267,6 +285,7 @@ pub fn run() {
             let state = app_handle.state::<AgentManagerState>();
             let latex = app_handle.state::<LaTeXCompilationState>();
             let texpresso = app_handle.state::<commands::latex::texpresso::Supervisor>();
+            let live_engine = app_handle.state::<commands::latex::live_engine::LiveEngine>();
             let proposals = app_handle.state::<commands::proposal_scratch::ProposalPreviews>();
             tauri::async_runtime::block_on(async {
                 tokio::join!(
@@ -276,6 +295,7 @@ pub fn run() {
                     },
                     latex.shutdown(),
                     texpresso.shutdown(),
+                    live_engine.shutdown(),
                     proposals.clear()
                 );
             });

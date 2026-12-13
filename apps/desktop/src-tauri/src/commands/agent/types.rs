@@ -8,11 +8,20 @@ pub enum AgentProviderId {
     Codex,
     Antigravity,
     CustomAcp,
+    /// xAI Grok Build, spoken to over its native ACP transport (`grok agent stdio`).
+    Grok,
+    /// OpenCode, spoken to over its native ACP transport (`opencode acp`).
+    #[serde(rename = "opencode")]
+    OpenCode,
 }
 
 /// Controls provider availability across launch, discovery, persistence and usage.
-pub const ENABLED_PROVIDERS: &[AgentProviderId] =
-    &[AgentProviderId::Claude, AgentProviderId::Codex];
+pub const ENABLED_PROVIDERS: &[AgentProviderId] = &[
+    AgentProviderId::Claude,
+    AgentProviderId::Codex,
+    AgentProviderId::Grok,
+    AgentProviderId::OpenCode,
+];
 
 impl AgentProviderId {
     pub fn enabled(self) -> bool {
@@ -33,6 +42,8 @@ impl AgentProviderId {
             AgentProviderId::Codex => "Codex",
             AgentProviderId::Antigravity => "Antigravity",
             AgentProviderId::CustomAcp => "Custom ACP",
+            AgentProviderId::Grok => "Grok",
+            AgentProviderId::OpenCode => "OpenCode",
         }
     }
 
@@ -42,6 +53,18 @@ impl AgentProviderId {
             AgentProviderId::Codex => "codex login",
             AgentProviderId::Antigravity => "agy acp --login",
             AgentProviderId::CustomAcp => "",
+            AgentProviderId::Grok => "grok login",
+            AgentProviderId::OpenCode => "opencode auth login",
+        }
+    }
+
+    /// Built-in ACP launch recipe: executable names to look up and the stdio arguments.
+    pub fn acp_launch(self) -> Option<(&'static [&'static str], &'static [&'static str])> {
+        match self {
+            AgentProviderId::Antigravity => Some((&["agy"], &["acp", "--stdio"])),
+            AgentProviderId::Grok => Some((&["grok"], &["agent", "stdio"])),
+            AgentProviderId::OpenCode => Some((&["opencode"], &["acp"])),
+            _ => None,
         }
     }
 }

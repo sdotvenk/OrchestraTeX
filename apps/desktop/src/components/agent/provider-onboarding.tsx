@@ -8,7 +8,7 @@ import {
   WarningCircle,
 } from "@phosphor-icons/react";
 import { useState } from "react";
-import type { AgentProviderId, ProviderStatus } from "@/lib/agent/types";
+import { AGENT_PROVIDERS, type AgentProviderId, type ProviderStatus } from "@/lib/agent/types";
 import { ProviderIcon } from "./icons";
 
 interface ProviderOnboardingProps {
@@ -136,8 +136,8 @@ export function ProviderOnboarding({
 
               {!p.installed && (
                 <div className="text-[11px] text-muted font-mono">
-                  {p.id === "claude" && "Install: npm i -g @anthropic-ai/claude-code"}
-                  {p.id === "codex" && "Install: npm i -g @openai/codex"}
+                  {AGENT_PROVIDERS.find((provider) => provider.id === p.id)?.install &&
+                    `Install: ${AGENT_PROVIDERS.find((provider) => provider.id === p.id)?.install}`}
                 </div>
               )}
 

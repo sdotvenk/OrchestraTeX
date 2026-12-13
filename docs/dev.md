@@ -67,6 +67,8 @@ In evolving OrchestraTeX from LMMs-Lab Writer to replace the legacy embedded Ope
    - *How implemented*: Rust backend speaks directly over stdin/stdout to official TOS-compliant agent transports:
      - **Claude Code**: `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --forward-subagent-text` (live session controls, step-isolated multi-turn block IDs, `AskUserQuestion` cards, `ExitPlanMode` approvals, tool approvals, model cost & rate-limit snapshots).
      - **OpenAI Codex**: `codex app-server --stdio` over JSON-RPC 2.0 (dedicated turn processes, steer/interrupt/fork/compact, `requestUserInput` cards, command/file approvals, token usage & rate-limit windows).
+     - **Grok**: ACP over `grok agent stdio` (`--always-approve` inserted for full access); models from `grok models`.
+     - **OpenCode**: ACP over `opencode acp`; models from `opencode models`.
      - ACP adapter code remains behind the Rust provider availability gate. Existing ACP threads remain in local storage.
 
 6. **macOS Version-Agnostic Packaging**:
@@ -80,7 +82,7 @@ In evolving OrchestraTeX from LMMs-Lab Writer to replace the legacy embedded Ope
 
 | Command | Purpose |
 | --- | --- |
-| `agent_list_providers` | Detect Claude Code and Codex availability, authentication, models and commands |
+| `agent_list_providers` | Detect Claude Code, Codex, Grok and OpenCode availability, authentication, models and commands |
 | `agent_refresh_rate_limits` | Refresh provider quota/rate-limit windows |
 | `agent_list_threads` | List persisted threads for a project |
 | `agent_load_thread` | Load thread transcript, usage snapshot, tasks, and pending interaction |
