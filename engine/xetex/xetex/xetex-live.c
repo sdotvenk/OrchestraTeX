@@ -79,7 +79,9 @@ void txp_shipout_region(void **ptr, size_t *len);
 #define MAX_REGIONS 96
 #define MAX_SNAPSHOTS 4096
 #define MAX_FILES 64
-#define PAGE 4096
+/* The VM page size: 4 KiB on x86, 16 KiB on Apple silicon. */
+static size_t txp_page_size = 4096;
+#define PAGE txp_page_size
 /* Regions at least this large get write-protected interiors; smaller ones are
  * copied at every checkpoint. */
 #define PROTECT_MIN (4 * PAGE)
@@ -132,6 +134,7 @@ static volatile sig_atomic_t *page_captured = NULL; /* baseline copied yet? */
 static snapshot_t *snapshots[MAX_SNAPSHOTS];
 static int nsnapshots = 0;
 static struct sigaction previous_segv;
+static struct sigaction previous_bus;
 
 /* Statistics the driver can read. */
 size_t txp_stat_snapshot_bytes = 0;
@@ -229,13 +232,15 @@ on_segv(int sig, siginfo_t *info, void *context)
     }
     if (i >= 0)
         return; /* raced with another fault on the same page */
-    if (previous_segv.sa_flags & SA_SIGINFO)
-        previous_segv.sa_sigaction(sig, info, context);
-    else if (previous_segv.sa_handler != SIG_DFL && previous_segv.sa_handler != SIG_IGN)
-        previous_segv.sa_handler(sig);
+    /* macOS reports writes to protected pages as SIGBUS. */
+    struct sigaction *previous = sig == SIGBUS ? &previous_bus : &previous_segv;
+    if (previous->sa_flags & SA_SIGINFO)
+        previous->sa_sigaction(sig, info, context);
+    else if (previous->sa_handler != SIG_DFL && previous->sa_handler != SIG_IGN)
+        previous->sa_handler(sig);
     else {
-        signal(SIGSEGV, SIG_DFL);
-        raise(SIGSEGV);
+        signal(sig, SIG_DFL);
+        raise(sig);
     }
 }
 
@@ -275,6 +280,10 @@ static void
 build_units(void)
 {
     size_t cap = 0, pcap = 0;
+    long page_size = sysconf(_SC_PAGESIZE);
+
+    if (page_size > 0)
+        txp_page_size = (size_t) page_size;
 
     for (int r = 0; r < nregions; r++) {
         uintptr_t start = (uintptr_t) regions[r].ptr;
@@ -344,6 +353,7 @@ build_units(void)
     action.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigemptyset(&action.sa_mask);
     sigaction(SIGSEGV, &action, &previous_segv);
+    sigaction(SIGBUS, &action, &previous_bus);
     protect_all_clean();
 }
 
