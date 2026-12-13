@@ -36,22 +36,19 @@ export function ProviderIcon({
         </svg>
       );
     case "grok":
-      // Redrawn after the Grok mark: a broken ring cut by a diagonal slash.
+      // Redrawn after the Grok Build mark: a hexagon with an arrow cut out of it.
       return (
         <svg
           viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          fill="currentColor"
           aria-hidden="true"
           className={className}
           style={color}
         >
-          <path d="M16.9 5.4A8 8 0 0 0 5.6 16.5L3 21" />
-          <path d="M19.2 9.6A8 8 0 0 1 9.4 19.6" />
-          <path d="M8.6 15.4 21 3" />
+          <path
+            fillRule="evenodd"
+            d="M11.13 2.90Q12.00 2.40 12.87 2.90L19.45 6.70Q20.31 7.20 20.31 8.20L20.31 15.80Q20.31 16.80 19.45 17.30L12.87 21.10Q12.00 21.60 11.13 21.10L4.55 17.30Q3.69 16.80 3.69 15.80L3.69 8.20Q3.69 7.20 4.55 6.70ZM5.30 8.03Q5.00 7.85 5.35 7.85L18.85 7.85Q19.20 7.85 19.02 8.15L12.33 19.30Q12.15 19.60 12.15 19.25L12.15 12.65Q12.15 12.30 11.85 12.12Z"
+          />
         </svg>
       );
     case "opencode":
