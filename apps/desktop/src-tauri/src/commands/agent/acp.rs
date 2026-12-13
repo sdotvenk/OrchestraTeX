@@ -548,7 +548,12 @@ impl AcpClient {
             return Err("This ACP provider cannot run a delegated turn in Plan mode.".into());
         }
 
-        if let Some(ref model) = thread.summary.model {
+        if let Some(ref model) = thread
+            .summary
+            .model
+            .as_ref()
+            .filter(|model| model.as_str() != PROVIDER_DEFAULT_MODEL)
+        {
             if let Some(cfg_id) = self
                 .session_model_config_id
                 .lock()
@@ -568,7 +573,7 @@ impl AcpClient {
                     .lock()
                     .await
                     .get(&session_id)
-                    .map(|ms| ms.iter().any(|m| m.id == *model))
+                    .map(|ms| ms.iter().any(|m| m.id == **model))
                     .unwrap_or(false);
                 if has_session_model {
                     let _ = self
@@ -952,12 +957,20 @@ pub async fn probe_acp(
             }
             (vec![], args, String::new(), name)
         }
-        _ => (
-            vec![],
-            vec![],
-            String::new(),
-            provider_id.display_name().to_string(),
-        ),
+        _ => match provider_id.acp_launch() {
+            Some((names, args)) => (
+                names.to_vec(),
+                args.iter().map(|arg| arg.to_string()).collect(),
+                provider_id.login_command().to_string(),
+                provider_id.display_name().to_string(),
+            ),
+            None => (
+                vec![],
+                vec![],
+                String::new(),
+                provider_id.display_name().to_string(),
+            ),
+        },
     };
 
     let custom_bin = if provider_id == AgentProviderId::CustomAcp {
@@ -1002,9 +1015,14 @@ pub async fn probe_acp(
     let mut auth_error: Option<String> = None;
     let mut models: Vec<ModelInfo> = Vec::new();
 
-    if provider_id == AgentProviderId::Antigravity {
+    let version_arg = match provider_id {
+        AgentProviderId::Antigravity | AgentProviderId::OpenCode => Some("--version"),
+        AgentProviderId::Grok => Some("version"),
+        _ => None,
+    };
+    if let Some(version_arg) = version_arg {
         version = timeout(Duration::from_secs(3), async {
-            let out = spawn_cli_command(&bin_path, &["--version".to_string()], "")
+            let out = spawn_cli_command(&bin_path, &[version_arg.to_string()], "")
                 .await
                 .kill_on_drop(true)
                 .output()
@@ -1050,9 +1068,17 @@ pub async fn probe_acp(
         }
     }
 
-    if provider_id == AgentProviderId::Antigravity && authenticated {
+    let lists_models = matches!(
+        provider_id,
+        AgentProviderId::Antigravity | AgentProviderId::Grok | AgentProviderId::OpenCode
+    );
+    if lists_models && authenticated {
         if let Ok(Ok(out)) = timeout(
-            Duration::from_secs(4),
+            Duration::from_secs(if provider_id == AgentProviderId::Antigravity {
+                4
+            } else {
+                8
+            }),
             spawn_cli_command(&bin_path, &["models".to_string()], "")
                 .await
                 .kill_on_drop(true)
@@ -1063,6 +1089,10 @@ pub async fn probe_acp(
             let text = String::from_utf8_lossy(&out.stdout);
             models = parse_agy_models_output(&text);
         }
+    }
+    if models.is_empty() && provider_id.acp_launch().is_some() {
+        // The agent picks its own model when it cannot list them; delegation still needs a target.
+        models.push(provider_default_model());
     }
 
     // Antigravity only supports ACP for external clients; Google has warned that
@@ -1370,7 +1400,7 @@ async fn handle_acp_session_update(
         "usage_update" => {
             if let Some(project_path) = get_turn_project(active_turns, session_id).await {
                 if let Some(mgr) = app.try_state::<super::AgentManagerState>() {
-                    if let Ok(log) = mgr.get_usage_log(&app).await {
+                    if let Ok(log) = mgr.get_usage_log(app).await {
                         let model = store.get_thread_model(&project_path, &local_tid).await;
                         let _ = log
                             .record_acp_update(
@@ -2543,11 +2573,36 @@ pub fn parse_acp_usage(update: &Value) -> Option<TokenUsageSnapshot> {
     })
 }
 
+/// Model id that leaves the choice to the agent's own configured default.
+pub const PROVIDER_DEFAULT_MODEL: &str = "default";
+
+fn provider_default_model() -> ModelInfo {
+    ModelInfo {
+        id: PROVIDER_DEFAULT_MODEL.to_string(),
+        name: "Provider default".to_string(),
+        description: Some("Uses the model configured in the agent CLI".to_string()),
+        supports_effort: false,
+        supported_effort_levels: Vec::new(),
+        default_effort: None,
+        supports_fast_mode: false,
+        is_default: true,
+        context_window: None,
+    }
+}
+
 fn parse_agy_models_output(text: &str) -> Vec<ModelInfo> {
     let mut models = Vec::new();
     for line in text.lines() {
-        let trimmed = line.trim();
+        let trimmed = line.trim().trim_start_matches(['*', '-', '•']).trim();
+        let looks_like_id = trimmed.split_whitespace().next().is_some_and(|id| {
+            id.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':'))
+                && id
+                    .chars()
+                    .any(|c| c.is_ascii_digit() || matches!(c, '-' | '/'))
+        });
         if trimmed.is_empty()
+            || !looks_like_id
             || trimmed.starts_with("Fetching")
             || trimmed.starts_with("Error:")
             || trimmed.starts_with("Available")
@@ -3116,5 +3171,20 @@ Error: something else
         assert_eq!(models[2].id, "gemini-4-pro");
         assert_eq!(models[2].name, "gemini-4-pro");
         assert!(!models[2].is_default);
+    }
+
+    #[test]
+    fn parses_opencode_and_grok_model_listings() {
+        let opencode = "opencode/big-pickle\nanthropic/claude-sonnet-5-5\n";
+        let models = parse_agy_models_output(opencode);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[1].id, "anthropic/claude-sonnet-5-5");
+
+        let grok = "MODEL            DESCRIPTION\n* grok-build-0.1   Default coding model\n  grok-4.3         General\n";
+        let models = parse_agy_models_output(grok);
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["grok-build-0.1", "grok-4.3"]
+        );
     }
 }

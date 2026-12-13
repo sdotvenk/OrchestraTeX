@@ -3,6 +3,8 @@ import type { AgentProviderId } from "./types";
 const PROVIDER_DISPLAY_NAMES: Record<AgentProviderId, string> = {
   claude: "Claude Code",
   codex: "Codex",
+  grok: "Grok",
+  opencode: "OpenCode",
 };
 
 /**

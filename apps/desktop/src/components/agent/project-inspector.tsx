@@ -3,7 +3,7 @@
 import type { GitStatus } from "@orchestratex/shared";
 import { invoke } from "@tauri-apps/api/core";
 import { type FormEvent, type ReactNode, useState } from "react";
-import type { AgentProviderId } from "@/lib/agent/types";
+import { AGENT_PROVIDERS, type AgentProviderId } from "@/lib/agent/types";
 import { CheckoutChip, formatSize, useCheckoutStorage } from "./checkout-choice";
 import { ProviderIcon } from "./icons";
 import {
@@ -67,10 +67,9 @@ export interface ProjectInspectorProps {
   className?: string;
 }
 
-const PROVIDER_OPTIONS: { id: AgentProviderId; label: string }[] = [
-  { id: "claude", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
-];
+const PROVIDER_OPTIONS: { id: AgentProviderId; label: string }[] = AGENT_PROVIDERS.map(
+  ({ id, name }) => ({ id, label: name }),
+);
 
 const REPEAT_OPTIONS: { label: string; ms: number | null }[] = [
   { label: "Once", ms: null },

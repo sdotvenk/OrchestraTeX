@@ -146,10 +146,17 @@ async fn delegate(
     let state = app.state::<AgentManagerState>();
     task.provider_id.require_enabled()?;
     let store = state.get_store(app).await?;
-    let queue_id = task.queue.as_ref().map(super::QueuedTarget::message_id).transpose()?;
+    let queue_id = task
+        .queue
+        .as_ref()
+        .map(super::QueuedTarget::message_id)
+        .transpose()?;
     let queued_child = || async {
         let Some(id) = queue_id else { return Ok(None) };
-        let Some(summary) = store.get_thread_summary(&project_path, &id.to_string()).await? else {
+        let Some(summary) = store
+            .get_thread_summary(&project_path, &id.to_string())
+            .await?
+        else {
             return Ok(None);
         };
         if summary.parent_thread_id.as_deref() != Some(task.parent_thread_id.as_str()) {

@@ -108,6 +108,7 @@ impl ProjectArtifacts {
             .map(|build| build.output.path())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn publish(
         &mut self,
         output: JobDirectory,

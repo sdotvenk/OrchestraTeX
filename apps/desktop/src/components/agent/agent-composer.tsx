@@ -5,6 +5,7 @@ import {
   ArrowBendUpRight,
   ArrowUp,
   CaretDown,
+  ChatsCircle,
   FilePdf,
   FileText,
   Microphone,
@@ -20,6 +21,7 @@ import {
   activeMention,
   type MentionItem,
   mentionToken,
+  referencedThreadIds,
   replaceMention,
   resolveMentionTarget,
   suggestMentions,
@@ -63,6 +65,8 @@ import { CheckoutChip, CheckoutChoice } from "./checkout-choice";
 import { ProviderIcon } from "./icons";
 import { fileToAttachmentInput, flattenFileNodes } from "./utils";
 
+const EMPTY_THREADS: readonly ThreadSummary[] = [];
+
 interface LocalAttachment {
   id: string;
   input: AttachmentInput;
@@ -84,6 +88,16 @@ export interface AgentDraftInjection {
 
 interface AgentComposerProps {
   projectPath: string | null;
+  /** Other threads in this project that can be @-mentioned as context or sent a follow-up. */
+  mentionableThreads?: readonly ThreadSummary[];
+  /** Load mentioned threads and render them as prompt context. */
+  resolveThreadContext?: (threadIds: string[]) => Promise<string>;
+  /** Send a prompt to another thread without switching to it. */
+  onSendToThread?: (
+    threadId: string,
+    content: string,
+    attachments: AttachmentInput[],
+  ) => Promise<void>;
   captureCurrentPdf?: () => Promise<AttachmentInput>;
   files: FileNode[];
   activeFile?: string | null;
@@ -214,13 +228,18 @@ export function AgentComposer({
   compact = false,
   latestBuildLogExcerpt = null,
   spellCheck = true,
+  mentionableThreads = EMPTY_THREADS,
+  resolveThreadContext,
+  onSendToThread,
 }: AgentComposerProps) {
   const [text, setText] = useState("");
   const [cursor, setCursor] = useState(0);
   const [mentionChoice, setMentionChoice] = useState<Extract<
     MentionItem,
-    { kind: "agent" }
+    { kind: "agent" | "thread" }
   > | null>(null);
+  const [threadRefs, setThreadRefs] = useState<Record<string, string>>({});
+  const [routeThread, setRouteThread] = useState<ThreadSummary | null>(null);
   const [destination, setDestination] = useState<DelegateDestination | null>(null);
   const [delegateError, setDelegateError] = useState<string | null>(null);
   const [sendingDelegation, setSendingDelegation] = useState(false);
@@ -361,21 +380,33 @@ export function AgentComposer({
   const mention = activeMention(text, cursor);
   const mentionKey = mention ? `mention:${mention.start}:${mention.query}` : null;
   const chosenTarget =
-    mentionChoice && activeThread && !activeThread.summary.archived
+    mentionChoice?.kind === "agent" && activeThread && !activeThread.summary.archived
       ? resolveMentionTarget(mentionChoice, {
           models: defaultModelByProvider,
           efforts: defaultEffortByProvider,
         })
       : null;
-  const mentionActions = chosenTarget
-    ? ["Mention in prompt", "Delegate to…"]
-    : ["Mention in prompt"];
+  const mentionActions =
+    mentionChoice?.kind === "thread"
+      ? onSendToThread
+        ? ["Attach as context", "Send to this thread"]
+        : ["Attach as context"]
+      : chosenTarget
+        ? ["Mention in prompt", "Delegate to…"]
+        : ["Mention in prompt"];
+  const otherThreads = useMemo(
+    () =>
+      mentionableThreads.filter(
+        (thread) => thread.id !== activeThread?.summary.id && thread.projectPath === projectPath,
+      ),
+    [mentionableThreads, activeThread?.summary.id, projectPath],
+  );
   const matchingMentions = useMemo(
     () =>
       mentionKey && mentionKey !== dismissedPopoverKey
-        ? suggestMentions(mention?.query ?? "", projectFilePaths, providers)
+        ? suggestMentions(mention?.query ?? "", projectFilePaths, providers, otherThreads)
         : [],
-    [dismissedPopoverKey, mentionKey, mention?.query, projectFilePaths, providers],
+    [dismissedPopoverKey, mentionKey, mention?.query, projectFilePaths, providers, otherThreads],
   );
 
   const trimmedStart = text.trimStart();
@@ -453,8 +484,22 @@ export function AgentComposer({
 
   const selectMentionAction = (index: number) => {
     if (!mentionChoice) return;
+    if (mentionChoice.kind === "thread") {
+      const token = mentionToken(mentionChoice);
+      if (index === 1 && onSendToThread) {
+        setRouteThread(mentionChoice.thread);
+        setDestination(null);
+        setDelegateError(null);
+        insertMention("");
+      } else if (index === 0) {
+        setThreadRefs((refs) => ({ ...refs, [token]: mentionChoice.thread.id }));
+        insertMention(token);
+      }
+      return;
+    }
     if (index === 1 && !chosenTarget) return;
     if (index === 1 && chosenTarget) {
+      setRouteThread(null);
       setDestination(chosenTarget);
       setDelegateError(null);
       insertMention("");
@@ -621,7 +666,18 @@ export function AgentComposer({
               selection: activeChip ? { label: activeChip.label } : null,
             })
           : text;
-      const composedContent = `${chipPrefix}${buildLogPrefix}${request}`.trim();
+      const mentionedThreads = referencedThreadIds(text, threadRefs);
+      let threadContext = "";
+      if (mentionedThreads.length && resolveThreadContext) {
+        try {
+          const context = (await resolveThreadContext(mentionedThreads)).trim();
+          if (context) threadContext = `Context from other threads:\n\n${context}\n\n`;
+        } catch (error) {
+          setDelegateError(`Could not read a mentioned thread: ${String(error)}`);
+          return;
+        }
+      }
+      const composedContent = `${threadContext}${chipPrefix}${buildLogPrefix}${request}`.trim();
       const displayOpts = fillFromWord
         ? { displayText: FILL_FROM_WORD }
         : figureKind
@@ -637,6 +693,7 @@ export function AgentComposer({
       const savedAttachments = attachments;
       const savedContextChip = activeChip;
       const savedIncludeBuildLog = includeBuildLog;
+      const savedRoute = routeThread;
 
       setText("");
       setCursor(0);
@@ -647,6 +704,8 @@ export function AgentComposer({
       setAttachments([]);
       setContextChip(null);
       setIncludeBuildLog(false);
+      setThreadRefs({});
+      setRouteThread(null);
       onRemoveSelectedLineRange?.();
       setDismissedPopoverKey(null);
       setActivePopoverIdx(0);
@@ -654,6 +713,10 @@ export function AgentComposer({
       requestAnimationFrame(() => adjustTextareaHeight());
 
       try {
+        if (savedRoute && onSendToThread) {
+          await onSendToThread(savedRoute.id, composedContent, currentAtts);
+          return;
+        }
         if (destination) {
           if (!activeThread) throw new Error("Open an active thread to delegate.");
           if (isRunning) {
@@ -692,6 +755,13 @@ export function AgentComposer({
         await onSendMessage(composedContent, currentAtts, displayOpts);
       } catch (err) {
         const queueing = mode === "queue" || (mode === "auto" && isRunning);
+        if (savedRoute) {
+          setDelegateError(err instanceof Error ? err.message : String(err));
+          setRouteThread((current) => current ?? savedRoute);
+          setText((curr) => curr || savedText);
+          setAttachments((curr) => (curr.length > 0 ? curr : savedAttachments));
+          return;
+        }
         if (destination || queueing) {
           setDelegateError(err instanceof Error ? err.message : String(err));
           setDestination((current) => current ?? destination);
@@ -738,6 +808,10 @@ export function AgentComposer({
       latestBuildLogExcerpt?.trim,
       latestBuildLogExcerpt,
       includeBuildLog,
+      threadRefs,
+      resolveThreadContext,
+      routeThread,
+      onSendToThread,
     ],
   );
 
@@ -783,12 +857,13 @@ export function AgentComposer({
 
     if (
       e.key === "Backspace" &&
-      destination &&
+      (destination || routeThread) &&
       e.currentTarget.selectionStart === 0 &&
       e.currentTarget.selectionEnd === 0
     ) {
       e.preventDefault();
       setDestination(null);
+      setRouteThread(null);
       return;
     }
 
@@ -881,7 +956,7 @@ export function AgentComposer({
         >
           <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted">
             <span className="truncate font-medium">
-              {mentionChoice?.label ?? "Mention a file or agent"}
+              {mentionChoice?.label ?? "Mention a file, agent or thread"}
             </span>
             <span className="shrink-0">Tab / Enter</span>
           </div>
@@ -898,10 +973,12 @@ export function AgentComposer({
                   ? null
                   : item.kind === "file"
                     ? (typeof previous !== "object" || previous.kind !== "file") && "Project files"
-                    : (typeof previous !== "object" ||
-                        previous.kind !== "agent" ||
-                        previous.provider.id !== item.provider.id) &&
-                      item.provider.name;
+                    : item.kind === "thread"
+                      ? (typeof previous !== "object" || previous.kind !== "thread") && "Threads"
+                      : (typeof previous !== "object" ||
+                          previous.kind !== "agent" ||
+                          previous.provider.id !== item.provider.id) &&
+                        item.provider.name;
               const label = typeof item === "string" ? item : item.label;
               const selected = idx === activeOption;
               return (
@@ -927,6 +1004,8 @@ export function AgentComposer({
                     {typeof item !== "string" &&
                       (item.kind === "file" ? (
                         <FileText className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+                      ) : item.kind === "thread" ? (
+                        <ChatsCircle className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
                       ) : (
                         <ProviderIcon
                           providerId={item.provider.id}
@@ -940,6 +1019,12 @@ export function AgentComposer({
                     </span>
                     {typeof item !== "string" && item.kind === "agent" && !item.model && (
                       <span className="ml-auto shrink-0 text-muted">Agent</span>
+                    )}
+                    {typeof item !== "string" && item.kind === "thread" && (
+                      <span className="ml-auto flex shrink-0 items-center gap-1 text-muted">
+                        <ProviderIcon providerId={item.thread.providerId} className="size-3" />
+                        {item.thread.status === "running" ? "Working" : "Thread"}
+                      </span>
                     )}
                   </button>
                 </div>
@@ -1356,6 +1441,26 @@ export function AgentComposer({
             </button>
           </div>
         )}
+        {routeThread && (
+          <div className="mb-2 inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border border-border bg-accent-soft pl-2 pr-1 text-xs text-accent">
+            <ArrowBendUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+            <ProviderIcon providerId={routeThread.providerId} className="size-3 shrink-0" />
+            <span className="min-w-0 truncate" title={routeThread.title}>
+              To {routeThread.title || "Untitled thread"}
+            </span>
+            <button
+              type="button"
+              aria-label="Remove thread destination"
+              className="btn-ghost inline-flex size-5 shrink-0 items-center justify-center rounded"
+              onClick={() => {
+                setRouteThread(null);
+                textareaRef.current?.focus();
+              }}
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {destination && (
           <div className="mb-2 inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border border-border bg-accent-soft pl-2 pr-1 text-xs text-accent">
             <ArrowBendUpRight className="size-3.5 shrink-0" aria-hidden="true" />
@@ -1623,7 +1728,13 @@ export function AgentComposer({
                 disabled={!canSend}
                 onClick={() => void handleSubmit("auto")}
                 className={`h-7 whitespace-nowrap px-3 rounded-[8px] text-[12.5px] font-semibold ${sendButtonStyle} inline-flex items-center justify-center disabled:opacity-40 shrink-0`}
-                title={destination ? "Send to new subthread (Enter)" : "Send message (Enter)"}
+                title={
+                  destination
+                    ? "Send to new subthread (Enter)"
+                    : routeThread
+                      ? "Send to the chosen thread (Enter)"
+                      : "Send message (Enter)"
+                }
               >
                 Send
               </button>
@@ -1633,8 +1744,20 @@ export function AgentComposer({
                 disabled={!canSend}
                 onClick={() => void handleSubmit("auto")}
                 className={`size-7 rounded-[8px] ${sendButtonStyle} inline-flex items-center justify-center disabled:opacity-40 shrink-0`}
-                title={destination ? "Send to new subthread (Enter)" : "Send message (Enter)"}
-                aria-label={destination ? "Send to new subthread" : "Send message"}
+                title={
+                  destination
+                    ? "Send to new subthread (Enter)"
+                    : routeThread
+                      ? "Send to the chosen thread (Enter)"
+                      : "Send message (Enter)"
+                }
+                aria-label={
+                  destination
+                    ? "Send to new subthread"
+                    : routeThread
+                      ? "Send to thread"
+                      : "Send message"
+                }
               >
                 <ArrowUp className="size-3.5" weight="bold" aria-hidden="true" />
               </button>

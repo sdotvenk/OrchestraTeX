@@ -16,36 +16,39 @@
 
 </div>
 
+> [!NOTE]
+> **OrchestraTeX is no longer in active development.** 0.3.0 is the final feature release. The code stays MIT-licensed and open here, and pull requests are still welcome.
+
 <div align="center">
-<img src="docs/imgs/dock.png" alt="Source beside a docked Claude Code thread, with a command approval card" width="900">
+<img src="docs/imgs/dock.png" alt="Source, a docked Claude Code thread that delegated to Codex and Grok, and the live PDF" width="900">
 </div>
 
 ---
 
-Claude Code and OpenAI Codex work on your paper like Overleaf collaborators. Their edits show up in the source with Keep and Undo, the PDF rebuilds as they work, and every turn lands in Git history. Everything runs on your machine through the CLIs you're already signed in to.
+Claude Code, OpenAI Codex, Grok and OpenCode work on your paper like Overleaf collaborators. Their edits show up in the source with Keep and Undo, the PDF rebuilds as they work, and every turn lands in Git history. Everything runs on your machine through the CLIs you're already signed in to.
 
 ## Write with agents in the document
 
-Agent edits are attributed in the gutter and can be kept or undone one at a time. The PDF shows when it's behind, and SyncTeX jumps in both directions. The Score drawer plots what each thread read, edited, compiled and waited on.
+Agent edits are attributed in the gutter and can be kept or undone one at a time. The PDF shows when it's behind, and SyncTeX jumps in both directions. The Score drawer plots what each thread read, edited, compiled and waited on. In Chat mode it opens as a tray under the conversation that you can resize, or minimize with its caret button, `Esc`, or a double-click on the grip.
 
 <div align="center">
-<img src="docs/imgs/write.png" alt="Write view with source, live PDF and the Score drawer" width="900">
+<img src="docs/imgs/write.png" alt="Chat mode with a thread, the live PDF and the Score tray" width="900">
 </div>
 
 ## Orchestrate threads across harnesses
 
-Threads are grouped by project, with filters for running and waiting work. One Model · Effort chip opens the harness, model, effort, Build/Plan mode, access and workspace settings. Threads can delegate to other harnesses as child threads, and the inspector shows checkout, working changes, the last build and the delegation tree.
+Threads are grouped by project, with filters for running and waiting work. One Model · Effort chip opens the harness, model, effort, Build/Plan mode, access and workspace settings. A lead thread can delegate to any other harness as a child thread, so Claude can hand the bibliography to Codex and the algebra to Grok. In the composer, `@thread` attaches another thread's latest answer as context or sends your message straight to that thread. The inspector shows checkout, working changes, the last build and the delegation tree.
 
 <div align="center">
-<img src="docs/imgs/agents.png" alt="Agents workspace with thread list, transcript and project inspector" width="900">
+<img src="docs/imgs/agents.png" alt="Composer @-mention menu offering agents and other threads" width="900">
 </div>
 
 ## Build, diagnose, fix
 
-Recompile and the engine menu live on the preview: latexmk, pdfLaTeX, XeLaTeX, LuaLaTeX and Tectonic. Problems link to the line and can be handed to an agent. Renaming a file offers to update its `\input` references.
+Recompile and the engine menu live on the preview: latexmk, pdfLaTeX, XeLaTeX, LuaLaTeX and Tectonic. Live preview works with all of them: drafts run a single fast pass of the selected engine (or latexmk's engine), seeded with the aux files from the last full build so references stay resolved. Problems link to the line and can be handed to an agent. Renaming a file offers to update its `\input` references.
 
 <div align="center">
-<img src="docs/imgs/build.png" alt="Engine menu and Problems drawer with Fix with Claude" width="900">
+<img src="docs/imgs/build.png" alt="Problems drawer with latexmk warnings and Go to line" width="900">
 </div>
 
 ## History you can restore
@@ -53,7 +56,7 @@ Recompile and the engine menu live on the preview: latexmk, pdfLaTeX, XeLaTeX, L
 Every agent turn is a checkpoint you can diff, restore or revert hunk by hunk. Stage and commit with an AI-written message and agent trailers, label versions, and push.
 
 <div align="center">
-<img src="docs/imgs/history.png" alt="History with checkpoint timeline, inline diff and commit panel" width="900">
+<img src="docs/imgs/history.png" alt="History with checkpoints, an inline diff and the commit panel" width="900">
 </div>
 
 ## Usage across harnesses
@@ -65,7 +68,7 @@ Limit windows, tokens by harness and model, cache share and the heaviest threads
 Home lists recent projects with their thread state, detects or installs a LaTeX distribution (TinyTeX, Tectonic, BasicTeX, MacTeX, MiKTeX, TeX Live) and checks each agent CLI.
 
 <div align="center">
-<img src="docs/imgs/home.png" alt="Home with recent projects and machine setup" width="900">
+<img src="docs/imgs/home.png" alt="Home with recent projects, LaTeX detection and agent CLI checks" width="900">
 </div>
 
 ## Lux and Nocturne
@@ -85,6 +88,16 @@ Home lists recent projects with their thread state, detects or installs a LaTeX 
 
 Auto follows the system appearance. Wide windows can show source, thread and PDF side by side.
 
+The screenshots above were taken from the 0.3.0 app running on Linux.
+
+## Windows and Linux
+
+macOS, Windows and Linux builds come from the same code, on x64 and ARM64. On Windows and Linux the app draws its own title bar with platform-style window controls; set `ORCHESTRATEX_NATIVE_TITLEBAR=1` to use the system frame instead. Agent CLIs are found in the places their installers put them (npm, pnpm, Volta, Scoop, WinGet, Chocolatey, `~/.local/bin` and each CLI's own folder), and npm's `.cmd` wrappers on Windows are unwrapped so prompts never pass through `cmd.exe`.
+
+<div align="center">
+<img src="docs/imgs/windows.png" alt="OrchestraTeX on Windows with drawn window controls" width="900">
+</div>
+
 ---
 
 ## Agent runtime
@@ -93,6 +106,10 @@ The Rust backend (`apps/desktop/src-tauri/src/commands/agent/`) talks to locally
 
 1. **Claude Code (`claude.rs`)**: `claude -p --input-format stream-json --output-format stream-json …`. Live model and permission changes, streaming, slash commands, question, plan and tool approval cards, cost and context tracking, rate-limit windows, forking and `/compact`.
 2. **OpenAI Codex (`codex.rs`)**: JSON-RPC 2.0 over `codex app-server --stdio` with a dedicated process for each dispatch. Model list, reasoning effort, thread start/resume/fork/compact, turn steer and interrupt, input and approval cards, token usage and rate-limit windows.
+3. **Grok (`acp.rs`)**: the Agent Client Protocol over `grok agent stdio` (`--always-approve` with full access). Models come from `grok models`.
+4. **OpenCode (`acp.rs`)**: the Agent Client Protocol over `opencode acp`. Models come from `opencode models`, so any provider OpenCode is configured for works.
+
+Every harness gets the same orchestration tools over MCP, so any thread can delegate to any other.
 
 ## Quick start
 
@@ -106,7 +123,9 @@ pnpm tauri:dev
 1. Sign in to the CLIs you use, or use **Sign in in Terminal** in the agent panel:
    - Claude Code: `claude auth login`
    - OpenAI Codex: `codex login`
-2. Install a TeX engine from Home if none is detected. Tectonic is the smallest and fetches packages on demand.
+   - Grok: `grok login`
+   - OpenCode: `opencode auth login`
+2. Install a TeX engine from Home if none is detected. Tectonic is the smallest and fetches packages on demand, but any engine works, including for live preview.
 3. Open a LaTeX folder. `Cmd/Ctrl+Enter` compiles, `Cmd/Ctrl+P` toggles the PDF, and `Cmd/Ctrl+L` opens the agent panel.
 
 ## Build from source

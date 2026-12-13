@@ -34,6 +34,8 @@ export interface LaTeXSettings extends LaTeXBuildProfile {
   livePreviewByMode?: { chat?: boolean; ide?: boolean };
   cleanAuxOnClose: boolean;
   experimentalTexpresso: boolean;
+  /** Instant XeLaTeX preview with the built-in live engine; on unless false. */
+  liveEngine?: boolean;
 }
 
 export type LatexBuildMode = "draft" | "full";
@@ -42,7 +44,8 @@ export interface LatexPreviewArtifact {
   path: string;
   projectPath: string;
   mainFile: string;
-  mode: LatexBuildMode;
+  /** `live` previews come from the built-in live engine. */
+  mode: LatexBuildMode | "live";
   revision: number;
   editedAt: number | null;
   startedAt: number;
@@ -110,7 +113,7 @@ export const COMPILER_DISPLAY_NAMES: Record<LaTeXCompiler, string> = {
 };
 
 export const COMPILER_DESCRIPTIONS: Record<LaTeXCompiler, string> = {
-  auto: "Uses Tectonic by default and system LuaLaTeX for documents that require it",
+  auto: "Prefers Tectonic, then your TeX distribution, and LuaLaTeX for documents that require it",
   latexmk: "Automated multi-pass build tool for references & BibTeX/Biber",
   pdflatex: "Standard fast LaTeX compiler",
   xelatex: "Recommended for Unicode, custom system fonts, and CJK documents",

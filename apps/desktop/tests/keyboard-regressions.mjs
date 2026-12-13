@@ -209,6 +209,21 @@ try {
   assert.equal(await score.evaluate((element) => element === document.activeElement), true);
   assert.equal(await page.evaluate(() => sessionStorage.getItem("chat-score-visible")), "false");
 
+  // The tray minimizes itself from its own header, from Escape, and from a double-click.
+  await score.click();
+  await splitter.waitFor();
+  await button("Minimize Score").click();
+  await splitter.waitFor({ state: "hidden" });
+  assert.equal(await score.evaluate((element) => element === document.activeElement), true);
+  await score.click();
+  await splitter.focus();
+  await page.keyboard.press("Escape");
+  await splitter.waitFor({ state: "hidden" });
+  await score.click();
+  await splitter.dblclick();
+  await splitter.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("chat-score-visible")), "false");
+
   await button("Home").click();
   await page.getByRole("searchbox").fill("Keyboard");
   const clear = button("Clear");

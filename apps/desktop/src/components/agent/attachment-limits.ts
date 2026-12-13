@@ -1,4 +1,4 @@
-import type { AttachmentInput } from "@/lib/agent/types";
+import { type AttachmentInput, isAgentProviderId } from "@/lib/agent/types";
 import { WORD_MIME } from "@/lib/agent/word-import";
 
 export const MAX_ATTACHMENTS = 10;
@@ -21,7 +21,7 @@ const attachmentTypes: Readonly<Record<string, string>> = {
 };
 
 export function supportsAttachment(provider: string | undefined, mime: string): boolean {
-  if (provider !== "claude" && provider !== "codex") return false;
+  if (!isAgentProviderId(provider)) return false;
   if (mime === "application/pdf") return provider === "claude";
   return mime === "image/jpg" || Object.values(attachmentTypes).includes(mime);
 }

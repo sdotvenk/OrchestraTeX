@@ -119,8 +119,16 @@ fn validate_ref_component(name: &str, kind: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn run_git_env(cwd: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
+/// Git for checkpoint snapshots. Snapshots must restore the exact bytes they captured, so
+/// line-ending conversion (on by default for Git for Windows) is turned off for them.
+fn checkpoint_git_command(cwd: &str) -> tokio::process::Command {
     let mut cmd = super::git::checkout_git_command(cwd);
+    cmd.args(["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"]);
+    cmd
+}
+
+async fn run_git_env(cwd: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
+    let mut cmd = checkpoint_git_command(cwd);
     cmd.args(args).current_dir(cwd);
     for (k, v) in envs {
         cmd.env(k, v);
@@ -141,7 +149,7 @@ async fn run_git_stdin_env(
     stdin_data: &str,
     env: &[(&str, &str)],
 ) -> Result<(String, String), String> {
-    let mut cmd = super::git::checkout_git_command(cwd);
+    let mut cmd = checkpoint_git_command(cwd);
     cmd.env("LC_ALL", "C");
     cmd.args(args)
         .current_dir(cwd)
@@ -468,10 +476,12 @@ pub(crate) async fn resolve_checkpoint_commit(dir: &str, id: &str) -> Result<Str
 async fn find_checkpoint_commit(dir: &str, id: &str) -> Result<Option<String>, String> {
     validate_ref_component(id, "checkpoint id")?;
     let ref_name = format!("{CHECKPOINT_REF_PREFIX}{id}");
-    Ok(run_git_env(dir, &["rev-parse", "--verify", "--quiet", &ref_name], &[])
-        .await
-        .ok()
-        .map(|oid| oid.trim().to_string()))
+    Ok(
+        run_git_env(dir, &["rev-parse", "--verify", "--quiet", &ref_name], &[])
+            .await
+            .ok()
+            .map(|oid| oid.trim().to_string()),
+    )
 }
 
 fn parse_numstat_and_status(numstat: &str, name_status: &str) -> Vec<CheckpointDiffFile> {

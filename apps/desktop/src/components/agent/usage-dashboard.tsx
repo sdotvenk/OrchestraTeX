@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatModelDisplayName } from "@/lib/agent/model-display";
-import type { AgentProviderId, ProviderStatus } from "@/lib/agent/types";
+import { AGENT_PROVIDER_IDS, type AgentProviderId, type ProviderStatus } from "@/lib/agent/types";
 import {
   buildUsageCsv,
   computeDateRange,
@@ -33,7 +33,7 @@ interface UsageDashboardProps {
   onActionsChange?: (state: UsageDashboardActions) => void;
 }
 
-const HARNESS_ORDER: AgentProviderId[] = ["claude", "codex"];
+const HARNESS_ORDER: readonly AgentProviderId[] = AGENT_PROVIDER_IDS;
 
 const DATE_PRESETS: { id: UsageDatePreset; label: string }[] = [
   { id: "today", label: "Today" },

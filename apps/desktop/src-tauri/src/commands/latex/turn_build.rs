@@ -520,14 +520,16 @@ pub(crate) async fn turn_build_checkpoints(
     thread_id: &str,
     message_id: &str,
 ) -> Result<Option<[String; 2]>, String> {
-    let Some(before) = checkpoints::find_turn_checkpoint(checkout, thread_id, message_id, "before")
-        .await?
+    let Some(before) =
+        checkpoints::find_turn_checkpoint(checkout, thread_id, message_id, "before").await?
     else {
         return Ok(None);
     };
-    Ok(checkpoints::find_turn_checkpoint(checkout, thread_id, message_id, "after")
-        .await?
-        .map(|after| [before, after]))
+    Ok(
+        checkpoints::find_turn_checkpoint(checkout, thread_id, message_id, "after")
+            .await?
+            .map(|after| [before, after]),
+    )
 }
 
 #[tauri::command]
@@ -546,7 +548,8 @@ pub async fn latex_verify_turn(
     tokio::time::timeout(TIMEOUT, async {
         let checkout = turn_checkout(&app, &project_path, &thread_id).await?;
         let checkout = checkout.to_str().ok_or("Invalid project directory")?;
-        let Some([before, after]) = turn_build_checkpoints(checkout, &thread_id, &message_id).await?
+        let Some([before, after]) =
+            turn_build_checkpoints(checkout, &thread_id, &message_id).await?
         else {
             return Ok(None);
         };

@@ -13,7 +13,9 @@ use tokio::process::Child;
 use tokio::sync::Mutex;
 
 pub(crate) mod live;
+pub(crate) mod live_engine;
 pub(crate) mod pdf_review;
+mod preamble_format;
 pub(crate) mod profile;
 mod synctex;
 pub(crate) mod texpresso;
@@ -324,6 +326,7 @@ pub async fn latex_detect_compilers() -> Result<LaTeXCompilersStatus, String> {
     })
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn has_any_compiler(status: &LaTeXCompilersStatus) -> bool {
     status.pdflatex.available
         || status.xelatex.available
@@ -332,6 +335,7 @@ fn has_any_compiler(status: &LaTeXCompilersStatus) -> bool {
         || status.tectonic.available
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 async fn is_compiler_detectable_after_install() -> bool {
     match latex_detect_compilers().await {
         Ok(status) => has_any_compiler(&status),
@@ -663,7 +667,7 @@ async fn project_diagnostic_paths<'a>(
     }
 }
 
-fn validate_relative_main_file(main_file: &str) -> Result<(), String> {
+pub(crate) fn validate_relative_main_file(main_file: &str) -> Result<(), String> {
     let rel = Path::new(main_file);
     for comp in rel.components() {
         match comp {
@@ -774,26 +778,109 @@ async fn stop_process(process: &mut CompilationProcess) -> bool {
     true
 }
 
-/// Run the same Tectonic build arguments as the live compiler in an isolated tree.
+fn mirror_source_dirs(source: &Path, target: &Path) -> Result<(), String> {
+    for entry in walkdir::WalkDir::new(source)
+        .max_depth(6)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0 || {
+                let name = entry.file_name().to_string_lossy();
+                entry.file_type().is_dir() && !name.starts_with('.') && name != "node_modules"
+            }
+        })
+        .filter_map(Result::ok)
+        .filter(|entry| entry.depth() > 0)
+    {
+        let relative = entry
+            .path()
+            .strip_prefix(source)
+            .map_err(|e| e.to_string())?;
+        let destination = target.join(relative);
+        if !destination.starts_with(target) || entry.path().starts_with(target) {
+            continue;
+        }
+        std::fs::create_dir_all(destination).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Pick the single-pass engine for a live draft of `engine`.
+///
+/// Drafts rerun one TeX pass against the auxiliary files of the last full build, so any
+/// engine that can read those files from its output directory can preview live:
+/// Tectonic, pdfLaTeX, XeLaTeX and LuaLaTeX directly, and latexmk through the TeX engine
+/// it drives, taken from the same distribution so formats match.
+async fn draft_engine(
+    engine: &str,
+    compiler_bin: &str,
+    latexmk_engine: &str,
+    custom_args: &[String],
+    lua_draft: Option<&str>,
+    env_path: &str,
+) -> Option<(String, String)> {
+    match engine {
+        "tectonic" => (!custom_args.iter().any(|arg| arg == "--untrusted"))
+            .then(|| (engine.to_string(), compiler_bin.to_string())),
+        "pdflatex" | "xelatex" | "lualatex" => Some((engine.to_string(), compiler_bin.to_string())),
+        "latexmk" if custom_args.is_empty() => {
+            if let Some(lua) = lua_draft {
+                return Some(("lualatex".into(), lua.to_string()));
+            }
+            let child = match latexmk_engine {
+                "xelatex" | "lualatex" => latexmk_engine,
+                _ => "pdflatex",
+            };
+            // Prefer the engine beside this latexmk so the draft uses the same TeX tree.
+            let sibling_dir = Path::new(compiler_bin).parent()?.to_path_buf();
+            let pinned = std::env::join_paths(
+                std::iter::once(sibling_dir).chain(std::env::split_paths(env_path)),
+            )
+            .ok()?
+            .to_string_lossy()
+            .into_owned();
+            let found = find_compiler_on_path(child, &pinned).await;
+            found.path.map(|path| (child.to_string(), path))
+        }
+        _ => None,
+    }
+}
+
+/// Run the same build arguments as the live compiler in an isolated tree.
+///
+/// Tectonic is preferred because it never runs shell escape. Without it, the first
+/// installed pdfLaTeX, XeLaTeX or LuaLaTeX runs with shell escape disabled.
 pub(crate) async fn build_proposal(
     main: &Path,
     output: &Path,
     cancelled: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
     let env_path = build_tex_env_path();
-    let compiler = find_compiler_on_path("tectonic", &env_path)
-        .await
-        .path
-        .ok_or("Tectonic is required for proposal previews")?;
+    let mut engine = "tectonic";
+    let mut compiler = find_compiler_on_path(engine, &env_path).await.path;
+    for candidate in ["pdflatex", "xelatex", "lualatex"] {
+        if compiler.is_some() {
+            break;
+        }
+        engine = candidate;
+        compiler = find_compiler_on_path(candidate, &env_path).await.path;
+    }
+    let compiler = compiler.ok_or("Install a TeX engine to preview proposals")?;
     let name = main
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("Invalid main file")?;
     let work_dir = main.parent().ok_or("Invalid main file")?;
     let profile = profile::BuildProfile::default();
+    if engine != "tectonic" {
+        // TeX writes the .aux of each \include beside it inside the output directory.
+        let (source, target) = (work_dir.to_path_buf(), output.to_path_buf());
+        tokio::task::spawn_blocking(move || mirror_source_dirs(&source, &target))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
     // The draft path needs the auxiliary files produced by a full build.
     for mode in [BuildMode::Full, BuildMode::Draft] {
-        let args = live::build_args("tectonic", "pdflatex", &profile, name, output, mode, &[]);
+        let args = live::build_args(engine, "pdflatex", &profile, name, output, mode, &[]);
         if *cancelled.borrow() {
             return Err("Proposal preview cancelled".into());
         }
@@ -808,7 +895,7 @@ pub(crate) async fn build_proposal(
         cmd.process_group(0);
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to start Tectonic: {e}"))?;
+            .map_err(|e| format!("Failed to start {engine}: {e}"))?;
         let mut stderr = child.stderr.take().ok_or("Missing compiler stderr")?;
         let reader = tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
@@ -819,8 +906,10 @@ pub(crate) async fn build_proposal(
         let status = tokio::select! {
             result = child.wait() => result.map_err(|e| e.to_string())?,
             _ = cancelled.changed() => {
-                let mut process = CompilationProcess::default();
-                process.child = Some(child);
+                let mut process = CompilationProcess {
+                    child: Some(child),
+                    ..Default::default()
+                };
                 stop_process(&mut process).await;
                 reader.abort();
                 return Err("Proposal preview cancelled".into());
@@ -988,9 +1077,16 @@ pub async fn latex_compile(
         profile: profile.clone(),
         latexmk_engine: latexmk_engine.clone(),
     });
-    let draft_supported = (engine == "tectonic"
-        && !profile.custom_args.iter().any(|arg| arg == "--untrusted"))
-        || (lua_draft.is_some() && profile.custom_args.is_empty());
+    let draft = draft_engine(
+        &engine,
+        &compiler_bin,
+        &latexmk_engine,
+        &profile.custom_args,
+        lua_draft.as_deref(),
+        &env_path,
+    )
+    .await;
+    let draft_supported = draft.is_some();
     let seed_dir = if mode == BuildMode::Draft {
         if !draft_supported {
             return Ok(cancelled());
@@ -1017,14 +1113,31 @@ pub async fn latex_compile(
 
     let output = JobDirectory::create(&project).await?;
     let output_path = output.path().to_path_buf();
+    let (run_engine, run_bin) = match (&draft, mode) {
+        (Some((draft_engine, draft_bin)), BuildMode::Draft) => {
+            (draft_engine.as_str(), draft_bin.as_str())
+        }
+        _ => (engine.as_str(), compiler_bin.as_str()),
+    };
+    let format_key = preamble_format::key(structure.fingerprint, run_bin);
+    let use_format =
+        preamble_format::eligible(run_engine, &profile) && !preamble_format::failed(format_key);
     let mut hidden_aux = Vec::new();
+    let mut staged_format = None;
     if let Some((_artifacts, seed_dir)) = seed_dir {
         let output = output_path.clone();
         let working = work_dir.to_path_buf();
-        hidden_aux =
-            tokio::task::spawn_blocking(move || live::stage_seed(&seed_dir, &output, &working))
-                .await
-                .map_err(|e| e.to_string())??;
+        let name = file_name.to_string();
+        (hidden_aux, staged_format) = tokio::task::spawn_blocking(move || {
+            let hidden = live::stage_seed(&seed_dir, &output, &working)?;
+            // A precompiled preamble lets the draft skip straight to the document body.
+            let format = use_format
+                .then(|| preamble_format::stage(&seed_dir, &output, &name))
+                .flatten();
+            Ok::<_, String>((hidden, format))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
     }
     if engine != "tectonic" {
         for directory in structure.source_dirs {
@@ -1033,16 +1146,7 @@ pub async fn latex_compile(
                 .map_err(|e| e.to_string())?;
         }
     }
-    let (run_engine, run_bin) = if mode == BuildMode::Draft {
-        lua_draft
-            .as_deref()
-            .map_or((engine.as_str(), compiler_bin.as_str()), |bin| {
-                ("lualatex", bin)
-            })
-    } else {
-        (engine.as_str(), compiler_bin.as_str())
-    };
-    let cmd_args = live::build_args(
+    let mut cmd_args = live::build_args(
         run_engine,
         &latexmk_engine,
         &profile,
@@ -1051,10 +1155,14 @@ pub async fn latex_compile(
         mode,
         &hidden_aux,
     );
+    if let Some(format) = &staged_format {
+        let source = cmd_args.len() - 1;
+        cmd_args.insert(source, preamble_format::format_arg(format));
+    }
     let mut cmd = command(run_bin);
     cmd.current_dir(work_dir)
         .args(&cmd_args)
-        .env("PATH", env_path)
+        .env("PATH", &env_path)
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1126,6 +1234,16 @@ pub async fn latex_compile(
 
     let base = output_path.join(file_name);
     let pdf = base.with_extension("pdf");
+    if staged_format.is_some() {
+        let log = tokio::fs::read_to_string(base.with_extension("log"))
+            .await
+            .unwrap_or_default();
+        // A TeX error in the body is normal while typing; only a format TeX could not
+        // load disables the precompiled preamble for this seed.
+        if !preamble_format::loaded(&log, file_name) {
+            preamble_format::mark_failed(format_key);
+        }
+    }
     let sidecar_exists = tokio::fs::symlink_metadata(base.with_extension("synctex.gz"))
         .await
         .or(tokio::fs::symlink_metadata(base.with_extension("synctex")).await)
@@ -1160,6 +1278,23 @@ pub async fn latex_compile(
         }
         if mode == BuildMode::Draft || !draft_supported {
             seed_key = None;
+        }
+        if seed_key.is_some() {
+            if let Some((draft_engine, draft_bin)) = &draft {
+                let key = preamble_format::key(structure.fingerprint, draft_bin);
+                if preamble_format::eligible(draft_engine, &profile)
+                    && !preamble_format::failed(key)
+                {
+                    tokio::spawn(preamble_format::dump(
+                        draft_bin.clone(),
+                        work_dir.to_path_buf(),
+                        file_name.to_string(),
+                        output_path.clone(),
+                        env_path.clone(),
+                        key,
+                    ));
+                }
+            }
         }
         let mut artifacts = state.artifacts.lock().await;
         artifacts.project(&project).publish(
@@ -2454,6 +2589,72 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_engine_family_gets_a_live_draft_engine() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let texlive = scratch.path().join("texlive");
+        let other = scratch.path().join("other");
+        std::fs::create_dir_all(&texlive).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        for file in [
+            texlive.join("latexmk"),
+            texlive.join("xelatex"),
+            other.join("xelatex"),
+            other.join("pdflatex"),
+        ] {
+            std::fs::write(&file, "#!/bin/sh\necho TeX 3.14\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let env_path = std::env::join_paths([&other, &texlive]).unwrap();
+        let env_path = env_path.to_str().unwrap();
+        let latexmk = texlive.join("latexmk");
+        let latexmk = latexmk.to_str().unwrap();
+
+        for engine in ["pdflatex", "xelatex", "lualatex"] {
+            let draft = draft_engine(engine, "/bin/tex", "pdflatex", &[], None, env_path).await;
+            assert_eq!(draft, Some((engine.to_string(), "/bin/tex".to_string())));
+        }
+        let tectonic = draft_engine("tectonic", "/bin/t", "pdflatex", &[], None, env_path).await;
+        assert_eq!(
+            tectonic.map(|(engine, _)| engine).as_deref(),
+            Some("tectonic")
+        );
+        let untrusted = ["--untrusted".to_string()];
+        assert!(
+            draft_engine("tectonic", "/bin/t", "pdflatex", &untrusted, None, env_path)
+                .await
+                .is_none()
+        );
+
+        // latexmk drafts with the engine it drives, from its own distribution first.
+        let (child, path) = draft_engine("latexmk", latexmk, "xelatex", &[], None, env_path)
+            .await
+            .unwrap();
+        assert_eq!(child, "xelatex");
+        assert_eq!(Path::new(&path), texlive.join("xelatex"));
+        let (child, path) = draft_engine("latexmk", latexmk, "pdflatex", &[], None, env_path)
+            .await
+            .unwrap();
+        assert_eq!(child, "pdflatex");
+        assert_eq!(Path::new(&path), other.join("pdflatex"));
+        let lua = draft_engine("latexmk", latexmk, "pdflatex", &[], Some("/lua"), env_path).await;
+        assert_eq!(lua, Some(("lualatex".into(), "/lua".into())));
+        assert!(
+            draft_engine("latexmk", latexmk, "lualatex", &[], None, env_path)
+                .await
+                .is_none()
+        );
+        let custom = ["-bibtex".to_string()];
+        assert!(
+            draft_engine("latexmk", latexmk, "pdflatex", &custom, None, env_path)
+                .await
+                .is_none()
+        );
+    }
 
     #[cfg(unix)]
     #[tokio::test]

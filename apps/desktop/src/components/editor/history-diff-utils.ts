@@ -40,6 +40,8 @@ const PROVIDER_LABELS: Record<string, { author: CheckpointAuthorKind; label: str
   codex: { author: "codex", label: "Codex" },
   openai: { author: "codex", label: "Codex" },
   antigravity: { author: "agent", label: "Agent" },
+  grok: { author: "agent", label: "Grok" },
+  opencode: { author: "agent", label: "OpenCode" },
   custom: { author: "agent", label: "Agent" },
   "custom-acp": { author: "agent", label: "Agent" },
   user: { author: "you", label: "You" },

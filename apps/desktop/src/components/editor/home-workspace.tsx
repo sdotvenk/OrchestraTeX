@@ -6,7 +6,12 @@ import { ProviderIcon } from "@/components/agent/icons";
 import { LaTeXInstallPrompt } from "@/components/latex/latex-install-prompt";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { OrchestraTeXWordmark } from "@/components/ui/orchestratex-wordmark";
-import type { AgentProviderId, ProviderStatus, WorkspaceMode } from "@/lib/agent/types";
+import {
+  AGENT_PROVIDERS,
+  type AgentProviderId,
+  type ProviderStatus,
+  type WorkspaceMode,
+} from "@/lib/agent/types";
 import { VOICE_COLORS } from "@/lib/editor/voice-colors";
 import { COMPILER_DISPLAY_NAMES, type LaTeXCompilersStatus } from "@/lib/latex/types";
 import type { RecentProject } from "@/lib/recent-projects";
@@ -40,10 +45,8 @@ export interface HomeWorkspaceProps {
   onOpenAgentSettings: () => void;
 }
 
-const HARNESS_ORDER: { id: AgentProviderId; name: string; fallbackMeta: string }[] = [
-  { id: "claude", name: "Claude Code", fallbackMeta: "claude" },
-  { id: "codex", name: "Codex", fallbackMeta: "app-server" },
-];
+const HARNESS_ORDER: { id: AgentProviderId; name: string; fallbackMeta: string }[] =
+  AGENT_PROVIDERS.map(({ id, name, transport }) => ({ id, name, fallbackMeta: transport }));
 
 function formatShortPath(fullPath?: string | null): string {
   if (!fullPath) return "";

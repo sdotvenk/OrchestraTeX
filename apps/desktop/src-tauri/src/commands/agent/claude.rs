@@ -62,6 +62,8 @@ struct PendingClaudeTurn {
     review: Option<super::ReviewTurn>,
 }
 
+type PendingControlReplies = Arc<Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>;
+
 #[derive(Clone)]
 pub struct ClaudeSessionHandle {
     #[allow(dead_code)]
@@ -71,7 +73,7 @@ pub struct ClaudeSessionHandle {
     stdin_tx: mpsc::UnboundedSender<String>,
     child: Arc<Mutex<Option<Child>>>,
     pending_controls: Arc<Mutex<HashMap<String, PendingClaudeControl>>>,
-    pending_rpc: Arc<Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>,
+    pending_rpc: PendingControlReplies,
     session_config: Arc<Mutex<ClaudeSessionConfig>>,
     pending_turns: Arc<Mutex<VecDeque<PendingClaudeTurn>>>,
     delegation_configured: Arc<std::sync::atomic::AtomicBool>,
