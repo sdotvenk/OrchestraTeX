@@ -36,36 +36,36 @@ export function ProviderIcon({
         </svg>
       );
     case "grok":
-      // Neutral monogram: a slashed ring, drawn here rather than copied from brand art.
+      // Redrawn after the Grok mark: a broken ring cut by a diagonal slash.
       return (
         <svg
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="2.2"
+          strokeWidth="2.3"
           strokeLinecap="round"
-          aria-hidden="true"
-          className={className}
-          style={color}
-        >
-          <path d="M17.6 6.4A8 8 0 1 0 20 12h-6.5" />
-          <path d="M4.5 19.5 19.5 4.5" />
-        </svg>
-      );
-    case "opencode":
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.2"
           strokeLinejoin="round"
           aria-hidden="true"
           className={className}
           style={color}
         >
-          <rect x="4" y="3.5" width="16" height="17" rx="2" />
-          <path d="M8.5 8h7M8.5 12h7M8.5 16h4" />
+          <path d="M16.9 5.4A8 8 0 0 0 5.6 16.5L3 21" />
+          <path d="M19.2 9.6A8 8 0 0 1 9.4 19.6" />
+          <path d="M8.6 15.4 21 3" />
+        </svg>
+      );
+    case "opencode":
+      // Redrawn after the OpenCode mark: a thick 4:5 frame with a shaded lower half.
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+          className={className}
+          style={color}
+        >
+          <path fillRule="evenodd" d="M5 3.25h14v17.5H5zM8.5 6.75v10.5h7V6.75z" />
+          <path opacity=".3" d="M8.5 12h7v5.25h-7z" />
         </svg>
       );
     default:
