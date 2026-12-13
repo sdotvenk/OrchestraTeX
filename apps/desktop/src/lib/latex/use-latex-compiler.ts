@@ -3,6 +3,16 @@ import { listen } from "@tauri-apps/api/event";
 import { platform } from "@tauri-apps/plugin-os";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  canShowLiveArtifact,
+  isLiveEngineArtifact,
+  LIVE_ENGINE_EDIT_DELAY_MS,
+  LIVE_ENGINE_EVENT,
+  type LiveEngineEvent,
+  liveEngineArtifactPath,
+  liveEngineEligible,
+  projectRelativePath,
+} from "./live-engine";
+import {
   emptyTexpressoPreview,
   type TexpressoPage,
   type TexpressoQuery,
@@ -101,6 +111,12 @@ export function useLatexCompiler({
   const texpressoEnabledRef = useRef(false);
   const texpressoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const texpressoBuffersRef = useRef(new Map<string, string>());
+  const [liveEngineAvailable, setLiveEngineAvailable] = useState(false);
+  const [liveEngineFailure, setLiveEngineFailure] = useState<string | null>(null);
+  const liveEngineActiveRef = useRef(false);
+  const liveEngineEditsRef = useRef(new Map<string, { text: string; revision: number }>());
+  const liveEngineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveEngineEditTimesRef = useRef(new Map<number, number>());
   settingsRef.current = settings;
   projectPathRef.current = projectPath;
 
@@ -342,6 +358,96 @@ export function useLatexCompiler({
     updateTexpresso,
   ]);
 
+  useEffect(() => {
+    let active = true;
+    void invoke<boolean>("latex_live_engine_available")
+      .then((available) => {
+        if (active) setLiveEngineAvailable(available);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const liveEngineWanted =
+    liveEnabled &&
+    !!projectPath &&
+    !!settings.mainFile &&
+    liveEngineAvailable &&
+    liveEngineFailure === null &&
+    !settings.experimentalTexpresso &&
+    liveEngineEligible(settings);
+
+  // Forget a failure when the project or main file changes, so the engine is tried again.
+  useEffect(() => {
+    void projectPath;
+    void settings.mainFile;
+    setLiveEngineFailure(null);
+  }, [projectPath, settings.mainFile]);
+
+  useEffect(() => {
+    if (!liveEngineWanted || !projectPath || !settings.mainFile) return;
+    const mainFile = settings.mainFile;
+    let active = true;
+    const unlisten = listen<LiveEngineEvent>(LIVE_ENGINE_EVENT, ({ payload }) => {
+      if (!active) return;
+      if (payload.kind === "stopped" && payload.reason) {
+        console.info("[Live engine] Stopped", payload.reason);
+        liveEngineActiveRef.current = false;
+        setLiveEngineFailure(payload.reason);
+        return;
+      }
+      if (payload.kind !== "pdf" || projectPathRef.current !== projectPath) return;
+      const editedAt = liveEngineEditTimesRef.current.get(payload.revision) ?? null;
+      for (const revision of liveEngineEditTimesRef.current.keys())
+        if (revision <= payload.revision) liveEngineEditTimesRef.current.delete(revision);
+      const artifact: LatexPreviewArtifact = {
+        path: liveEngineArtifactPath(payload.seq),
+        projectPath,
+        mainFile,
+        mode: "live",
+        revision: payload.revision,
+        editedAt,
+        startedAt: Date.now(),
+      };
+      previewArtifactRef.current = artifact;
+      setPreviewArtifact(artifact);
+    });
+    void unlisten.then(() => {
+      if (!active) return;
+      liveEngineActiveRef.current = true;
+      // Edits made before the engine starts are sent after it starts.
+      void invoke("latex_live_engine_start", { mainFile }).catch((error: unknown) => {
+        if (!active) return;
+        console.info("[Live engine] Not started", error);
+        liveEngineActiveRef.current = false;
+        setLiveEngineFailure(String(error));
+      });
+    });
+    return () => {
+      active = false;
+      liveEngineActiveRef.current = false;
+      if (liveEngineTimerRef.current !== null) clearTimeout(liveEngineTimerRef.current);
+      liveEngineTimerRef.current = null;
+      liveEngineEditsRef.current.clear();
+      liveEngineEditTimesRef.current.clear();
+      void unlisten.then((stop) => stop());
+      void invoke("latex_live_engine_stop").catch(() => {});
+    };
+  }, [liveEngineWanted, projectPath, settings.mainFile]);
+
+  const flushLiveEngineEdits = useCallback(() => {
+    liveEngineTimerRef.current = null;
+    const edits = [...liveEngineEditsRef.current];
+    liveEngineEditsRef.current.clear();
+    for (const [path, { text, revision }] of edits) {
+      void invoke("latex_live_engine_edit", { path, text, revision }).catch((error: unknown) =>
+        console.debug("[Live engine] Edit not sent", error),
+      );
+    }
+  }, []);
+
   // Called before local autosave so a superseded draft stops as soon as typing resumes.
   const markSourceEdited = useCallback(
     (editedAt = performance.now(), source?: SourceBuffer) => {
@@ -362,6 +468,15 @@ export function useLatexCompiler({
       clearTimers();
       previewArtifactRef.current = null;
       setPreviewArtifact(null);
+      const directory = projectPathRef.current;
+      const relative = source && directory ? projectRelativePath(source.path, directory) : null;
+      if (liveEngineActiveRef.current && source && relative !== null) {
+        const revision = revisionRef.current;
+        liveEngineEditsRef.current.set(relative, { text: source.text, revision });
+        liveEngineEditTimesRef.current.set(revision, editedAt);
+        if (liveEngineTimerRef.current === null)
+          liveEngineTimerRef.current = setTimeout(flushLiveEngineEdits, LIVE_ENGINE_EDIT_DELAY_MS);
+      }
       const build = activeBuildRef.current;
       if (build?.mode === "draft") {
         activeBuildRef.current = null;
@@ -369,7 +484,7 @@ export function useLatexCompiler({
       }
       return editedAt;
     },
-    [cancelBuild, clearTexpressoTimer, clearTimers, updateTexpresso],
+    [cancelBuild, clearTexpressoTimer, clearTimers, flushLiveEngineEdits, updateTexpresso],
   );
 
   const detectCompilers = useCallback(async () => {
@@ -519,6 +634,16 @@ export function useLatexCompiler({
         clearTexpressoTimer();
         updateTexpresso(true, { rescan: true, restart: removedSource !== undefined });
       }
+      if (
+        liveEngineActiveRef.current &&
+        !options.savedSource &&
+        (options.directory ?? projectPathRef.current) === projectPathRef.current
+      ) {
+        // Changes made outside the editor reach the live engine from disk.
+        void invoke("latex_live_engine_refresh", { revision: revisionRef.current }).catch(
+          (error: unknown) => console.debug("[Live engine] Refresh failed", error),
+        );
+      }
       if ((!live && !current.autoCompile) || !options.mainFile) return;
       if (options.editedAt === undefined && activeBuildRef.current?.mode === "full") return;
       clearTimers();
@@ -529,7 +654,7 @@ export function useLatexCompiler({
       const elapsed = editedAt === undefined ? 0 : performance.now() - editedAt;
       const invocation = { ...options, editedAt };
       const revision = revisionRef.current;
-      if (live) {
+      if (live && !liveEngineActiveRef.current) {
         draftTimerRef.current = setTimeout(
           () => {
             draftTimerRef.current = null;
@@ -569,6 +694,16 @@ export function useLatexCompiler({
   const canDisplayArtifact = useCallback((artifact: LatexPreviewArtifact) => {
     if (artifact.projectPath !== projectPathRef.current) return false;
     if (artifact.path === displayedArtifactRef.current?.path) return true;
+    if (isLiveEngineArtifact(artifact))
+      return (
+        liveEnabledRef.current &&
+        liveEngineActiveRef.current &&
+        canShowLiveArtifact(artifact, {
+          projectPath: projectPathRef.current,
+          mainFile: settingsRef.current.mainFile,
+          displayedRevision: displayedArtifactRef.current?.revision ?? 0,
+        })
+      );
     return (
       artifact.path === previewArtifactRef.current?.path &&
       (!settingsRef.current.mainFile || artifact.mainFile === settingsRef.current.mainFile) &&
@@ -582,6 +717,7 @@ export function useLatexCompiler({
     displayedArtifactRef.current = artifact;
     setDisplayedArtifact(artifact);
     const pin = (elapsedMs?: number) => {
+      if (isLiveEngineArtifact(artifact)) return;
       void invoke("latex_set_preview_artifact", { pdfPath: artifact.path, elapsedMs }).catch(
         console.error,
       );
@@ -714,6 +850,8 @@ export function useLatexCompiler({
   }, []);
 
   return {
+    liveEngineActive: liveEngineWanted,
+    liveEngineFailure,
     compilersStatus,
     texpressoStatus,
     texpressoPreview,

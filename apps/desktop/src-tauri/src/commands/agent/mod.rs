@@ -755,10 +755,10 @@ async fn list_providers(
         agy_st,
         custom_st,
     ]
-        .into_iter()
-        .flatten()
-        .filter(|status| status.id.enabled())
-        .collect();
+    .into_iter()
+    .flatten()
+    .filter(|status| status.id.enabled())
+    .collect();
 
     Ok(list)
 }
@@ -1681,7 +1681,12 @@ async fn dispatch_message_in_thread(
         .await?
         .ok_or("Thread not found")?;
     let queue_id = queue.map(QueuedTarget::message_id).transpose()?;
-    if queue.is_some_and(|request| initial.messages.iter().any(|message| message.id == request.id)) {
+    if queue.is_some_and(|request| {
+        initial
+            .messages
+            .iter()
+            .any(|message| message.id == request.id)
+    }) {
         return Ok(());
     }
     let provider = initial.summary.provider_id;
@@ -2042,9 +2047,7 @@ async fn ensure_acp_client_for_thread(
         provider @ (AgentProviderId::Antigravity
         | AgentProviderId::Grok
         | AgentProviderId::OpenCode) => {
-            let (names, default_args) = provider
-                .acp_launch()
-                .ok_or("Unsupported ACP provider")?;
+            let (names, default_args) = provider.acp_launch().ok_or("Unsupported ACP provider")?;
             let custom_bin = cfg.and_then(|c| c.binary_path.as_deref());
             let custom_bin = approved_custom_binary(app, state, custom_bin).await?;
             let bin = find_cli_binary(names, custom_bin.as_deref())
@@ -2458,9 +2461,9 @@ pub async fn agent_compact_thread(
             client.compact_thread(&codex_tid).await
         }
         AgentProviderId::Antigravity
-            | AgentProviderId::CustomAcp
-            | AgentProviderId::Grok
-            | AgentProviderId::OpenCode => {
+        | AgentProviderId::CustomAcp
+        | AgentProviderId::Grok
+        | AgentProviderId::OpenCode => {
             Err("Compact is not supported by this ACP provider.".to_string())
         }
     }
@@ -2548,9 +2551,9 @@ pub async fn agent_respond_interaction(
                 .await?;
         }
         AgentProviderId::Antigravity
-            | AgentProviderId::CustomAcp
-            | AgentProviderId::Grok
-            | AgentProviderId::OpenCode => {
+        | AgentProviderId::CustomAcp
+        | AgentProviderId::Grok
+        | AgentProviderId::OpenCode => {
             let key = format!("{:?}:{}", thread.summary.provider_id, thread.summary.id);
             let client = state
                 .acp_clients
@@ -2677,9 +2680,7 @@ pub async fn agent_one_shot_prompt(
             Ok(raw.trim().to_string())
         }
         AgentProviderId::Grok | AgentProviderId::OpenCode => {
-            let (names, _) = provider_id
-                .acp_launch()
-                .ok_or("Unsupported ACP provider")?;
+            let (names, _) = provider_id.acp_launch().ok_or("Unsupported ACP provider")?;
             let bin = find_cli_binary(names, custom_binary_path.as_deref())
                 .await
                 .ok_or_else(|| format!("{} CLI not found.", provider_id.display_name()))?;

@@ -156,7 +156,7 @@ pub(super) async fn materialize_commit(
             .read_exact(&mut newline)
             .await
             .map_err(|e| e.to_string())?;
-        if newline != [b'\n'] {
+        if newline != *b"\n" {
             return Err("Invalid checkpoint object framing".into());
         }
         let target = scratch.path().join(relative);
@@ -265,6 +265,7 @@ pub async fn proposal_preview_close(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn proposal_preview_build(
     app: tauri::AppHandle,
     state: State<'_, ProposalPreviews>,

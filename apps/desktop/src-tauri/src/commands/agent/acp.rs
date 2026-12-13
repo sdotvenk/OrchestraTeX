@@ -1074,7 +1074,11 @@ pub async fn probe_acp(
     );
     if lists_models && authenticated {
         if let Ok(Ok(out)) = timeout(
-            Duration::from_secs(if provider_id == AgentProviderId::Antigravity { 4 } else { 8 }),
+            Duration::from_secs(if provider_id == AgentProviderId::Antigravity {
+                4
+            } else {
+                8
+            }),
             spawn_cli_command(&bin_path, &["models".to_string()], "")
                 .await
                 .kill_on_drop(true)
@@ -1396,7 +1400,7 @@ async fn handle_acp_session_update(
         "usage_update" => {
             if let Some(project_path) = get_turn_project(active_turns, session_id).await {
                 if let Some(mgr) = app.try_state::<super::AgentManagerState>() {
-                    if let Ok(log) = mgr.get_usage_log(&app).await {
+                    if let Ok(log) = mgr.get_usage_log(app).await {
                         let model = store.get_thread_model(&project_path, &local_tid).await;
                         let _ = log
                             .record_acp_update(
@@ -2590,14 +2594,13 @@ fn parse_agy_models_output(text: &str) -> Vec<ModelInfo> {
     let mut models = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim().trim_start_matches(['*', '-', '•']).trim();
-        let looks_like_id = trimmed
-            .split_whitespace()
-            .next()
-            .is_some_and(|id| {
-                id.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':'))
-                    && id.chars().any(|c| c.is_ascii_digit() || matches!(c, '-' | '/'))
-            });
+        let looks_like_id = trimmed.split_whitespace().next().is_some_and(|id| {
+            id.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':'))
+                && id
+                    .chars()
+                    .any(|c| c.is_ascii_digit() || matches!(c, '-' | '/'))
+        });
         if trimmed.is_empty()
             || !looks_like_id
             || trimmed.starts_with("Fetching")

@@ -173,3 +173,69 @@ Eight alternating edits to the included page produced the expected two image fin
 Forward search from `results.tex:2` moved the pane from physical page 1 to page 2 and marked the returned point. Clicking that point opened `results.tex` at line 2. The app maps the displayed image rectangle to MuPDF page points and checks the request, source sequence, frame revision and page for inverse results. Every published image also has its own ID so a restarted helper cannot accept a click meant for the preceding image. When the renderer supplies the clicked word, the app can correct the native line if that word identifies a single nearby source line. Otherwise navigation uses the native location. Image-mode comments keep the **switch to PDF to comment** hint because the line estimate cannot establish a persistent anchor. [Headless SyncTeX protocol](https://github.com/DominikPeters/texpresso/blob/89c61f4074790e39cb87fb31d236a6e568b9b83d/PREVIEW-PROTOCOL.md)
 
 Killing the helper launcher exposed a descendant that kept stdout open. The supervisor now observes child exit as well as stdout and reaps the process group on failure. A second trial killed the launcher with `SIGKILL` and separately suspended the helper group with `SIGSTOP` before a same-page render request. The latter hit the 350 ms warm watchdog. Both cases entered fallback and recovered on a new process group. The probe briefly suspended each replacement to verify the full H1 PDF painted in the pane before the image returned. An edit after crash recovery changed the image and saved the expected source. Both old process groups were gone before the trial finished.
+
+## H1b precompiled preamble
+
+**Decision (2026-12-13). Ship for pdfLaTeX drafts.** Loading the preamble is 50–70% of a single pass, so seeded pdfLaTeX drafts now load a format dumped from the seed's preamble with mylatexformat. XeLaTeX cannot use this yet: `xetex -ini` refuses to dump native fonts. LuaLaTeX keeps Lua state outside the format.
+
+Linux container, TeX Live 2023, median of five warm runs on the synthetic article and a heavy variant adding TikZ, pgfplots, microtype and cleveref.
+
+| Single pass, seconds | Synthetic | Heavy |
+| --- | ---: | ---: |
+| pdfLaTeX | 0.417 | 0.828 |
+| pdfLaTeX, preamble only | 0.219 | 0.579 |
+| pdfLaTeX with precompiled preamble | 0.323 | 0.446 |
+| XeLaTeX to XDV | 0.498 | 0.957 |
+| XeLaTeX, preamble only | 0.318 | 0.680 |
+
+The heavy fixture's draft PDF text and 50 dpi rasters of pages 1 and 34 matched a normal pass exactly. After a full pdfLaTeX build becomes the seed, the format is dumped in the background into that build directory, so it is discarded with the seed when the preamble, include structure, compiler or profile changes. Drafts hard-link or copy it into their own directory and pass `-fmt`. Shell escape and custom arguments opt out. A dump failure, such as missing mylatexformat, or a draft log that does not show the format loading disables it for that seed. Full builds and export never use the format. [Implementation](../apps/desktop/src-tauri/src/commands/latex/preamble_format.rs)
+
+## H4 in-process checkpointing engine
+
+**Decision (2026-12-13). Go: the engine-time gate is met.** A patched Tectonic XeTeX engine snapshots its state after each shipped page and rolls back in-process, without `fork()`. After a one-word edit on page 36 of the 64-page heavy fixture, the changed page shipped in a median **30 ms** (26–34 ms over 8 edits), against a 100 ms gate. Every rollback produced output byte-identical to a clean run. [Spike patch and harness](../scripts/spike/checkpoint-engine/)
+
+| Fixture and edit | First changed page | Engine ms to that page, median (max) | Re-typeset to the end, median | Clean full pass |
+| --- | ---: | ---: | ---: | ---: |
+| Heavy, one-word swap | 36 | 30.4 (34.3) | 235 ms | 1.30 s |
+| Light, one-word swap | 36 | 25.7 (26.4) | 213 ms | 0.49 s |
+| Heavy, 25-sentence insert that adds a page | 36 | 34.7 (38.3) | 293 ms | 1.38 s |
+
+Linux container, Tectonic `d2224d9` built with clang, TeX Live 2023 files served from memory, 8 alternating edits per row. Times run from the edit to the checkpoint after the page ships, including the rollback (6.4 ms median). They exclude rendering, IPC and the editor. For every edit the XDV written so far was a byte prefix of a clean run of the same text, and the final XDV after 8 edits matched a clean run exactly.
+
+How it works:
+
+- A `#pragma clang section` in `xetex-core.h` places every engine global in `txp_data` and `txp_bss`. Together with 60 dynamically allocated arrays (main memory, `eqtb`, the hash, the string pool, font tables, stacks and the DVI buffer) this is about 264 MiB of tracked state.
+- At the top of `main_control`'s loop, after each `\shipout`, the engine checkpoints. Interior pages of large arrays are write-protected, and a `SIGSEGV` handler records which pages a page of typesetting dirtied (about 590 pages of 4 KiB). A checkpoint copies only those, in 1.65 ms median. Snapshots share unchanged chunks, and the baseline is copied lazily on first write.
+- Rollback restores only chunks that differ from the target, the UFILE records and read positions of open inputs, and truncates outputs. The driver picks the latest snapshot that had not yet read the edited byte. Engine frees are deferred while live because restored state can point at freed node data.
+- Peak RSS was 420 MB on the heavy fixture (194 MB for a clean run) with 64 snapshots holding 149 MiB.
+
+Not yet done: memory reclamation for deferred frees, snapshot pruning for long documents, macOS and Windows write barriers, SyncTeX (disabled in the spike), edits before the first page ships, streaming pages to the app with mid-run cancellation, and the in-app XDV renderer. Phase 3 wraps this engine in a helper process using the existing TeXpresso supervisor protocol.
+
+## H5 MIT XDV-to-PDF preview
+
+`engine/xdv` converts the helper's XDV stream to PDF without xdvipdfmx, so the
+whole live path (engine, helper, converter) is permissively licensed. The app
+renders a PDF when the edited page arrives and again when the document finishes,
+and in between at most every 120 ms. Pages after the edit come from the last
+complete run until the engine reaches them, so the preview keeps its length.
+
+Fidelity against xdvipdfmx (TeX Live 2023, pdftoppm rasters, pixels differing by
+more than 25%):
+
+| Document | Pages | Mean | Worst page | Notes |
+| --- | ---: | ---: | ---: | --- |
+| 64-page fixture (`/tmp/tt/heavy.tex`) | 64 | 0.10% | 2.7% | Only hyperref link borders differ |
+| Math, colors, rotation, fontspec, PNG/JPEG/PDF pictures, TikZ with shadings and opacity, pgfplots surface with colorbar | 1 | 0.18% | 0.18% | Grayscale PNG drawn without xdvipdfmx's calibrated color space |
+
+The same corpus typeset by the live helper converts to the same result.
+
+Speed on the 64-page fixture, edit on page 34 (`examples/live_latency.rs`):
+
+| Step | Median |
+| --- | ---: |
+| Engine rollback and retypeset to the edited page, with IPC | ~23 ms |
+| XDV to PDF, all 64 pages (cached pages reused) | 18.6 ms |
+| Edit sent to PDF bytes ready | 41.7 ms |
+
+Converting the whole fixture cold takes 120 ms; the PDF is about 1.5 MB with
+uncompressed page content.

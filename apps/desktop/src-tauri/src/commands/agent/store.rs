@@ -560,7 +560,11 @@ impl ThreadStore {
         self.write_all_locked(project_path, &snapshot).await?;
         if let Some(id) = completed_turn_id {
             super::capture_turn_checkpoint(&cloned.summary, &id, "after").await;
-            if let Some(app) = self.app.as_ref().filter(|_| cloned.summary.provider_id.enabled()) {
+            if let Some(app) = self
+                .app
+                .as_ref()
+                .filter(|_| cloned.summary.provider_id.enabled())
+            {
                 let _ = app.emit_to(
                     "main",
                     "agent-turn-build-ready",
@@ -1851,10 +1855,12 @@ mod tests {
             "-d",
             "refs/worktree/orchestratex/checkpoints/turn-u2-before",
         ]);
-        assert!(turn_build_checkpoints(project, prior_thread.as_deref().unwrap(), "u2")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            turn_build_checkpoints(project, prior_thread.as_deref().unwrap(), "u2")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(turn_build_checkpoints(project, "older-thread", "pruned")
             .await
             .unwrap()
