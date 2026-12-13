@@ -48,7 +48,7 @@ Threads are grouped by project, with filters for running and waiting work. One M
 Recompile and the engine menu live on the preview: latexmk, pdfLaTeX, XeLaTeX, LuaLaTeX and Tectonic. Live preview works with all of them: drafts run a single fast pass of the selected engine (or latexmk's engine), seeded with the aux files from the last full build so references stay resolved. Problems link to the line and can be handed to an agent. Renaming a file offers to update its `\input` references.
 
 <div align="center">
-<img src="docs/imgs/build.png" alt="Engine menu and Problems drawer with Fix with Claude" width="900">
+<img src="docs/imgs/build.png" alt="Problems drawer with latexmk warnings and Go to line" width="900">
 </div>
 
 ## History you can restore
@@ -56,7 +56,7 @@ Recompile and the engine menu live on the preview: latexmk, pdfLaTeX, XeLaTeX, L
 Every agent turn is a checkpoint you can diff, restore or revert hunk by hunk. Stage and commit with an AI-written message and agent trailers, label versions, and push.
 
 <div align="center">
-<img src="docs/imgs/history.png" alt="History with checkpoint timeline, inline diff and commit panel" width="900">
+<img src="docs/imgs/history.png" alt="History with checkpoints, an inline diff and the commit panel" width="900">
 </div>
 
 ## Usage across harnesses
@@ -68,7 +68,7 @@ Limit windows, tokens by harness and model, cache share and the heaviest threads
 Home lists recent projects with their thread state, detects or installs a LaTeX distribution (TinyTeX, Tectonic, BasicTeX, MacTeX, MiKTeX, TeX Live) and checks each agent CLI.
 
 <div align="center">
-<img src="docs/imgs/home.png" alt="Home with recent projects and machine setup" width="900">
+<img src="docs/imgs/home.png" alt="Home with recent projects, LaTeX detection and agent CLI checks" width="900">
 </div>
 
 ## Lux and Nocturne
@@ -87,6 +87,8 @@ Home lists recent projects with their thread state, detects or installs a LaTeX 
 </div>
 
 Auto follows the system appearance. Wide windows can show source, thread and PDF side by side.
+
+The screenshots above were taken from the 0.3.0 app running on Linux.
 
 ## Windows and Linux
 
