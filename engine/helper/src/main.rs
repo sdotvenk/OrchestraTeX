@@ -35,6 +35,7 @@ struct State {
     /// A project file was opened since the last checkpoint.
     opened_project_file: bool,
     outputs: HashMap<String, Shared>,
+    root: PathBuf,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -154,12 +155,14 @@ impl IoProvider for Io {
         name: &str,
         _status: &mut dyn StatusBackend,
     ) -> OpenResult<InputHandle> {
-        self.open(name).map_or(OpenResult::NotAvailable, OpenResult::Ok)
+        self.open(name)
+            .map_or(OpenResult::NotAvailable, OpenResult::Ok)
     }
 
     fn input_open_primary(&mut self, _status: &mut dyn StatusBackend) -> OpenResult<InputHandle> {
         let main = self.main.clone();
-        self.open(&main).map_or(OpenResult::NotAvailable, OpenResult::Ok)
+        self.open(&main)
+            .map_or(OpenResult::NotAvailable, OpenResult::Ok)
     }
 
     fn input_open_format(
@@ -196,6 +199,8 @@ struct Live {
     /// XDV bytes already sent to the client.
     sent: usize,
     generation: u64,
+    /// Highest edit revision applied.
+    revision: u64,
     started: Instant,
     pages_sent: i32,
 }
@@ -249,28 +254,21 @@ fn apply_requests(live: &mut Live, mut next: Option<Request>) -> Result<Option<u
         };
         match request {
             Request::Shutdown => return Err(()),
-            Request::Edit { path, text } => {
-                let bytes = text.into_bytes();
-                let offset = with_state(|state| {
-                    let data = state.project.entry(path.clone()).or_default().clone();
-                    let mut current = data.lock().unwrap();
-                    let offset = first_difference(&current, &bytes);
-                    *current = bytes;
-                    offset
-                });
-                let Some(offset) = offset else { continue };
-                let latest = live.snapshots.len().saturating_sub(1);
-                // The latest snapshot that had not yet read the edited byte.
-                match live
-                    .snapshots
-                    .iter()
-                    .rposition(|s| s.consumed.get(&path).copied().unwrap_or(0) <= offset as u64)
-                {
-                    Some(index) if index < latest || live_has_read(live, &path, offset) => {
-                        target = Some(target.map_or(index, |t| t.min(index)));
+            Request::Edit {
+                path,
+                text,
+                revision,
+            } => {
+                live.revision = live.revision.max(revision);
+                apply_edit(live, path, text.into_bytes(), &mut target, &mut restart);
+            }
+            Request::Refresh { revision, skip } => {
+                live.revision = live.revision.max(revision);
+                let root = with_state(|state| state.root.clone());
+                for (path, bytes) in read_project(&root) {
+                    if !skip.contains(&path) {
+                        apply_edit(live, path, bytes, &mut target, &mut restart);
                     }
-                    Some(_) => {}
-                    None => restart = Some(format!("edit in {path} precedes the first snapshot")),
                 }
             }
         }
@@ -280,6 +278,37 @@ fn apply_requests(live: &mut Live, mut next: Option<Request>) -> Result<Option<u
         return Err(());
     }
     Ok(target)
+}
+
+/// Replace a project file's contents and work out how far back the engine must go.
+fn apply_edit(
+    live: &Live,
+    path: String,
+    bytes: Vec<u8>,
+    target: &mut Option<usize>,
+    restart: &mut Option<String>,
+) {
+    let offset = with_state(|state| {
+        let data = state.project.entry(path.clone()).or_default().clone();
+        let mut current = data.lock().unwrap();
+        let offset = first_difference(&current, &bytes);
+        *current = bytes;
+        offset
+    });
+    let Some(offset) = offset else { return };
+    let latest = live.snapshots.len().saturating_sub(1);
+    // The latest snapshot that had not yet read the edited byte.
+    match live
+        .snapshots
+        .iter()
+        .rposition(|s| s.consumed.get(&path).copied().unwrap_or(0) <= offset as u64)
+    {
+        Some(index) if index < latest || live_has_read(live, &path, offset) => {
+            *target = Some(target.map_or(index, |t| t.min(index)));
+        }
+        Some(_) => {}
+        None => *restart = Some(format!("edit in {path} precedes the first snapshot")),
+    }
 }
 
 /// Whether the engine has read past `offset` in `path` since the latest snapshot.
@@ -303,6 +332,7 @@ fn roll_back(live: &mut Live, target: usize) -> i32 {
     live.started = Instant::now();
     emit(&Event::Rollback {
         generation: live.generation,
+        revision: live.revision,
         page: snap.pages,
         length: snap.stream,
     });
@@ -341,6 +371,7 @@ extern "C" fn on_checkpoint(index: i32, pages: i32) -> i32 {
         debug_assert_eq!(stream.len(), total);
         emit(&Event::Page {
             generation: live.generation,
+            revision: live.revision,
             page: pages,
             offset: live.sent,
             data: &stream[live.sent.min(stream.len())..],
@@ -363,6 +394,7 @@ extern "C" fn on_end(pages: i32) -> i32 {
     if stream.len() > live.sent {
         emit(&Event::Page {
             generation: live.generation,
+            revision: live.revision,
             page: pages,
             offset: live.sent,
             data: &stream[live.sent..],
@@ -372,6 +404,7 @@ extern "C" fn on_end(pages: i32) -> i32 {
     }
     emit(&Event::Done {
         generation: live.generation,
+        revision: live.revision,
         pages,
         ms: live.started.elapsed().as_secs_f64() * 1000.0,
     });
@@ -436,10 +469,7 @@ fn make_format(format: PathBuf) -> Result<(), String> {
     let files = TexFiles::discover()?;
     let mut virtual_inputs = HashMap::new();
     // Same as TeX Live's xelatex.ini.
-    virtual_inputs.insert(
-        "xelatex.ini".to_string(),
-        b"\\input latex.ltx\n".to_vec(),
-    );
+    virtual_inputs.insert("xelatex.ini".to_string(), b"\\input latex.ltx\n".to_vec());
     let mut io = MinimalDriver::new(Io {
         files,
         main: "xelatex.ini".into(),
@@ -466,10 +496,20 @@ fn make_format(format: PathBuf) -> Result<(), String> {
 }
 
 fn load_project(root: &std::path::Path) -> HashMap<String, Shared> {
-    let mut map = HashMap::new();
+    read_project(root)
+        .into_iter()
+        .map(|(path, bytes)| (path, Arc::new(Mutex::new(bytes))))
+        .collect()
+}
+
+/// Every file under the project root, skipping hidden directories.
+fn read_project(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -480,11 +520,11 @@ fn load_project(root: &std::path::Path) -> HashMap<String, Shared> {
                 stack.push(path);
             } else if let (Ok(rel), Ok(bytes)) = (path.strip_prefix(root), std::fs::read(&path)) {
                 let rel = rel.to_string_lossy().replace('\\', "/");
-                map.insert(rel, Arc::new(Mutex::new(bytes)));
+                files.push((rel, bytes));
             }
         }
     }
-    map
+    files
 }
 
 fn main() {
@@ -512,6 +552,7 @@ fn main() {
     };
     *STATE.lock().unwrap() = Some(State {
         project: load_project(&args.root),
+        root: args.root.clone(),
         ..Default::default()
     });
     let stem = std::path::Path::new(&args.main)
@@ -524,6 +565,7 @@ fn main() {
         xdv: format!("{stem}.xdv"),
         sent: 0,
         generation: 0,
+        revision: 0,
         started: Instant::now(),
         pages_sent: 0,
     });
@@ -544,9 +586,11 @@ fn main() {
     });
     let mut status = PlainStatusBackend::new(ChatterLevel::Minimal);
     let mut launcher = CoreBridgeLauncher::new(&mut io, &mut status);
-    let outcome = TexEngine::default()
-        .halt_on_error_mode(false)
-        .process(&mut launcher, "xelatex.fmt", &args.main);
+    let outcome = TexEngine::default().halt_on_error_mode(false).process(
+        &mut launcher,
+        "xelatex.fmt",
+        &args.main,
+    );
     if let Err(e) = outcome {
         emit(&Event::Error {
             message: e.to_string(),

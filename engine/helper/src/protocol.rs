@@ -10,8 +10,22 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Request {
-    /// Replace the contents of a project file, relative to the root.
-    Edit { path: String, text: String },
+    /// Replace the contents of a project file, relative to the root. `revision`
+    /// is the client's own counter, echoed in later events once applied.
+    Edit {
+        path: String,
+        text: String,
+        #[serde(default)]
+        revision: u64,
+    },
+    /// Re-read project files from disk after changes made outside the editor,
+    /// except `skip` (files with unsaved editor buffers).
+    Refresh {
+        #[serde(default)]
+        revision: u64,
+        #[serde(default)]
+        skip: Vec<String>,
+    },
     /// Finish the document and exit.
     Shutdown,
 }
@@ -27,6 +41,8 @@ pub enum Event<'a> {
     /// page `page`. A client that concatenates them has a valid XDV prefix.
     Page {
         generation: u64,
+        /// Highest edit `revision` the output reflects.
+        revision: u64,
         page: i32,
         offset: usize,
         #[serde(serialize_with = "base64")]
@@ -37,12 +53,16 @@ pub enum Event<'a> {
     /// pages after `page`. `generation` counts rollbacks.
     Rollback {
         generation: u64,
+        /// Highest edit `revision` the output reflects.
+        revision: u64,
         page: i32,
         length: usize,
     },
     /// The document finished; the helper waits for the next edit.
     Done {
         generation: u64,
+        /// Highest edit `revision` the output reflects.
+        revision: u64,
         pages: i32,
         ms: f64,
     },

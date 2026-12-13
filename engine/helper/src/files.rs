@@ -33,7 +33,9 @@ fn find_on_path(program: &str) -> Option<PathBuf> {
 
 fn kpse(kpsewhich: &Path, args: &[&str]) -> Option<String> {
     let mut command = Command::new(kpsewhich);
-    command.args(["-engine=xetex", "-progname=xelatex"]).args(args);
+    command
+        .args(["-engine=xetex", "-progname=xelatex"])
+        .args(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -78,7 +80,9 @@ impl TexFiles {
         if let Some(home) = kpse(&kpsewhich, &["-var-value=TEXMFHOME"]) {
             let mut stack = vec![PathBuf::from(home)];
             while let Some(dir) = stack.pop() {
-                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
                 for entry in entries.flatten() {
                     if entry.path().is_dir() {
                         stack.push(entry.path());
