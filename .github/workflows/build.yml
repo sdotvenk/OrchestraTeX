@@ -1,8 +1,9 @@
 name: Release
 
+# Manual only: builds every platform and uploads the bundles as workflow
+# artifacts. Tagged Linux releases are published by release-linux.yml; macOS
+# and Windows installers are built and uploaded to the release by hand.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 concurrency:
