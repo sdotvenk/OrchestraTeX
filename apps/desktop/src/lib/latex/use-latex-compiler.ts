@@ -81,6 +81,8 @@ export function useLatexCompiler({
   const [previewArtifact, setPreviewArtifact] = useState<LatexPreviewArtifact | null>(null);
   const previewArtifactRef = useRef<LatexPreviewArtifact | null>(null);
   const [displayedArtifact, setDisplayedArtifact] = useState<LatexPreviewArtifact | null>(null);
+  // Time from the last edit to the live engine's preview of it appearing on screen.
+  const [liveLatencyMs, setLiveLatencyMs] = useState<number | null>(null);
   const displayedArtifactRef = useRef<LatexPreviewArtifact | null>(null);
   const [lastCompileDurationMs, setLastCompileDurationMs] = useState<number | null>(null);
   const [lastPdfBuildStartedAt, setLastPdfBuildStartedAt] = useState<number | null>(null);
@@ -765,6 +767,7 @@ export function useLatexCompiler({
         if (displayedArtifactRef.current?.path !== artifact.path) return;
         const elapsedMs = Math.round(performance.now() - editedAt);
         pin(elapsedMs);
+        if (isLiveEngineArtifact(artifact)) setLiveLatencyMs(elapsedMs);
         console.info("[LaTeX preview] Edit to visible", {
           mode: artifact.mode,
           elapsedMs,
@@ -904,6 +907,7 @@ export function useLatexCompiler({
     pdfVersion,
     previewArtifact,
     displayedArtifact,
+    liveLatencyMs,
     canDisplayArtifact,
     acknowledgePreview,
     getDisplayedArtifact,

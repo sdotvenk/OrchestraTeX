@@ -5,7 +5,7 @@
 
 mod protocol;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -36,6 +36,13 @@ struct State {
     /// When the last snapshot was taken.
     last_checkpoint: Option<Instant>,
     outputs: HashMap<String, Shared>,
+    /// Names TeX tried to open for reading, so written files it reads back
+    /// (`.aux`, `.toc`, `.out`) can be carried into the next pass.
+    requested: HashSet<String>,
+    /// Auxiliary files this helper carries between passes. They live in
+    /// `project` so edits to them roll back like edits to sources, and a
+    /// refresh from disk leaves them alone.
+    carried: HashSet<String>,
     root: PathBuf,
 }
 
@@ -43,6 +50,13 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
     f(STATE.lock().unwrap().as_mut().expect("helper state"))
+}
+
+/// Record that TeX looked at `path`, so a change at its first byte rolls back
+/// to before this point even if TeX reads nothing from it.
+fn mark_opened(state: &mut State, path: &str) {
+    let seen = state.consumed.entry(path.to_string()).or_insert(0);
+    *seen = (*seen).max(1);
 }
 
 struct Reader {
@@ -112,9 +126,11 @@ impl Io {
     fn open(&mut self, name: &str) -> Option<InputHandle> {
         let relative = name.trim_start_matches("./").to_string();
         let project = with_state(|state| {
+            state.requested.insert(relative.clone());
             let data = state.project.get(&relative).cloned();
             if data.is_some() {
                 state.opened_project_file = true;
+                mark_opened(state, &relative);
             }
             data
         });
@@ -132,11 +148,13 @@ impl Io {
                     (Arc::new(Mutex::new(bytes.clone())), None)
                 } else if let Some(bytes) = written {
                     (Arc::new(Mutex::new(bytes)), None)
+                } else if let Some((_, bytes)) = self.files.read(name, Kind::Tex) {
+                    (Arc::new(Mutex::new(bytes.to_vec())), None)
                 } else {
-                    (
-                        Arc::new(Mutex::new(self.files.read(name, Kind::Tex)?.1.to_vec())),
-                        None,
-                    )
+                    // A missing file, like the first pass's `.aux`, counts as read
+                    // from its start, so creating it rolls back to before this point.
+                    with_state(|state| mark_opened(state, &relative));
+                    return None;
                 }
             }
         };
@@ -216,6 +234,8 @@ struct Live {
     revision: u64,
     started: Instant,
     pages_sent: i32,
+    /// Passes run since the last request only because auxiliary files changed.
+    aux_passes: u32,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -265,6 +285,7 @@ fn apply_requests(live: &mut Live, mut next: Option<Request>) -> Result<Option<u
                 Err(TryRecvError::Disconnected) => return Err(()),
             },
         };
+        live.aux_passes = 0;
         match request {
             Request::Shutdown => return Err(()),
             Request::Edit {
@@ -277,9 +298,10 @@ fn apply_requests(live: &mut Live, mut next: Option<Request>) -> Result<Option<u
             }
             Request::Refresh { revision, skip } => {
                 live.revision = live.revision.max(revision);
-                let root = with_state(|state| state.root.clone());
+                let (root, carried) =
+                    with_state(|state| (state.root.clone(), state.carried.clone()));
                 for (path, bytes) in read_project(&root) {
-                    if !skip.contains(&path) {
+                    if !skip.contains(&path) && !carried.contains(&path) {
                         apply_edit(live, path, bytes, &mut target, &mut restart);
                     }
                 }
@@ -414,9 +436,43 @@ extern "C" fn on_checkpoint(index: i32, pages: i32) -> i32 {
     }
 }
 
+/// Most extra passes run after one request because auxiliary files changed.
+/// Two settle cross-references and `remember picture` positions; a document
+/// whose `.aux` never settles stops there, as latexmk would.
+const MAX_AUX_PASSES: u32 = 2;
+
+/// Carry the auxiliary files this pass wrote into the next one, the way a second
+/// `xelatex` run reads the first run's `.aux`. Returns the snapshot to roll back
+/// to when one changed since TeX read it.
+fn carry_aux_files(live: &mut Live) -> Option<usize> {
+    let written: Vec<(String, Vec<u8>)> = with_state(|state| {
+        state
+            .outputs
+            .iter()
+            .filter(|(name, _)| {
+                **name != live.xdv && !name.ends_with(".log") && state.requested.contains(*name)
+            })
+            .map(|(name, data)| (name.clone(), data.lock().unwrap().clone()))
+            .collect()
+    });
+    let mut target = None;
+    let mut restart = None;
+    for (name, bytes) in written {
+        with_state(|state| state.carried.insert(name.clone()));
+        apply_edit(live, name, bytes, &mut target, &mut restart);
+    }
+    // A file read before the first snapshot cannot be rolled back to; its new
+    // contents are used the next time the document restarts.
+    target.filter(|_| live.aux_passes < MAX_AUX_PASSES)
+}
+
 extern "C" fn on_end(pages: i32) -> i32 {
     let mut guard = LIVE.lock().unwrap();
     let live = guard.as_mut().unwrap();
+    if let Some(target) = carry_aux_files(live) {
+        live.aux_passes += 1;
+        return roll_back(live, target);
+    }
     let stream = xdv_stream(live);
     if stream.len() > live.sent {
         emit(&Event::Page {
@@ -595,6 +651,7 @@ fn main() {
         revision: 0,
         started: Instant::now(),
         pages_sent: 0,
+        aux_passes: 0,
     });
     // SAFETY: registers hooks before the engine starts, on the engine thread.
     unsafe {
