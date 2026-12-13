@@ -1,0 +1,42 @@
+# Copyright 2021 the Tectonic Project
+# Licensed under the MIT License.
+
+# See README.md for discussion of features (or lack thereof) in this crate.
+
+[package]
+name = "orchestratex_engine_xetex"
+version = "0.1.0"
+publish = false
+authors = ["Peter Williams <peter@newton.cx>"]
+description = """
+Tectonic's XeTeX engine with in-process page checkpoints for OrchestraTeX live preview.
+"""
+homepage = "https://tectonic-typesetting.github.io/"
+repository = "https://github.com/tectonic-typesetting/tectonic/"
+readme = "README.md"
+license = "MIT"
+edition = "2021"
+links = "orchestratex_engine_xetex"
+
+[dependencies]
+imagesize = "0.15"
+libc = "^0.2"
+lopdf = { version = "0.48", default-features = false }
+tectonic_bridge_core = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
+tectonic_bridge_freetype2 = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
+tectonic_bridge_flate = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
+tectonic_bridge_graphite2 = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
+tectonic_bridge_harfbuzz = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
+tectonic_bridge_icu = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
+tectonic_errors = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
+tectonic_xetex_layout = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
+
+[build-dependencies]
+cc = "^1.0.66"
+tectonic_cfg_support = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
+
+[features]
+external-harfbuzz = [
+    "tectonic_bridge_harfbuzz/external-harfbuzz",
+    "tectonic_xetex_layout/external-harfbuzz",
+]
