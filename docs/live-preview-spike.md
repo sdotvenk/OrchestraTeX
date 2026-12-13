@@ -189,3 +189,24 @@ Linux container, TeX Live 2023, median of five warm runs on the synthetic articl
 | XeLaTeX, preamble only | 0.318 | 0.680 |
 
 The heavy fixture's draft PDF text and 50 dpi rasters of pages 1 and 34 matched a normal pass exactly. After a full pdfLaTeX build becomes the seed, the format is dumped in the background into that build directory, so it is discarded with the seed when the preamble, include structure, compiler or profile changes. Drafts hard-link or copy it into their own directory and pass `-fmt`. Shell escape and custom arguments opt out. A dump failure, such as missing mylatexformat, or a draft log that does not show the format loading disables it for that seed. Full builds and export never use the format. [Implementation](../apps/desktop/src-tauri/src/commands/latex/preamble_format.rs)
+
+## H4 in-process checkpointing engine
+
+**Decision (2026-12-13). Go: the engine-time gate is met.** A patched Tectonic XeTeX engine snapshots its state after each shipped page and rolls back in-process, without `fork()`. After a one-word edit on page 36 of the 64-page heavy fixture, the changed page shipped in a median **30 ms** (26–34 ms over 8 edits), against a 100 ms gate. Every rollback produced output byte-identical to a clean run. [Spike patch and harness](../scripts/spike/checkpoint-engine/)
+
+| Fixture and edit | First changed page | Engine ms to that page, median (max) | Re-typeset to the end, median | Clean full pass |
+| --- | ---: | ---: | ---: | ---: |
+| Heavy, one-word swap | 36 | 30.4 (34.3) | 235 ms | 1.30 s |
+| Light, one-word swap | 36 | 25.7 (26.4) | 213 ms | 0.49 s |
+| Heavy, 25-sentence insert that adds a page | 36 | 34.7 (38.3) | 293 ms | 1.38 s |
+
+Linux container, Tectonic `d2224d9` built with clang, TeX Live 2023 files served from memory, 8 alternating edits per row. Times run from the edit to the checkpoint after the page ships, including the rollback (6.4 ms median). They exclude rendering, IPC and the editor. For every edit the XDV written so far was a byte prefix of a clean run of the same text, and the final XDV after 8 edits matched a clean run exactly.
+
+How it works:
+
+- A `#pragma clang section` in `xetex-core.h` places every engine global in `txp_data` and `txp_bss`. Together with 60 dynamically allocated arrays (main memory, `eqtb`, the hash, the string pool, font tables, stacks and the DVI buffer) this is about 264 MiB of tracked state.
+- At the top of `main_control`'s loop, after each `\shipout`, the engine checkpoints. Interior pages of large arrays are write-protected, and a `SIGSEGV` handler records which pages a page of typesetting dirtied (about 590 pages of 4 KiB). A checkpoint copies only those, in 1.65 ms median. Snapshots share unchanged chunks, and the baseline is copied lazily on first write.
+- Rollback restores only chunks that differ from the target, the UFILE records and read positions of open inputs, and truncates outputs. The driver picks the latest snapshot that had not yet read the edited byte. Engine frees are deferred while live because restored state can point at freed node data.
+- Peak RSS was 420 MB on the heavy fixture (194 MB for a clean run) with 64 snapshots holding 149 MiB.
+
+Not yet done: memory reclamation for deferred frees, snapshot pruning for long documents, macOS and Windows write barriers, SyncTeX (disabled in the spike), edits before the first page ships, streaming pages to the app with mid-run cancellation, and the in-app XDV renderer. Phase 3 wraps this engine in a helper process using the existing TeXpresso supervisor protocol.
