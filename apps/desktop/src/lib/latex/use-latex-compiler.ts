@@ -672,6 +672,12 @@ export function useLatexCompiler({
         );
       }
       if ((!live && !current.autoCompile) || !options.mainFile) return;
+      // The live engine keeps the preview current; full builds (bibliography,
+      // links, SyncTeX, export) run when the user presses Compile.
+      if (live && liveEngineActiveRef.current) {
+        clearTimers();
+        return;
+      }
       if (options.editedAt === undefined && activeBuildRef.current?.mode === "full") return;
       clearTimers();
       const editedAt =

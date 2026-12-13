@@ -12,6 +12,7 @@ imagesize = "0.15"
 png = "0.18"
 subsetter = "0.2"
 ttf-parser = "0.25"
+jpeg-decoder = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 base64 = "0.22"

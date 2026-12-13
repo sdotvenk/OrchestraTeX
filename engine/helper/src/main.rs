@@ -33,6 +33,8 @@ struct State {
     consumed: HashMap<String, u64>,
     /// A project file was opened since the last checkpoint.
     opened_project_file: bool,
+    /// When the last snapshot was taken.
+    last_checkpoint: Option<Instant>,
     outputs: HashMap<String, Shared>,
     root: PathBuf,
 }
@@ -350,8 +352,21 @@ fn roll_back(live: &mut Live, target: usize) -> i32 {
     target as i32
 }
 
+/// Engine time between snapshots taken when TeX opens a package or class file.
+const PACKAGE_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// Asked when TeX has just opened an input file. Snapshot after every project file,
+/// and after package and class files at most every [`PACKAGE_CHECKPOINT_INTERVAL`],
+/// so an edit in the preamble or on the title page rolls back past the slow package
+/// loading instead of restarting the document.
 extern "C" fn on_want_checkpoint() -> i32 {
-    with_state(|state| std::mem::take(&mut state.opened_project_file)) as i32
+    with_state(|state| {
+        let project = std::mem::take(&mut state.opened_project_file);
+        let due = state
+            .last_checkpoint
+            .is_none_or(|at| at.elapsed() >= PACKAGE_CHECKPOINT_INTERVAL);
+        project || due
+    }) as i32
 }
 
 extern "C" fn on_checkpoint(index: i32, pages: i32) -> i32 {
@@ -361,6 +376,7 @@ extern "C" fn on_checkpoint(index: i32, pages: i32) -> i32 {
     let total = unsafe { txp_dvi_total() };
     let (consumed, outputs) = with_state(|state| {
         state.opened_project_file = false;
+        state.last_checkpoint = Some(Instant::now());
         (
             state.consumed.clone(),
             state
