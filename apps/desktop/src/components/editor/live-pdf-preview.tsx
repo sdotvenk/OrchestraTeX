@@ -319,7 +319,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           .filter(Boolean)
           .join(" ")
     : isLiveEngine
-      ? "Live preview from the built-in XeLaTeX engine. Links and SyncTeX return after the full build."
+      ? "Live preview from the built-in XeLaTeX engine. Press Compile for a full build with links, SyncTeX and an updated bibliography."
       : "Draft PDF. References update after the full build.";
 
   const canZoom = !imageMode && (displayedArtifact || showingProposal);

@@ -89,6 +89,12 @@ impl Images {
         let natural = (win * 72.0, hin * 72.0);
         if data.starts_with(&[0xFF, 0xD8]) {
             let (width, height, components) = jpeg_info(data)?;
+            // Large photos would be decoded by the viewer on every preview update.
+            if components != 4 && width.max(height) > DOWNSCALE_ABOVE {
+                if let Some(picture) = downscaled_jpeg(data, natural) {
+                    return Some(picture);
+                }
+            }
             let color_space = match components {
                 1 => "DeviceGray",
                 4 => "DeviceCMYK",
@@ -121,6 +127,8 @@ impl Images {
                 png::ColorType::Indexed => return None,
             };
             let color_channels = if has_alpha { channels - 1 } else { channels };
+            let (buf, info_width, info_height) =
+                fit_preview(buf, info.width, info.height, channels);
             let (color, alpha) = if has_alpha {
                 let mut color = Vec::with_capacity(buf.len());
                 let mut alpha = Vec::with_capacity(buf.len() / channels);
@@ -133,8 +141,8 @@ impl Images {
                 (buf, None)
             };
             return Some(Picture::Raster {
-                width: info.width,
-                height: info.height,
+                width: info_width,
+                height: info_height,
                 color_space: if color_channels == 1 {
                     "DeviceGray"
                 } else {
@@ -237,6 +245,97 @@ impl Images {
             }
         }
     }
+}
+
+/// Longest side, in pixels, of raster pictures in the preview. Larger pictures are
+/// downscaled once when loaded: the preview never needs more, and the viewer
+/// decodes every picture on the page again after each edit.
+const MAX_PREVIEW_SIDE: u32 = 1600;
+/// JPEGs are re-stored as compressed pixels, which take more space than the JPEG,
+/// so only those big enough to be slow for the viewer to decode are downscaled.
+const DOWNSCALE_ABOVE: u32 = 2400;
+
+/// The size that fits `width`×`height` inside [`MAX_PREVIEW_SIDE`].
+fn preview_size(width: u32, height: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    if longest <= MAX_PREVIEW_SIDE {
+        return (width, height);
+    }
+    let scale = MAX_PREVIEW_SIDE as f64 / longest as f64;
+    (
+        ((width as f64 * scale).round() as u32).max(1),
+        ((height as f64 * scale).round() as u32).max(1),
+    )
+}
+
+/// Downscale interleaved 8-bit pixels by averaging the source pixels under each
+/// output pixel.
+fn resample(src: &[u8], width: u32, height: u32, channels: usize, to: (u32, u32)) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let (tw, th) = (to.0 as usize, to.1 as usize);
+    let mut out = vec![0u8; tw * th * channels];
+    let mut sums = vec![0u32; channels];
+    for ty in 0..th {
+        let y0 = ty * h / th;
+        let y1 = ((ty + 1) * h / th).max(y0 + 1);
+        for tx in 0..tw {
+            let x0 = tx * w / tw;
+            let x1 = ((tx + 1) * w / tw).max(x0 + 1);
+            sums.iter_mut().for_each(|s| *s = 0);
+            for y in y0..y1 {
+                let row = &src[(y * w + x0) * channels..(y * w + x1) * channels];
+                for px in row.chunks_exact(channels) {
+                    for (s, v) in sums.iter_mut().zip(px) {
+                        *s += *v as u32;
+                    }
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            let at = (ty * tw + tx) * channels;
+            for (c, s) in sums.iter().enumerate() {
+                out[at + c] = (s / n) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Pixels downscaled to fit the preview, with their new size.
+fn fit_preview(buf: Vec<u8>, width: u32, height: u32, channels: usize) -> (Vec<u8>, u32, u32) {
+    let to = preview_size(width, height);
+    if to == (width, height) {
+        return (buf, width, height);
+    }
+    (resample(&buf, width, height, channels, to), to.0, to.1)
+}
+
+/// A large gray or RGB JPEG decoded at a reduced size (the decoder can skip most
+/// of the work at 1/2, 1/4 or 1/8 scale) and stored as compressed pixels.
+fn downscaled_jpeg(data: &[u8], natural: (f64, f64)) -> Option<Picture> {
+    let mut decoder = jpeg_decoder::Decoder::new(data);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let (want_w, want_h) = preview_size(info.width as u32, info.height as u32);
+    decoder.scale(want_w as u16, want_h as u16).ok()?;
+    let pixels = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    let (channels, color_space) = match info.pixel_format {
+        jpeg_decoder::PixelFormat::L8 => (1, "DeviceGray"),
+        jpeg_decoder::PixelFormat::RGB24 => (3, "DeviceRGB"),
+        _ => return None,
+    };
+    let (pixels, width, height) =
+        fit_preview(pixels, info.width as u32, info.height as u32, channels);
+    Some(Picture::Raster {
+        width,
+        height,
+        color_space,
+        components: channels as u8,
+        data: deflate(&pixels),
+        filter: "FlateDecode",
+        alpha: None,
+        natural,
+    })
 }
 
 pub(crate) fn deflate(data: &[u8]) -> Vec<u8> {

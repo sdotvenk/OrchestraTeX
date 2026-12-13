@@ -148,6 +148,21 @@ impl TexFiles {
         matches!(self.source, Source::Bundle(_))
     }
 
+    fn find(&self, name: &str, kind: Kind) -> Hit {
+        match &self.source {
+            Source::Installed(installed) => installed.find(name, kind).and_then(|found| {
+                let bytes = std::fs::read(&found).ok()?;
+                Some((found, Arc::new(bytes)))
+            }),
+            Source::Bundle(client) => {
+                // Bundles index files by bare name.
+                let leaf = Path::new(name).file_name()?.to_string_lossy().into_owned();
+                let bytes = client.read(&leaf)?;
+                Some((PathBuf::from(format!("bundle:{leaf}")), Arc::new(bytes)))
+            }
+        }
+    }
+
     /// Read `name`: an absolute path, or a file name to find in the distribution.
     pub fn read(&self, name: &str, kind: Kind) -> Hit {
         let key = (name.to_string(), kind);
@@ -161,26 +176,14 @@ impl TexFiles {
                 .ok()
                 .map(|bytes| (path.to_path_buf(), Arc::new(bytes)))
         } else {
-            match &self.source {
-                Source::Installed(installed) => installed.find(name, kind).and_then(|found| {
-                    let bytes = std::fs::read(&found).ok()?;
-                    Some((found, Arc::new(bytes)))
-                }),
-                Source::Bundle(client) => {
-                    // Bundles index files by bare name.
-                    let leaf = path.file_name()?.to_string_lossy().into_owned();
-                    // XeTeX names fonts it found without their suffix.
-                    let suffixes: &[&str] = match kind {
-                        Kind::OpenType if path.extension().is_none() => &[".otf", ".ttf", ".ttc"],
-                        _ => &[""],
-                    };
-                    suffixes.iter().find_map(|suffix| {
-                        let name = format!("{leaf}{suffix}");
-                        let bytes = client.read(&name)?;
-                        Some((PathBuf::from(format!("bundle:{name}")), Arc::new(bytes)))
-                    })
-                }
-            }
+            // XeTeX names fonts it found by file name without their suffix.
+            let suffixes: &[&str] = match kind {
+                Kind::OpenType if path.extension().is_none() => &[".otf", ".ttf", ".ttc"],
+                _ => &[""],
+            };
+            suffixes
+                .iter()
+                .find_map(|suffix| self.find(&format!("{name}{suffix}"), kind))
         };
         self.cache.lock().unwrap().insert(key, hit.clone());
         hit
