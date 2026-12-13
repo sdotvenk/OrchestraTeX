@@ -56,7 +56,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/desktop/src-tauri
+          workspaces: |
+            apps/desktop/src-tauri
+            engine
           key: release-linux-${{ matrix.arch }}
 
       - name: Install system dependencies
@@ -70,7 +72,14 @@ jobs:
             libfuse2 \
             file \
             patchelf \
-            rpm
+            rpm \
+            clang \
+            pkg-config \
+            libicu-dev \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libgraphite2-dev \
+            libpng-dev
 
       - run: pnpm install --frozen-lockfile
 
@@ -78,12 +87,17 @@ jobs:
         if: env.RELEASE_TAG != ''
         run: node scripts/sync-version.mjs --from-tag "$RELEASE_TAG"
 
+      # The live preview helper, linked statically against ICU and friends so the
+      # packages run on any distribution (the script fails if it is not).
+      - name: Build the live engine helper
+        run: node scripts/build-live-engine.mjs
+
       - name: Build AppImage, .deb and .rpm
         env:
           # linuxdeploy's AppImage needs FUSE, which hosted runners don't expose.
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
-        run: pnpm --filter @orchestratex/desktop tauri build --ci -v --bundles appimage,deb,rpm
+        run: pnpm --filter @orchestratex/desktop tauri build --ci -v --bundles appimage,deb,rpm --config src-tauri/binaries/live-engine.conf.json
 
       - name: Collect packages
         shell: bash
@@ -107,6 +121,10 @@ jobs:
           test "$bin" != "/"
           sudo apt-get install -y "./$deb"
           ldd "$bin" | (! grep 'not found')
+          helper="$(dirname "$bin")/orchestratex-tex"
+          test -x "$helper"
+          ldd "$helper" | (! grep 'not found')
+          "$helper" --version
 
       - uses: actions/upload-artifact@v4
         with:
