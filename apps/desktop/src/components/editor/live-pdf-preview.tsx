@@ -20,6 +20,7 @@ import { memo, useEffect, useId, useRef, useState } from "react";
 import { CheckoutChip } from "@/components/agent/checkout-choice";
 import type { ProposalPreview } from "@/lib/agent/proposal";
 import type { CommentMarker } from "@/lib/comments/markers";
+import { isLiveEngineArtifact } from "@/lib/latex/live-engine";
 import {
   mapTexpressoPoint,
   type TexpressoHighlight,
@@ -243,7 +244,10 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     if (!target || targetPath === loaded?.artifact.path) return;
     let cancelled = false;
     setLoadError(null);
-    void invoke<ArrayBuffer>("read_file_bytes", { path: target.path }).then(
+    const read = isLiveEngineArtifact(target)
+      ? invoke<ArrayBuffer>("latex_live_engine_pdf")
+      : invoke<ArrayBuffer>("read_file_bytes", { path: target.path });
+    void read.then(
       (buffer) => {
         if (!cancelled && canDisplayArtifact(target)) {
           setLoaded({ artifact: target, data: new Uint8Array(buffer) });
@@ -284,6 +288,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
 
   const previewState = texpressoPreview.state;
   const isDraft = !imageMode && displayedArtifact?.mode === "draft";
+  const isLiveEngine = !imageMode && displayedArtifact?.mode === "live";
   const usesLiveRenderer = texpressoEnabled && liveEnabled && !showingProposal;
   const previewLabel = usesLiveRenderer
     ? imageMode
@@ -295,7 +300,9 @@ export const LivePdfPreview = memo(function LivePdfPreview({
           : "Standard"
     : !showingProposal && isDraft
       ? "Draft"
-      : null;
+      : !showingProposal && isLiveEngine
+        ? "Live"
+        : null;
   const previewDetail = usesLiveRenderer
     ? imageMode
       ? "Live preview rendered by TeXpresso."
@@ -305,7 +312,9 @@ export const LivePdfPreview = memo(function LivePdfPreview({
         ]
           .filter(Boolean)
           .join(" ")
-    : "Draft PDF. References update after the full build.";
+    : isLiveEngine
+      ? "Live preview from the built-in XeLaTeX engine. Links and SyncTeX return after the full build."
+      : "Draft PDF. References update after the full build.";
 
   const canZoom = !imageMode && (displayedArtifact || showingProposal);
   const canNavigate = pdfState.numPages > 0 && compileStatus !== "error" && !errorDiags.length;
@@ -320,7 +329,8 @@ export const LivePdfPreview = memo(function LivePdfPreview({
     if (imagePage) onTexpressoPage(imagePage.page + 1);
     else pdfControlRef.current?.nextPage();
   };
-  const canSync = !showingProposal && (imageMode ? canImageSync : !!displayedArtifact);
+  const canSync =
+    !showingProposal && !isLiveEngine && (imageMode ? canImageSync : !!displayedArtifact);
   const canExport = pdfPath && !showingProposal;
   const viewActions = [
     ...(canZoom
@@ -880,6 +890,7 @@ export const LivePdfPreview = memo(function LivePdfPreview({
               }}
               onLoadError={(_id, error) => setLoadError(error.message)}
               onArtifactSynctexClick={(...args) => {
+                if (isLiveEngineArtifact(loaded.artifact)) return;
                 onSynctexClick(...args);
                 if (args[4]) setCommentMode(false);
               }}

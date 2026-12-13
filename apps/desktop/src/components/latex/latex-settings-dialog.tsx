@@ -1200,6 +1200,12 @@ export function LaTeXSettingsDialog({
                   };
                 })}
               />
+              <p className={`${ROW_HINT} -mt-1 pb-1`}>
+                Live preview works with every engine: a quick single pass between full builds, then
+                a full{" "}
+                {settings.compiler === "auto" ? "build" : COMPILER_DISPLAY_NAMES[settings.compiler]}{" "}
+                build refreshes references.
+              </p>
 
               {(settings.compiler === "latexmk" || settings.compiler === "auto") && (
                 <SelectField
@@ -1225,6 +1231,22 @@ export function LaTeXSettingsDialog({
                   id="settings-auto-compile"
                   checked={settings.autoCompile}
                   onCheckedChange={(v) => onUpdateSettings({ autoCompile: v })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 py-2">
+                <div>
+                  <label htmlFor="settings-live-engine" className={ROW_LABEL}>
+                    Instant XeLaTeX preview
+                  </label>
+                  <p className={ROW_HINT}>
+                    Live preview redraws as you type when the compiler is XeLaTeX
+                  </p>
+                </div>
+                <Switch
+                  id="settings-live-engine"
+                  checked={settings.liveEngine !== false}
+                  onCheckedChange={(v) => onUpdateSettings({ liveEngine: v })}
                 />
               </div>
 

@@ -4,7 +4,7 @@
 
 ## Overview
 
-AI-native LaTeX editor and multi-provider agent workspace. Tauri v2 desktop application — let Claude Code, OpenAI Codex, Antigravity, and Custom ACP agents collaborate on your LaTeX papers with Overleaf-style live PDF preview while you focus on research. Local-first, cross-platform (macOS, Windows, Linux).
+AI-native LaTeX editor and multi-provider agent workspace. Tauri v2 desktop application — let Claude Code, OpenAI Codex, Grok, OpenCode, Antigravity, and Custom ACP agents collaborate on your LaTeX papers with Overleaf-style live PDF preview while you focus on research. Local-first, cross-platform (macOS, Windows, Linux).
 
 ## Architecture
 
@@ -60,7 +60,7 @@ OrchestraTeX/
 
 | Module     | File                                                  | Key Commands                                     |
 | ---------- | ----------------------------------------------------- | ------------------------------------------------ |
-| `agent`    | `apps/desktop/src-tauri/src/commands/agent/`          | Claude stream-json, Codex app-server, Antigravity/Custom ACP |
+| `agent`    | `apps/desktop/src-tauri/src/commands/agent/`          | Claude stream-json, Codex app-server, Grok/OpenCode/Antigravity/Custom ACP |
 | `fs`       | `apps/desktop/src-tauri/src/commands/fs.rs`           | set_project_path, read_file, read_file_bytes, write_file, get_file_tree, watch_directory, create_file, rename_path, delete_path |
 | `git`      | `apps/desktop/src-tauri/src/commands/git.rs`          | git_status, git_log, git_diff, git_commit, git_push, git_pull, git_clone, git_add, git_fetch, gh_check, gh_create_repo |
 | `latex`    | `apps/desktop/src-tauri/src/commands/latex.rs`        | latex_compile, latex_detect_compilers, latex_detect_main_file, latex_clean_aux_files, latex_synctex_* |

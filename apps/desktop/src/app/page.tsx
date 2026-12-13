@@ -67,6 +67,7 @@ import {
 import { THEMES, ThemePicker } from "@/components/ui/theme-picker";
 import { useToast } from "@/components/ui/toast";
 import { ToolbarMenu, type ToolbarMenuItem } from "@/components/ui/toolbar-menu";
+import { useWindowChrome, WindowControls } from "@/components/ui/window-controls";
 import { useAgent, useAgentSettings } from "@/lib/agent";
 import type { DelegateDraft } from "@/lib/agent/delegate-task";
 import { type AttributedEdit, projectRelativePath } from "@/lib/agent/edit-attribution";
@@ -633,6 +634,7 @@ export default function EditorPage() {
     mode: workspaceMode,
     view: workspaceView,
   });
+  const windowChrome = useWindowChrome();
   const [isMac, setIsMac] = useState(false);
   const [macTrafficLightInset, setMacTrafficLightInset] = useState(false);
   useEffect(() => {
@@ -5267,7 +5269,7 @@ export default function EditorPage() {
     if (view === "agents") void ensureProviders();
   };
 
-  const headerLayout = titleBarLayout(macTrafficLightInset);
+  const headerLayout = titleBarLayout(macTrafficLightInset, windowChrome !== "native");
   const mod = isMac ? "⌘" : "Ctrl+";
   const modShift = isMac ? "⌘⇧" : "Ctrl+Shift+";
   const compiling = latexCompiler.compileStatus === "compiling";
@@ -5611,6 +5613,7 @@ export default function EditorPage() {
               items={moreItems}
             />
           </div>
+          {windowChrome !== "native" && <WindowControls chrome={windowChrome} />}
         </div>
       </header>
 

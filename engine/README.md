@@ -1,0 +1,82 @@
+# Live preview engine
+
+`orchestratex-tex` keeps a XeLaTeX run alive between edits. It typesets the
+document once, takes a snapshot of the engine's memory after every page, and
+when a source file changes it rolls back to the last page that did not read the
+changed text and typesets forward from there. Pages are streamed as XDV.
+
+On a 64-page test document an edit on page 36 reaches the changed page in about
+37 ms (engine plus IPC), and the stream after any number of edits is
+byte-identical to a fresh run. See `docs/live-preview-spike.md` for numbers.
+
+## Layout
+
+- `xetex/` is Tectonic's XeTeX engine (MIT) with the checkpointing patch
+  (`xetex/xetex-live.c`). The xdvipdfmx-based `pdf_io` dependency, which is
+  GPL, is removed: PDF and image dimensions for `\XeTeXpdffile` and
+  `\XeTeXpicfile` come from `src/pic.rs` (lopdf, imagesize).
+- `helper/` is the `orchestratex-tex` binary. It reads TeX files from the
+  installed TeX Live or MiKTeX through `kpsewhich` and the `ls-R` index.
+- `xdv/` (`orchestratex-xdv`) converts XDV to PDF for the preview, replacing
+  xdvipdfmx (GPL) with MIT/Apache crates: lopdf, subsetter, ttf-parser, png and
+  flate2. It handles OpenType/TrueType text (subset, CID-keyed), TFM fonts with
+  Type 1 programs from `pdftex.map`, rules, `color` and `pdf:bcolor` specials,
+  `pdf:btrans`/`x:` transformations, raw `pdf:literal`/`pdf:code` graphics,
+  `pdf:obj`/`pdf:put`/`pdf:stream`, form XObjects (`pdf:bxobj`, used by TikZ
+  shadings) and PNG, JPEG and PDF pictures. Links, outlines and metadata are
+  skipped. `cargo run --release --example xdv2pdf in.xdv out.pdf` converts a
+  file; `examples/live_latency.rs` measures edit-to-PDF time with the helper.
+
+The engine must be built with clang: snapshots rely on all engine globals being
+placed in named sections with `#pragma clang section`.
+
+## Usage
+
+```
+orchestratex-tex --make-format --format xelatex.fmt
+orchestratex-tex --root <project> --main main.tex --format xelatex.fmt
+```
+
+The second form reads JSON lines on stdin and writes JSON lines on stdout.
+
+Requests:
+
+- `{"type":"edit","path":"sections/a.tex","text":"...","revision":7}` replaces a
+  file's contents (unsaved buffers included). `revision` is the client's counter,
+  echoed in later events.
+- `{"type":"refresh","revision":8,"skip":["main.tex"]}` re-reads project files
+  from disk after outside changes, except the listed ones.
+- `{"type":"shutdown"}`
+
+Events:
+
+- `ready {version}`
+- `page {generation, page, offset, data, ms, revision}`: XDV bytes (base64)
+  that follow the stream at `offset`.
+- `rollback {generation, page, length, revision}`: truncate the stream to
+  `length`.
+- `done {generation, pages, ms, revision}`
+- `restart {reason}`: the edit can't be applied in place; start a new process.
+- `error {message}`
+
+The desktop app supervises the helper in
+`apps/desktop/src-tauri/src/commands/latex/live_engine.rs` and turns its pages
+into preview PDFs with `orchestratex-xdv`.
+
+## Building and bundling
+
+`node scripts/build-live-engine.mjs` builds a stripped helper for the host (or
+`--target <triple>`) and stages it in `apps/desktop/src-tauri/binaries/`.
+`tauri build --config src-tauri/tauri.live-engine.conf.json` then bundles it as a
+sidecar next to the app executable. Development builds of the app also find
+`engine/target/release/orchestratex-tex`, and `ORCHESTRATEX_TEX` overrides both.
+
+The helper links HarfBuzz, ICU, FreeType, Fontconfig, graphite2 and libpng
+dynamically. Release bundles need those linked statically (or shipped) on each
+platform before the sidecar can go into the release workflow.
+
+## Licensing
+
+Engine and helper code is MIT. The engine links TECkit (LGPL/CPL), graphite2
+(LGPL/MPL) and HarfBuzz/ICU/FreeType through Tectonic's bridge crates, as
+Tectonic itself does.
