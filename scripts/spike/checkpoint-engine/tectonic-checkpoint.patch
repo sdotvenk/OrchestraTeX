@@ -1,0 +1,1144 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 1432e8e..3fd9ca9 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -59,6 +59,7 @@ members = [
+     "crates/xdv",
+     "crates/xetex_format",
+     "crates/xetex_layout",
++    "crates/live_spike",
+ ]
+ 
+ [workspace.lints.rust]
+diff --git a/crates/engine_xetex/build.rs b/crates/engine_xetex/build.rs
+index ae6565e..6337456 100644
+--- a/crates/engine_xetex/build.rs
++++ b/crates/engine_xetex/build.rs
+@@ -200,6 +200,7 @@ const C_FILES: &[&str] = &[
+     "xetex/xetex-errors.c",
+     "xetex/xetex-ext.c",
+     "xetex/xetex-ini.c",
++    "xetex/xetex-live.c",
+     "xetex/xetex-io.c",
+     "xetex/xetex-linebreak.c",
+     "xetex/xetex-math.c",
+diff --git a/crates/engine_xetex/xetex/xetex-core.h b/crates/engine_xetex/xetex/xetex-core.h
+index c9857a7..d089bb2 100644
+--- a/crates/engine_xetex/xetex/xetex-core.h
++++ b/crates/engine_xetex/xetex/xetex-core.h
+@@ -55,4 +55,15 @@ typedef enum {
+ #define FONT_FLAGS_COLORED  0x01
+ #define FONT_FLAGS_VERTICAL 0x02
+ 
++/* Live checkpointing: every engine global lives in two named sections so one
++ * snapshot copies all of TeX's scalar state, and engine frees are deferred while
++ * snapshots may still reference the memory. */
++#if !defined(__cplusplus) && !defined(TXP_NO_SECTIONS)
++#pragma clang section bss="txp_bss" data="txp_data"
++void txp_free(void *p);
++#define free(p) txp_free(p)
++#define mfree(p) (txp_free(p), (void *) NULL)
++#endif
++extern int txp_live;
++
+ #endif /* not TECTONIC_XETEX_CORE_H */
+diff --git a/crates/engine_xetex/xetex/xetex-ini.c b/crates/engine_xetex/xetex/xetex-ini.c
+index 2763182..ab92c8c 100644
+--- a/crates/engine_xetex/xetex/xetex-ini.c
++++ b/crates/engine_xetex/xetex/xetex-ini.c
+@@ -13,6 +13,7 @@
+ #include "xetex-core.h"
+ #include "xetex-xetexd.h"
+ #include "xetex-synctex.h"
++int txp_wait_at_end(void);
+ #include "dpx-pdfobj.h" /* pdf_files_{init,close} */
+ #include "xetex_bindings.h" /* FORMAT_SERIAL */
+ 
+@@ -3872,6 +3873,9 @@ tt_run_engine(const char *dump_name, const char *input_file_name, time_t build_d
+     start_input(input_file_name);
+     history = HISTORY_SPOTLESS;
+     main_control();
++    while (txp_live && txp_wait_at_end())
++        main_control();
++    txp_live = 0;
+     final_cleanup();
+     close_files_and_terminate();
+ 
+diff --git a/crates/engine_xetex/xetex/xetex-io.c b/crates/engine_xetex/xetex/xetex-io.c
+index de71b33..9b909b6 100644
+--- a/crates/engine_xetex/xetex/xetex-io.c
++++ b/crates/engine_xetex/xetex/xetex-io.c
+@@ -361,6 +361,9 @@ u_close(UFILE* f)
+         /* NULL handle is stdin/terminal file. Shouldn't happen but meh. */
+         return;
+ 
++    if (txp_live)
++        return; /* a snapshot may still point at this file */
++
+     ttstub_input_close (f->handle);
+ 
+     if (f->encodingMode == ICUMAPPING && f->conversionData != NULL)
+diff --git a/crates/engine_xetex/xetex/xetex-live.c b/crates/engine_xetex/xetex/xetex-live.c
+new file mode 100644
+index 0000000..9a78003
+--- /dev/null
++++ b/crates/engine_xetex/xetex/xetex-live.c
+@@ -0,0 +1,568 @@
++/* xetex-live.c: in-process checkpoint and rollback for live preview.
++ *
++ * After every page TeX ships, main_control reaches the top of its loop with all
++ * typesetting state in globals. We snapshot that state there:
++ *
++ *   - the engine's scalar globals, which a section pragma in xetex-core.h places
++ *     in the txp_data and txp_bss sections;
++ *   - the dynamically allocated arrays (mem, eqtb, the hash, string pool, font
++ *     tables, stacks, the DVI buffer);
++ *   - the UFILE records and read positions of the input files open at that point.
++ *
++ * Each snapshot stores only the 4 KiB chunks that differ from a baseline taken at
++ * the first checkpoint, sharing unchanged chunks with the previous snapshot.
++ * Restoring copies back only the chunks that differ from the current state.
++ *
++ * The driver supplies two hooks. on_checkpoint runs after each snapshot; on_end runs
++ * when the document finishes. Either may return a snapshot index to roll back to
++ * (after it has changed the inputs and truncated the outputs), or -1 to carry on.
++ */
++
++#define TXP_NO_SECTIONS 1
++#include "xetex-core.h"
++#include "xetex-xetexd.h"
++#include "xetex-io.h"
++
++#include <stdlib.h>
++#include <string.h>
++#include <stdio.h>
++#include <time.h>
++#include <signal.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++int txp_live = 0;
++bool txp_resuming = false;
++
++typedef int (*txp_checkpoint_hook)(int index, int pages);
++typedef int (*txp_end_hook)(int pages);
++
++static txp_checkpoint_hook on_checkpoint = NULL;
++static txp_end_hook on_end = NULL;
++
++#if defined(__APPLE__)
++extern char txp_data_start __asm("section$start$__DATA$txp_data");
++extern char txp_data_stop __asm("section$end$__DATA$txp_data");
++extern char txp_bss_start __asm("section$start$__DATA$txp_bss");
++extern char txp_bss_stop __asm("section$end$__DATA$txp_bss");
++#define DATA_START (&txp_data_start)
++#define DATA_STOP (&txp_data_stop)
++#define BSS_START (&txp_bss_start)
++#define BSS_STOP (&txp_bss_stop)
++#else
++extern char __start_txp_data[], __stop_txp_data[];
++extern char __start_txp_bss[], __stop_txp_bss[];
++#define DATA_START (__start_txp_data)
++#define DATA_STOP (__stop_txp_data)
++#define BSS_START (__start_txp_bss)
++#define BSS_STOP (__stop_txp_bss)
++#endif
++
++
++void txp_shipout_region(void **ptr, size_t *len);
++
++#define MAX_REGIONS 96
++#define MAX_SNAPSHOTS 4096
++#define MAX_FILES 64
++#define PAGE 4096
++/* Regions at least this large get write-protected interiors; smaller ones are
++ * copied at every checkpoint. */
++#define PROTECT_MIN (4 * PAGE)
++
++typedef struct {
++    unsigned char *ptr;
++    size_t len;
++} region_t;
++
++/* A unit is the part of one region that falls in one OS page. */
++typedef struct {
++    unsigned char *ptr;
++    unsigned short len;
++    int page; /* index into pages[], or -1 if the unit is copied every time */
++} unit_t;
++
++typedef struct {
++    int refs;
++    unsigned short len;
++    unsigned char data[];
++} chunk_t;
++
++typedef struct {
++    UFILE *file;
++    UFILE record;
++    size_t position;
++} open_file_t;
++
++typedef struct {
++    chunk_t **chunks; /* one per unit; NULL means the baseline */
++    open_file_t files[MAX_FILES];
++    int nfiles;
++} snapshot_t;
++
++static region_t regions[MAX_REGIONS];
++static int nregions = 0;
++
++static unit_t *units = NULL;
++static size_t nunits = 0;
++static unsigned char **baseline = NULL;
++
++static uintptr_t *pages = NULL;   /* sorted, protected page addresses */
++static size_t npages = 0;
++static volatile sig_atomic_t *page_dirty = NULL;
++static size_t *dirty_list = NULL; /* pages made writable since the last checkpoint */
++static volatile size_t ndirty = 0;
++static size_t *unit_first = NULL; /* first unit of each protected page */
++static volatile sig_atomic_t *page_captured = NULL; /* baseline copied yet? */
++
++static snapshot_t *snapshots[MAX_SNAPSHOTS];
++static int nsnapshots = 0;
++static struct sigaction previous_segv;
++
++/* Statistics the driver can read. */
++size_t txp_stat_snapshot_bytes = 0;
++size_t txp_stat_tracked_bytes = 0;
++size_t txp_stat_last_dirty_pages = 0;
++double txp_stat_last_checkpoint_ms = 0;
++double txp_stat_last_restore_ms = 0;
++
++void
++txp_free(void *p)
++{
++    if (!txp_live)
++        free(p);
++}
++
++void
++txp_set_hooks(txp_checkpoint_hook checkpoint, txp_end_hook end)
++{
++    on_checkpoint = checkpoint;
++    on_end = end;
++    txp_live = (checkpoint != NULL);
++}
++
++static void
++add_region(void *ptr, size_t len)
++{
++    if (ptr == NULL || len == 0)
++        return;
++    if (nregions >= MAX_REGIONS)
++        _tt_abort("txp: too many snapshot regions");
++    regions[nregions].ptr = ptr;
++    regions[nregions].len = len;
++    nregions++;
++    txp_stat_tracked_bytes += len;
++}
++
++#define ARRAY(p, n) add_region((void *) (p), ((size_t) (n) + 1) * sizeof(*(p)))
++
++static long
++find_page(uintptr_t page)
++{
++    size_t lo = 0, hi = npages;
++    while (lo < hi) {
++        size_t mid = (lo + hi) / 2;
++        if (pages[mid] < page)
++            lo = mid + 1;
++        else if (pages[mid] > page)
++            hi = mid;
++        else
++            return (long) mid;
++    }
++    return -1;
++}
++
++/* Protected pages keep their baseline lazily: the first write to a page copies
++ * its untouched contents. Baseline memory is an untouched anonymous mapping, so
++ * only pages the document actually writes become resident. */
++static void
++capture_baseline(size_t i)
++{
++    if (page_captured[i])
++        return;
++    for (size_t u = unit_first[i]; u < nunits && units[u].page == (int) i; u++)
++        memcpy(baseline[u], units[u].ptr, units[u].len);
++    page_captured[i] = 1;
++}
++
++static void
++on_segv(int sig, siginfo_t *info, void *context)
++{
++    uintptr_t page = (uintptr_t) info->si_addr & ~(uintptr_t) (PAGE - 1);
++    long i = pages ? find_page(page) : -1;
++
++    if (i >= 0 && !page_dirty[i]) {
++        capture_baseline((size_t) i);
++        page_dirty[i] = 1;
++        dirty_list[ndirty++] = (size_t) i;
++        mprotect((void *) page, PAGE, PROT_READ | PROT_WRITE);
++        return;
++    }
++    if (i >= 0)
++        return; /* raced with another fault on the same page */
++    if (previous_segv.sa_flags & SA_SIGINFO)
++        previous_segv.sa_sigaction(sig, info, context);
++    else if (previous_segv.sa_handler != SIG_DFL && previous_segv.sa_handler != SIG_IGN)
++        previous_segv.sa_handler(sig);
++    else {
++        signal(SIGSEGV, SIG_DFL);
++        raise(SIGSEGV);
++    }
++}
++
++static int
++compare_uintptr(const void *a, const void *b)
++{
++    uintptr_t x = *(const uintptr_t *) a, y = *(const uintptr_t *) b;
++    return x < y ? -1 : x > y;
++}
++
++static void
++protect_all_clean(void)
++{
++    /* Coalesce runs of pages into few mprotect calls. */
++    size_t i = 0;
++    while (i < npages) {
++        size_t j = i + 1;
++        while (j < npages && pages[j] == pages[j - 1] + PAGE)
++            j++;
++        mprotect((void *) pages[i], (j - i) * PAGE, PROT_READ);
++        i = j;
++    }
++}
++
++static void
++reprotect_dirty(void)
++{
++    for (size_t k = 0; k < ndirty; k++) {
++        size_t i = dirty_list[k];
++        page_dirty[i] = 0;
++        mprotect((void *) pages[i], PAGE, PROT_READ);
++    }
++    ndirty = 0;
++}
++
++static void
++build_units(void)
++{
++    size_t cap = 0, pcap = 0;
++
++    for (int r = 0; r < nregions; r++) {
++        uintptr_t start = (uintptr_t) regions[r].ptr;
++        uintptr_t end = start + regions[r].len;
++        /* Interior pages belong to this region alone; edge pages may hold other
++         * heap data, so they are copied every time instead of protected. */
++        uintptr_t first_full = (start + PAGE - 1) & ~(uintptr_t) (PAGE - 1);
++        uintptr_t last_full = end & ~(uintptr_t) (PAGE - 1);
++        bool protect = regions[r].len >= PROTECT_MIN && last_full > first_full;
++        uintptr_t p = start;
++
++        while (p < end) {
++            uintptr_t next = (p & ~(uintptr_t) (PAGE - 1)) + PAGE;
++            if (next > end)
++                next = end;
++            if (nunits == cap) {
++                cap = cap ? cap * 2 : 4096;
++                units = xrealloc(units, cap * sizeof(unit_t));
++            }
++            units[nunits].ptr = (unsigned char *) p;
++            units[nunits].len = (unsigned short) (next - p);
++            units[nunits].page = -1;
++            if (protect && p >= first_full && next <= last_full) {
++                if (npages == pcap) {
++                    pcap = pcap ? pcap * 2 : 4096;
++                    pages = xrealloc(pages, pcap * sizeof(uintptr_t));
++                }
++                pages[npages++] = p;
++                units[nunits].page = 0; /* fixed up below */
++            }
++            nunits++;
++            p = next;
++        }
++    }
++
++    qsort(pages, npages, sizeof(uintptr_t), compare_uintptr);
++    page_dirty = xcalloc(npages ? npages : 1, sizeof(sig_atomic_t));
++    dirty_list = xmalloc((npages ? npages : 1) * sizeof(size_t));
++    unit_first = xmalloc((npages ? npages : 1) * sizeof(size_t));
++    for (size_t u = 0; u < nunits; u++) {
++        if (units[u].page >= 0) {
++            long i = find_page((uintptr_t) units[u].ptr);
++            units[u].page = (int) i;
++            unit_first[i] = u;
++        }
++    }
++
++    page_captured = xcalloc(npages ? npages : 1, sizeof(sig_atomic_t));
++    baseline = xmalloc(nunits * sizeof(unsigned char *));
++    size_t protected_bytes = npages * PAGE;
++    unsigned char *lazy = protected_bytes ? mmap(NULL, protected_bytes, PROT_READ | PROT_WRITE,
++                                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : NULL;
++    if (lazy == MAP_FAILED)
++        _tt_abort("txp: cannot reserve baseline memory");
++    for (size_t u = 0; u < nunits; u++) {
++        if (units[u].page >= 0) {
++            baseline[u] = lazy + (size_t) units[u].page * PAGE;
++        } else {
++            baseline[u] = xmalloc(units[u].len);
++            memcpy(baseline[u], units[u].ptr, units[u].len);
++        }
++    }
++
++    struct sigaction action;
++    memset(&action, 0, sizeof(action));
++    action.sa_sigaction = on_segv;
++    action.sa_flags = SA_SIGINFO | SA_NODEFER;
++    sigemptyset(&action.sa_mask);
++    sigaction(SIGSEGV, &action, &previous_segv);
++    protect_all_clean();
++}
++
++static void
++setup_regions(void)
++{
++    void *dvi;
++    size_t dvi_len;
++
++    add_region(DATA_START, (size_t) (DATA_STOP - DATA_START));
++    add_region(BSS_START, (size_t) (BSS_STOP - BSS_START));
++
++    ARRAY(mem, MEM_TOP);
++    ARRAY(eqtb, eqtb_top);
++    ARRAY(hash + HASH_OFFSET, 1 + hash_top - HASH_OFFSET);
++    ARRAY(str_start, max_strings);
++    ARRAY(str_pool, pool_size);
++    ARRAY(font_info, font_mem_size);
++
++    ARRAY(font_mapping, font_max);
++    ARRAY(font_layout_engine, font_max);
++    ARRAY(font_flags, font_max);
++    ARRAY(font_letter_space, font_max);
++    ARRAY(font_check, font_max);
++    ARRAY(font_size, font_max);
++    ARRAY(font_dsize, font_max);
++    ARRAY(font_params, font_max);
++    ARRAY(font_name, font_max);
++    ARRAY(font_area, font_max);
++    ARRAY(font_bc, font_max);
++    ARRAY(font_ec, font_max);
++    ARRAY(font_glue, font_max);
++    ARRAY(hyphen_char, font_max);
++    ARRAY(skew_char, font_max);
++    ARRAY(bchar_label, font_max);
++    ARRAY(font_bchar, font_max);
++    ARRAY(font_false_bchar, font_max);
++    ARRAY(char_base, font_max);
++    ARRAY(width_base, font_max);
++    ARRAY(height_base, font_max);
++    ARRAY(depth_base, font_max);
++    ARRAY(italic_base, font_max);
++    ARRAY(lig_kern_base, font_max);
++    ARRAY(kern_base, font_max);
++    ARRAY(exten_base, font_max);
++    ARRAY(param_base, font_max);
++    ARRAY(font_used, font_max);
++
++    ARRAY(buffer, buf_size);
++    ARRAY(nest, nest_size);
++    ARRAY(save_stack, save_size);
++    ARRAY(input_stack, stack_size);
++    ARRAY(input_file, max_in_open);
++    ARRAY(line_stack, max_in_open);
++    ARRAY(eof_seen, max_in_open);
++    ARRAY(grp_stack, max_in_open);
++    ARRAY(if_stack, max_in_open);
++    ARRAY(source_filename_stack, max_in_open);
++    ARRAY(full_source_filename_stack, max_in_open);
++    ARRAY(param_stack, param_size);
++    ARRAY(hyph_word, hyph_size);
++    ARRAY(hyph_list, hyph_size);
++    ARRAY(hyph_link, hyph_size);
++
++    txp_shipout_region(&dvi, &dvi_len);
++    add_region(dvi, dvi_len);
++}
++
++static double
++now_ms(void)
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
++}
++
++static void
++remember_file(snapshot_t *s, UFILE *f)
++{
++    if (f == NULL || f->handle == INVALID_HANDLE || s->nfiles >= MAX_FILES)
++        return;
++    open_file_t *o = &s->files[s->nfiles++];
++    o->file = f;
++    o->record = *f;
++    o->position = ttstub_input_seek(f->handle, 0, SEEK_CUR);
++}
++
++static chunk_t *
++copy_unit(size_t u)
++{
++    chunk_t *c = xmalloc(sizeof(chunk_t) + units[u].len);
++    c->refs = 1;
++    c->len = units[u].len;
++    memcpy(c->data, units[u].ptr, units[u].len);
++    txp_stat_snapshot_bytes += sizeof(chunk_t) + units[u].len;
++    return c;
++}
++
++static void
++set_chunk(snapshot_t *s, size_t u, chunk_t *c)
++{
++    chunk_t *old = s->chunks[u];
++    if (old && --old->refs == 0) {
++        txp_stat_snapshot_bytes -= sizeof(chunk_t) + old->len;
++        free(old);
++    }
++    s->chunks[u] = c;
++}
++
++static void
++take_snapshot(void)
++{
++    snapshot_t *prev = nsnapshots > 0 ? snapshots[nsnapshots - 1] : NULL;
++    snapshot_t *s = xcalloc(1, sizeof(snapshot_t));
++
++    if (nsnapshots >= MAX_SNAPSHOTS)
++        _tt_abort("txp: too many snapshots");
++
++    s->chunks = xcalloc(nunits, sizeof(chunk_t *));
++    if (prev) {
++        memcpy(s->chunks, prev->chunks, nunits * sizeof(chunk_t *));
++        for (size_t u = 0; u < nunits; u++)
++            if (s->chunks[u])
++                s->chunks[u]->refs++;
++    }
++
++    /* Units in pages written since the last checkpoint, plus unprotected units. */
++    for (size_t k = 0; k < ndirty; k++) {
++        size_t i = dirty_list[k];
++        for (size_t u = unit_first[i]; u < nunits && units[u].page == (int) i; u++)
++            set_chunk(s, u, copy_unit(u));
++    }
++    for (size_t u = 0; u < nunits; u++) {
++        if (units[u].page >= 0)
++            continue;
++        const unsigned char *was = s->chunks[u] ? s->chunks[u]->data : baseline[u];
++        if (memcmp(units[u].ptr, was, units[u].len) != 0)
++            set_chunk(s, u, copy_unit(u));
++    }
++    txp_stat_last_dirty_pages = ndirty;
++    reprotect_dirty();
++
++    for (int i = 1; i <= in_open && i <= max_in_open; i++)
++        remember_file(s, input_file[i]);
++    for (int i = 0; i < 16; i++)
++        if (read_open[i] != 2 /* CLOSED */)
++            remember_file(s, read_file[i]);
++
++    snapshots[nsnapshots++] = s;
++}
++
++static void
++drop_snapshot(snapshot_t *s)
++{
++    for (size_t u = 0; u < nunits; u++)
++        set_chunk(s, u, NULL);
++    free(s->chunks);
++    free(s);
++}
++
++static void
++restore_unit(size_t u, const snapshot_t *target)
++{
++    int i = units[u].page;
++    if (!target->chunks[u] && i >= 0 && !page_captured[i])
++        return; /* never written, so still equal to the baseline */
++    const unsigned char *want = target->chunks[u] ? target->chunks[u]->data : baseline[u];
++    if (memcmp(units[u].ptr, want, units[u].len) == 0)
++        return;
++    if (i >= 0 && !page_dirty[i]) {
++        capture_baseline((size_t) i);
++        page_dirty[i] = 1;
++        dirty_list[ndirty++] = (size_t) i;
++        mprotect((void *) pages[i], PAGE, PROT_READ | PROT_WRITE);
++    }
++    memcpy(units[u].ptr, want, units[u].len);
++}
++
++static void
++restore_snapshot(int index)
++{
++    double start = now_ms();
++    snapshot_t *target, *latest;
++    UTF16_code *keep_native_text = native_text;
++    int32_t keep_native_text_size = native_text_size;
++
++    if (index < 0 || index >= nsnapshots)
++        _tt_abort("txp: no snapshot %d", index);
++    target = snapshots[index];
++    latest = snapshots[nsnapshots - 1];
++
++    /* A unit can differ from the target only if a later snapshot recorded a new
++     * copy of it, if its page was written since the last checkpoint, or if it is
++     * unprotected. */
++    size_t ndirty_before = ndirty;
++    for (size_t k = 0; k < ndirty_before; k++) {
++        size_t i = dirty_list[k];
++        for (size_t u = unit_first[i]; u < nunits && units[u].page == (int) i; u++)
++            restore_unit(u, target);
++    }
++    for (size_t u = 0; u < nunits; u++)
++        if (units[u].page < 0 || latest->chunks[u] != target->chunks[u])
++            restore_unit(u, target);
++
++    /* Memory now equals the target snapshot, so nothing is dirty relative to it. */
++    reprotect_dirty();
++    while (nsnapshots - 1 > index)
++        drop_snapshot(snapshots[--nsnapshots]);
++
++    /* native_text is grown with realloc, which frees the old block; keep the
++     * current, larger buffer rather than the pointer saved in the snapshot. */
++    native_text = keep_native_text;
++    native_text_size = keep_native_text_size;
++
++    for (int i = 0; i < target->nfiles; i++) {
++        open_file_t *o = &target->files[i];
++        *o->file = o->record;
++        ttstub_input_seek(o->file->handle, (ssize_t) o->position, SEEK_SET);
++    }
++
++    txp_stat_last_restore_ms = now_ms() - start;
++}
++
++void
++txp_checkpoint(void)
++{
++    double start = now_ms();
++    int target;
++
++    if (nregions == 0) {
++        setup_regions();
++        build_units();
++    }
++    take_snapshot();
++    txp_stat_last_checkpoint_ms = now_ms() - start;
++
++    target = on_checkpoint ? on_checkpoint(nsnapshots - 1, total_pages) : -1;
++    if (target >= 0)
++        restore_snapshot(target);
++}
++
++int
++txp_wait_at_end(void)
++{
++    int target = on_end ? on_end(total_pages) : -1;
++
++    if (target < 0)
++        return 0;
++    restore_snapshot(target);
++    txp_resuming = true;
++    return 1;
++}
+diff --git a/crates/engine_xetex/xetex/xetex-shipout.c b/crates/engine_xetex/xetex/xetex-shipout.c
+index f90839d..d93f766 100644
+--- a/crates/engine_xetex/xetex/xetex-shipout.c
++++ b/crates/engine_xetex/xetex/xetex-shipout.c
+@@ -59,6 +59,14 @@ initialize_shipout_variables(void)
+ }
+ 
+ 
++void
++txp_shipout_region(void **ptr, size_t *len)
++{
++    *ptr = dvi_buf;
++    *len = DVI_BUF_SIZE + 1;
++}
++
++
+ void
+ deinitialize_shipout_variables(void)
+ {
+@@ -1737,7 +1745,7 @@ out_what(int32_t p)
+             break;
+         }
+ 
+-        if (write_open[j])
++        if (write_open[j] && !txp_live)
+             ttstub_output_close(write_file[j]);
+ 
+         if (mem[p].b16.s0 == CLOSE_NODE) {
+diff --git a/crates/engine_xetex/xetex/xetex-xetex0.c b/crates/engine_xetex/xetex/xetex-xetex0.c
+index b9cade3..3d1d70a 100644
+--- a/crates/engine_xetex/xetex/xetex-xetex0.c
++++ b/crates/engine_xetex/xetex/xetex-xetex0.c
+@@ -16913,15 +16913,27 @@ handle_right_brace(void)
+ }
+ 
+ 
++static int32_t txp_checkpoint_pages = 0;
++extern bool txp_resuming;
++void txp_checkpoint(void);
++
+ void
+ main_control(void)
+ {
+     int32_t t;
+ 
+-    if (LOCAL(every_job) != TEX_NULL)
++    if (txp_resuming)
++        txp_resuming = false;
++    else if (LOCAL(every_job) != TEX_NULL)
+         begin_token_list(LOCAL(every_job), EVERY_JOB_TEXT);
+ 
+ big_switch: /* big_switch */
++    if (txp_live && total_pages != txp_checkpoint_pages) {
++        /* Top of the main loop: all TeX state is in globals, so this is a safe
++         * place to snapshot after a page ships, and to resume from a restore. */
++        txp_checkpoint_pages = total_pages;
++        txp_checkpoint();
++    }
+     get_x_token();
+ 
+ reswitch:
+diff --git a/crates/live_spike/Cargo.toml b/crates/live_spike/Cargo.toml
+new file mode 100644
+index 0000000..c0797e2
+--- /dev/null
++++ b/crates/live_spike/Cargo.toml
+@@ -0,0 +1,13 @@
++[package]
++name = "live_spike"
++version = "0.0.0-dev.0"
++edition = "2021"
++publish = false
++description = "Spike: checkpoint and rollback live preview harness for the XeTeX engine"
++
++[dependencies]
++tectonic_bridge_core = { path = "../bridge_core", version = "0.0.0-dev.0" }
++tectonic_engine_xetex = { path = "../engine_xetex", version = "0.0.0-dev.0", features = ["external-harfbuzz"] }
++tectonic_io_base = { path = "../io_base", version = "0.0.0-dev.0" }
++tectonic_status_base = { path = "../status_base", version = "0.0.0-dev.0" }
++tectonic_errors = { path = "../errors", version = "0.0.0-dev.0" }
+diff --git a/crates/live_spike/src/main.rs b/crates/live_spike/src/main.rs
+new file mode 100644
+index 0000000..2d219a8
+--- /dev/null
++++ b/crates/live_spike/src/main.rs
+@@ -0,0 +1,404 @@
++//! Spike harness for in-process checkpoint and rollback in the XeTeX engine.
++//!
++//! Usage:
++//!   live_spike clean <project> <main.tex> <bundle> <format> <state> <out.xdv>
++//!   live_spike live  <project> <main.tex> <bundle> <format> <edits> <outdir>
++//!
++//! The project is loaded into memory. An edit toggles one phrase in one file, so
++//! state 0 is the original text and state 1 the edited text. `clean` typesets one
++//! state from scratch. `live` typesets state 0 with checkpoints, then applies the
++//! edits one at a time, rolling back to the latest snapshot taken before the edited
++//! byte was read, and writes the XDV after each edit with a JSON timing line.
++
++use std::collections::HashMap;
++use std::io::{Read, SeekFrom, Write};
++use std::path::{Path, PathBuf};
++use std::sync::{Arc, Mutex};
++use std::time::Instant;
++
++use tectonic_bridge_core::{CoreBridgeLauncher, MinimalDriver};
++use tectonic_engine_xetex::TexEngine;
++use tectonic_io_base::{
++    InputFeatures, InputHandle, InputOrigin, IoProvider, OpenResult, OutputHandle,
++};
++use tectonic_status_base::{plain::PlainStatusBackend, ChatterLevel, StatusBackend};
++
++type Shared = Arc<Mutex<Vec<u8>>>;
++
++const EDIT_FILE: &str = "sections/study-6.tex";
++const EDIT_FROM: &str = "The instrument samples the reference field";
++const EDIT_TO: &str = "The apparatus samples the reference field";
++const EDIT_OCCURRENCE: usize = 12;
++
++#[derive(Default)]
++struct Files {
++    inputs: HashMap<String, Shared>,
++    outputs: HashMap<String, Shared>,
++    consumed: HashMap<String, u64>,
++}
++
++static FILES: Mutex<Option<Files>> = Mutex::new(None);
++
++fn with_files<T>(f: impl FnOnce(&mut Files) -> T) -> T {
++    f(FILES.lock().unwrap().as_mut().unwrap())
++}
++
++struct MemReader {
++    name: String,
++    data: Shared,
++    pos: u64,
++}
++
++impl Read for MemReader {
++    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
++        let data = self.data.lock().unwrap();
++        let start = (self.pos as usize).min(data.len());
++        let n = buf.len().min(data.len() - start);
++        buf[..n].copy_from_slice(&data[start..start + n]);
++        drop(data);
++        self.pos += n as u64;
++        let (name, pos) = (self.name.clone(), self.pos);
++        with_files(|files| {
++            let seen = files.consumed.entry(name).or_insert(0);
++            *seen = (*seen).max(pos);
++        });
++        Ok(n)
++    }
++}
++
++impl InputFeatures for MemReader {
++    fn get_size(&mut self) -> tectonic_errors::Result<usize> {
++        Ok(self.data.lock().unwrap().len())
++    }
++
++    fn try_seek(&mut self, pos: SeekFrom) -> tectonic_errors::Result<u64> {
++        let len = self.data.lock().unwrap().len() as i64;
++        self.pos = match pos {
++            SeekFrom::Start(p) => p as i64,
++            SeekFrom::Current(d) => self.pos as i64 + d,
++            SeekFrom::End(d) => len + d,
++        }
++        .max(0) as u64;
++        Ok(self.pos)
++    }
++}
++
++struct MemWriter(Shared);
++
++impl Write for MemWriter {
++    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
++        self.0.lock().unwrap().extend_from_slice(buf);
++        Ok(buf.len())
++    }
++
++    fn flush(&mut self) -> std::io::Result<()> {
++        Ok(())
++    }
++}
++
++struct Io {
++    bundle: PathBuf,
++    format: PathBuf,
++    main: String,
++}
++
++impl Io {
++    fn open(&self, name: &str) -> Option<Shared> {
++        if let Some(data) = with_files(|files| files.inputs.get(name).cloned()) {
++            return Some(data);
++        }
++        let leaf = Path::new(name).file_name()?;
++        let bytes = std::fs::read(self.bundle.join(leaf)).ok()?;
++        let data = Arc::new(Mutex::new(bytes));
++        with_files(|files| files.inputs.insert(name.to_string(), data.clone()));
++        Some(data)
++    }
++}
++
++impl IoProvider for Io {
++    fn output_open_name(&mut self, name: &str) -> OpenResult<OutputHandle> {
++        let data: Shared = Arc::default();
++        with_files(|files| files.outputs.insert(name.to_string(), data.clone()));
++        OpenResult::Ok(OutputHandle::new(name, MemWriter(data)))
++    }
++
++    fn output_open_stdout(&mut self) -> OpenResult<OutputHandle> {
++        OpenResult::Ok(OutputHandle::new("stdout", std::io::sink()))
++    }
++
++    fn input_open_name(
++        &mut self,
++        name: &str,
++        _status: &mut dyn StatusBackend,
++    ) -> OpenResult<InputHandle> {
++        match self.open(name) {
++            Some(data) => OpenResult::Ok(InputHandle::new(
++                name,
++                MemReader {
++                    name: name.to_string(),
++                    data,
++                    pos: 0,
++                },
++                InputOrigin::Filesystem,
++            )),
++            None => OpenResult::NotAvailable,
++        }
++    }
++
++    fn input_open_primary(&mut self, status: &mut dyn StatusBackend) -> OpenResult<InputHandle> {
++        let main = self.main.clone();
++        self.input_open_name(&main, status)
++    }
++
++    fn input_open_format(
++        &mut self,
++        name: &str,
++        _status: &mut dyn StatusBackend,
++    ) -> OpenResult<InputHandle> {
++        let bytes = match std::fs::read(&self.format) {
++            Ok(bytes) => bytes,
++            Err(e) => return OpenResult::Err(e.into()),
++        };
++        OpenResult::Ok(InputHandle::new(
++            name,
++            MemReader {
++                name: name.to_string(),
++                data: Arc::new(Mutex::new(bytes)),
++                pos: 0,
++            },
++            InputOrigin::Other,
++        ))
++    }
++}
++
++fn load_project(root: &Path) -> HashMap<String, Shared> {
++    let mut map = HashMap::new();
++    let mut stack = vec![root.to_path_buf()];
++    while let Some(dir) = stack.pop() {
++        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
++            let path = entry.path();
++            if path.is_dir() {
++                stack.push(path);
++            } else {
++                let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
++                map.insert(rel, Arc::new(Mutex::new(std::fs::read(&path).unwrap())));
++            }
++        }
++    }
++    map
++}
++
++/// Toggle the edit phrase; returns the byte offset of the change.
++fn apply_state(files: &mut Files, state: u8) -> usize {
++    let data = files.inputs.get(EDIT_FILE).expect("edit file").clone();
++    let mut bytes = data.lock().unwrap();
++    let text = String::from_utf8(bytes.clone()).unwrap();
++    // TXP_EDIT_TO overrides the replacement, e.g. to insert enough text to reflow pages.
++    let edit_to = std::env::var("TXP_EDIT_TO").unwrap_or_else(|_| EDIT_TO.to_string());
++    let (from, to) = if state == 1 { (EDIT_FROM, edit_to.as_str()) } else { (edit_to.as_str(), EDIT_FROM) };
++    let offset = text
++        .match_indices(from)
++        .nth(if state == 1 { EDIT_OCCURRENCE - 1 } else { 0 })
++        .map(|(i, _)| i)
++        .unwrap_or_else(|| panic!("occurrence of {from:?}"));
++    let mut updated = text.clone();
++    updated.replace_range(offset..offset + from.len(), to);
++    *bytes = updated.into_bytes();
++    offset
++}
++
++struct Snapshot {
++    pages: i32,
++    consumed: HashMap<String, u64>,
++    outputs: HashMap<String, usize>,
++}
++
++struct Live {
++    snapshots: Vec<Snapshot>,
++    edits_left: usize,
++    edit_index: usize,
++    state: u8,
++    started: Option<Instant>,
++    timeline: Vec<(i32, f64, f64)>,
++    restored_to: i32,
++    restore_ms: f64,
++    outdir: PathBuf,
++    xdv: String,
++    first_run: Instant,
++}
++
++static LIVE: Mutex<Option<Live>> = Mutex::new(None);
++
++extern "C" {
++    fn txp_set_hooks(
++        checkpoint: Option<extern "C" fn(i32, i32) -> i32>,
++        end: Option<extern "C" fn(i32) -> i32>,
++    );
++    static txp_stat_snapshot_bytes: usize;
++    static txp_stat_last_checkpoint_ms: f64;
++    static txp_stat_last_restore_ms: f64;
++    static txp_stat_last_dirty_pages: usize;
++    static txp_stat_tracked_bytes: usize;
++}
++
++extern "C" fn on_checkpoint(index: i32, pages: i32) -> i32 {
++    let mut guard = LIVE.lock().unwrap();
++    let live = guard.as_mut().unwrap();
++    let (consumed, outputs) = with_files(|files| {
++        (
++            files.consumed.clone(),
++            files
++                .outputs
++                .iter()
++                .map(|(k, v)| (k.clone(), v.lock().unwrap().len()))
++                .collect(),
++        )
++    });
++    assert_eq!(index as usize, live.snapshots.len(), "snapshot numbering");
++    live.snapshots.push(Snapshot {
++        pages,
++        consumed,
++        outputs,
++    });
++    // SAFETY: plain reads of C statistics written on this thread.
++    let ckpt_ms = unsafe { txp_stat_last_checkpoint_ms };
++    if let Some(start) = live.started {
++        live.timeline.push((pages, start.elapsed().as_secs_f64() * 1000.0, ckpt_ms));
++    } else if pages % 16 == 1 {
++        // SAFETY: plain reads of C statistics written on this thread.
++        let (dirty, tracked) = unsafe { (txp_stat_last_dirty_pages, txp_stat_tracked_bytes) };
++        eprintln!("checkpoint {index}: page {pages}, {ckpt_ms:.2} ms, {dirty} dirty pages, {:.0} MiB tracked", tracked as f64 / 1048576.0);
++    }
++    -1
++}
++
++fn dump_output(live: &Live, label: &str) {
++    let xdv = with_files(|files| files.outputs.get(&live.xdv).map(|d| d.lock().unwrap().clone()));
++    std::fs::write(live.outdir.join(format!("{label}.xdv")), xdv.unwrap_or_default()).unwrap();
++}
++
++extern "C" fn on_end(pages: i32) -> i32 {
++    let mut guard = LIVE.lock().unwrap();
++    let live = guard.as_mut().unwrap();
++    // SAFETY: plain reads of C statistics written on this thread.
++    let (bytes, restore_ms) = unsafe { (txp_stat_snapshot_bytes, txp_stat_last_restore_ms) };
++    live.restore_ms = restore_ms;
++    match live.started.take() {
++        None => {
++            println!(
++                "{{\"event\":\"initial\",\"pages\":{pages},\"ms\":{:.1},\"snapshots\":{},\"snapshot_mib\":{:.1}}}",
++                live.first_run.elapsed().as_secs_f64() * 1000.0,
++                live.snapshots.len(),
++                bytes as f64 / 1048576.0
++            );
++            dump_output(live, "live-0");
++        }
++        Some(start) => {
++            let total = start.elapsed().as_secs_f64() * 1000.0;
++            let timeline: Vec<String> =
++                live.timeline.iter().map(|(p, t, c)| format!("[{p},{t:.2},{c:.2}]")).collect();
++            println!(
++                "{{\"event\":\"edit\",\"edit\":{},\"state\":{},\"restored_to_page\":{},\"restore_ms\":{:.2},\"to_end_ms\":{total:.1},\"pages\":{pages},\"snapshot_mib\":{:.1},\"timeline\":[{}]}}",
++                live.edit_index,
++                live.state,
++                live.restored_to,
++                live.restore_ms,
++                bytes as f64 / 1048576.0,
++                timeline.join(",")
++            );
++            dump_output(live, &format!("live-{}", live.edit_index));
++        }
++    }
++    if live.edits_left == 0 {
++        return -1;
++    }
++    live.edits_left -= 1;
++    live.edit_index += 1;
++    live.state ^= 1;
++    let state = live.state;
++    let offset = with_files(|files| apply_state(files, state)) as u64;
++    // Latest snapshot that had not yet read the edited byte.
++    let target = live
++        .snapshots
++        .iter()
++        .rposition(|s| s.consumed.get(EDIT_FILE).copied().unwrap_or(0) <= offset)
++        .expect("a snapshot before the edit");
++    live.snapshots.truncate(target + 1);
++    let snap = &live.snapshots[target];
++    with_files(|files| {
++        files.consumed = snap.consumed.clone();
++        for (name, data) in &files.outputs {
++            let len = snap.outputs.get(name).copied().unwrap_or(0);
++            data.lock().unwrap().truncate(len);
++        }
++    });
++    live.restored_to = snap.pages;
++    live.timeline.clear();
++    live.started = Some(Instant::now());
++    target as i32
++}
++
++fn main() {
++    let args: Vec<String> = std::env::args().collect();
++    let (mode, project, main_tex, bundle, format, param, out) = (
++        args[1].as_str(),
++        PathBuf::from(&args[2]),
++        args[3].clone(),
++        PathBuf::from(&args[4]),
++        PathBuf::from(&args[5]),
++        args[6].parse::<usize>().unwrap(),
++        PathBuf::from(&args[7]),
++    );
++    *FILES.lock().unwrap() = Some(Files {
++        inputs: load_project(&project),
++        ..Default::default()
++    });
++    let stem = Path::new(&main_tex).file_stem().unwrap().to_string_lossy().into_owned();
++    if mode == "clean" && param == 1 {
++        with_files(|files| apply_state(files, 1));
++    }
++    if mode == "live" {
++        std::fs::create_dir_all(&out).unwrap();
++        *LIVE.lock().unwrap() = Some(Live {
++            snapshots: Vec::new(),
++            edits_left: param,
++            edit_index: 0,
++            state: 0,
++            started: None,
++            timeline: Vec::new(),
++            restored_to: 0,
++            restore_ms: 0.0,
++            outdir: out.clone(),
++            xdv: format!("{stem}.xdv"),
++            first_run: Instant::now(),
++        });
++        // SAFETY: registers hooks before the engine runs, on this thread.
++        unsafe { txp_set_hooks(Some(on_checkpoint), Some(on_end)) };
++    }
++
++    let mut io = MinimalDriver::new(Io { bundle, format, main: main_tex.clone() });
++    let mut status = PlainStatusBackend::new(ChatterLevel::Minimal);
++    let mut launcher = CoreBridgeLauncher::new(&mut io, &mut status);
++    let started = Instant::now();
++    let outcome = TexEngine::default()
++        .halt_on_error_mode(false)
++        .process(&mut launcher, "xelatex.fmt", &main_tex);
++    eprintln!(
++        "engine finished: {:?} in {:.1} ms",
++        outcome.map(|_| ()),
++        started.elapsed().as_secs_f64() * 1000.0
++    );
++    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
++        for line in status.lines().filter(|l| l.starts_with("VmHWM") || l.starts_with("VmRSS")) {
++            eprintln!("{line}");
++        }
++    }
++    if mode == "live" {
++        let xdv = with_files(|files| files.outputs.get(&format!("{stem}.xdv")).map(|d| d.lock().unwrap().clone()));
++        std::fs::write(out.join("live-final.xdv"), xdv.unwrap_or_default()).unwrap();
++    }
++    if mode == "clean" {
++        let xdv = with_files(|files| files.outputs.get(&format!("{stem}.xdv")).map(|d| d.lock().unwrap().clone()));
++        std::fs::write(&out, xdv.unwrap_or_default()).unwrap();
++    }
++}
