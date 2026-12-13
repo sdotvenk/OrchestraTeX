@@ -34,6 +34,8 @@ export interface LaTeXSettings extends LaTeXBuildProfile {
   livePreviewByMode?: { chat?: boolean; ide?: boolean };
   cleanAuxOnClose: boolean;
   experimentalTexpresso: boolean;
+  /** Instant XeLaTeX preview with the built-in live engine; on unless false. */
+  liveEngine?: boolean;
 }
 
 export type LatexBuildMode = "draft" | "full";
@@ -42,7 +44,8 @@ export interface LatexPreviewArtifact {
   path: string;
   projectPath: string;
   mainFile: string;
-  mode: LatexBuildMode;
+  /** `live` previews come from the built-in live engine. */
+  mode: LatexBuildMode | "live";
   revision: number;
   editedAt: number | null;
   startedAt: number;

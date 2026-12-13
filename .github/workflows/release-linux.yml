@@ -1,0 +1,144 @@
+name: Release (Linux)
+
+# Builds the Linux packages (AppImage, .deb, .rpm) for x64 and ARM64 and
+# attaches them to the GitHub release for the pushed tag. macOS and Windows
+# installers are built by hand (or with the manual "Release" workflow) and
+# uploaded to the same release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and attach to (for example v0.3.0). Leave empty to only upload workflow artifacts."
+        required: false
+        type: string
+
+concurrency:
+  group: release-linux-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 keeps the glibc floor low so the AppImage and .deb run on older distros.
+          - name: Linux x64
+            os: ubuntu-22.04
+            arch: x64
+          - name: Linux ARM64
+            os: ubuntu-22.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG || github.ref }}
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: release-linux-${{ matrix.arch }}
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libfuse2 \
+            file \
+            patchelf \
+            rpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Sync app version from tag
+        if: env.RELEASE_TAG != ''
+        run: node scripts/sync-version.mjs --from-tag "$RELEASE_TAG"
+
+      - name: Build AppImage, .deb and .rpm
+        env:
+          # linuxdeploy's AppImage needs FUSE, which hosted runners don't expose.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: pnpm --filter @orchestratex/desktop tauri build --ci -v --bundles appimage,deb,rpm
+
+      - name: Collect packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          bundle=apps/desktop/src-tauri/target/release/bundle
+          find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' -exec cp {} dist/ \;
+          find "$bundle/deb" -maxdepth 1 -name '*.deb' -exec cp {} dist/ \;
+          find "$bundle/rpm" -maxdepth 1 -name '*.rpm' -exec cp {} dist/ \;
+          (cd dist && sha256sum * > "SHA256SUMS-linux-${{ matrix.arch }}.txt")
+          ls -la dist
+          test "$(find dist -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' | wc -l)" -eq 3
+
+      - name: Smoke-test the .deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="$(ls dist/*.deb)"
+          bin="/$(dpkg-deb -c "$deb" | awk '{print $6}' | sed 's#^\./##' | grep -m1 '^usr/bin/[^/]\+$')"
+          test "$bin" != "/"
+          sudo apt-get install -y "./$deb"
+          ldd "$bin" | (! grep 'not found')
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          retention-days: 14
+
+  publish:
+    name: Attach to GitHub release
+    needs: build
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.rpm
+            dist/SHA256SUMS-linux-*.txt

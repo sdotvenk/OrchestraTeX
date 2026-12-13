@@ -1,6 +1,6 @@
 [package]
 name = "orchestratex"
-version = "0.2.1"
+version = "0.3.0"
 description = "OrchestraTeX — Local-first multi-provider AI agent & live LaTeX workspace"
 authors = ["OrchestraTeX Contributors", "LMMs Lab"]
 edition = "2021"
@@ -22,6 +22,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 dunce = "1"
+base64 = "0.22"
+orchestratex-xdv = { path = "../../../engine/xdv" }
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"
 percent-encoding = "2"

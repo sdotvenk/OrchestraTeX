@@ -68,6 +68,7 @@ function parseSavedLatexSettings(raw: string): LaTeXSettings {
           }
         : undefined,
     experimentalTexpresso: parsed.experimentalTexpresso === true,
+    liveEngine: parsed.liveEngine !== false,
     cleanAuxOnClose:
       typeof parsed.cleanAuxOnClose === "boolean"
         ? parsed.cleanAuxOnClose
@@ -150,6 +151,7 @@ export function useLatexSettings() {
         cleanAuxOnClose,
         livePreviewByMode,
         experimentalTexpresso,
+        liveEngine,
       } = settings;
       const saved = {
         mainFile,
@@ -158,6 +160,7 @@ export function useLatexSettings() {
         cleanAuxOnClose,
         livePreviewByMode,
         experimentalTexpresso,
+        liveEngine,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...legacyBuildSettings, ...saved }));
     } catch {
