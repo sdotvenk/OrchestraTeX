@@ -111,7 +111,10 @@ export function useLatexCompiler({
   const texpressoEnabledRef = useRef(false);
   const texpressoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const texpressoBuffersRef = useRef(new Map<string, string>());
-  const [liveEngineAvailable, setLiveEngineAvailable] = useState(false);
+  const [liveEngineAvailable, setLiveEngineAvailable] = useState<boolean | null>(null);
+  const [liveEngineStatus, setLiveEngineStatus] = useState<"idle" | "preparing" | "running">(
+    "idle",
+  );
   const [liveEngineFailure, setLiveEngineFailure] = useState<string | null>(null);
   const liveEngineActiveRef = useRef(false);
   const liveEngineEditsRef = useRef(new Map<string, { text: string; revision: number }>());
@@ -381,10 +384,24 @@ export function useLatexCompiler({
     liveEnabled &&
     !!projectPath &&
     !!settings.mainFile &&
-    liveEngineAvailable &&
+    liveEngineAvailable === true &&
     liveEngineFailure === null &&
     !settings.experimentalTexpresso &&
     liveEngineEligible(settings, noInstalledTex);
+
+  // Why the built-in engine is not previewing a document it should handle.
+  const liveEngineNotice =
+    !liveEnabled ||
+    !projectPath ||
+    !settings.mainFile ||
+    settings.experimentalTexpresso ||
+    !liveEngineEligible(settings, noInstalledTex)
+      ? null
+      : liveEngineFailure !== null
+        ? `Live engine stopped: ${liveEngineFailure}`
+        : liveEngineAvailable === false
+          ? "The live engine helper is not in this build. Rebuild with scripts/build-live-engine.mjs."
+          : null;
 
   // Forget a failure when the project or main file changes, so the engine is tried again.
   useEffect(() => {
@@ -399,6 +416,8 @@ export function useLatexCompiler({
     let active = true;
     const unlisten = listen<LiveEngineEvent>(LIVE_ENGINE_EVENT, ({ payload }) => {
       if (!active) return;
+      if (payload.kind === "preparing") setLiveEngineStatus("preparing");
+      else if (payload.kind === "ready" || payload.kind === "pdf") setLiveEngineStatus("running");
       if (payload.kind === "stopped" && payload.reason) {
         console.info("[Live engine] Stopped", payload.reason);
         liveEngineActiveRef.current = false;
@@ -434,6 +453,7 @@ export function useLatexCompiler({
     });
     return () => {
       active = false;
+      setLiveEngineStatus("idle");
       liveEngineActiveRef.current = false;
       if (liveEngineTimerRef.current !== null) clearTimeout(liveEngineTimerRef.current);
       liveEngineTimerRef.current = null;
@@ -859,6 +879,8 @@ export function useLatexCompiler({
   return {
     liveEngineActive: liveEngineWanted,
     liveEngineFailure,
+    liveEngineStatus: liveEngineWanted ? liveEngineStatus : "idle",
+    liveEngineNotice,
     compilersStatus,
     texpressoStatus,
     texpressoPreview,

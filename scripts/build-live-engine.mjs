@@ -68,6 +68,8 @@ const config = {
       ? {
           macOS: {
             files: Object.fromEntries(frameworks.map((f) => [`Frameworks/${path.basename(f)}`, f])),
+            // Lets the hardened-runtime helper load the ad-hoc signed libraries.
+            entitlements: "live-engine.entitlements.plist",
           },
         }
       : {}),
@@ -125,8 +127,18 @@ function bundleDylibs(helper) {
   for (const rpath of ["@executable_path/../Frameworks", "@executable_path/frameworks"]) {
     execFileSync("install_name_tool", ["-add_rpath", rpath, helper]);
   }
+  const entitlements = path.join(
+    repoRoot,
+    "apps",
+    "desktop",
+    "src-tauri",
+    "live-engine.entitlements.plist",
+  );
   for (const file of [...[...copied.keys()].map((base) => path.join(dir, base)), helper]) {
-    execFileSync("codesign", ["--force", "--sign", "-", file]);
+    // Sign the helper as Tauri will (hardened runtime), so the --version check
+    // below catches library validation failures before they ship.
+    const extra = file === helper ? ["--options", "runtime", "--entitlements", entitlements] : [];
+    execFileSync("codesign", ["--force", "--sign", "-", ...extra, file]);
     const left = foreignDeps(file).filter(([ref]) => !ref.startsWith("@rpath/"));
     if (left.length > 0) throw new Error(`${file} still loads ${left.map(([r]) => r).join(", ")}`);
   }
