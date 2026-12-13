@@ -1234,6 +1234,22 @@ export function LaTeXSettingsDialog({
                 />
               </div>
 
+              <div className="flex items-center justify-between gap-4 py-2">
+                <div>
+                  <label htmlFor="settings-live-engine" className={ROW_LABEL}>
+                    Instant XeLaTeX preview
+                  </label>
+                  <p className={ROW_HINT}>
+                    Live preview redraws as you type when the compiler is XeLaTeX
+                  </p>
+                </div>
+                <Switch
+                  id="settings-live-engine"
+                  checked={settings.liveEngine !== false}
+                  onCheckedChange={(v) => onUpdateSettings({ liveEngine: v })}
+                />
+              </div>
+
               {isMacOS && (
                 <details className="py-2">
                   <summary className="cursor-pointer text-sm font-medium">
