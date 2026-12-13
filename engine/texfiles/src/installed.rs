@@ -1,25 +1,28 @@
-//! Finding TeX files in the user's installed distribution.
+//! An installed TeX distribution, found through `kpsewhich`.
 //!
 //! The engine probes many names that do not exist, so misses must be cheap. We
 //! load kpathsea's `ls-R` databases once to answer "no such file" without a
 //! process launch, then ask `kpsewhich` (which knows the search-path priority)
-//! for names that exist. Results are cached for the session. Without `ls-R`
-//! databases, as with MiKTeX, every first lookup goes to `kpsewhich`.
+//! for names that exist. Without `ls-R` databases, as with MiKTeX, every lookup
+//! goes to `kpsewhich`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 
-pub struct TexFiles {
+use crate::Kind;
+
+pub struct Installed {
     kpsewhich: PathBuf,
     /// File names present in the ls-R databases, or `None` when there are none.
     index: Option<HashSet<String>>,
-    resolved: HashMap<String, Option<Arc<Mutex<Vec<u8>>>>>,
 }
 
-fn find_on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+fn find_on_path(program: &str, path_env: Option<&str>) -> Option<PathBuf> {
+    let path = match path_env {
+        Some(p) => std::ffi::OsString::from(p),
+        None => std::env::var_os("PATH")?,
+    };
     for dir in std::env::split_paths(&path) {
         for name in [program.to_string(), format!("{program}.exe")] {
             let candidate = dir.join(&name);
@@ -64,9 +67,9 @@ fn read_ls_r(path: &Path, names: &mut HashSet<String>) -> bool {
     true
 }
 
-impl TexFiles {
-    pub fn discover() -> Result<Self, String> {
-        let kpsewhich = find_on_path("kpsewhich")
+impl Installed {
+    pub fn discover(path_env: Option<&str>) -> Result<Self, String> {
+        let kpsewhich = find_on_path("kpsewhich", path_env)
             .ok_or("kpsewhich was not found on PATH; install TeX Live or MiKTeX")?;
         let mut names = HashSet::new();
         let mut any = false;
@@ -92,40 +95,44 @@ impl TexFiles {
                 }
             }
         }
-        Ok(TexFiles {
+        Ok(Installed {
             kpsewhich,
             index: any.then_some(names),
-            resolved: HashMap::new(),
         })
     }
 
-    /// Contents of a distribution file, or `None` if it does not exist.
-    pub fn read(&mut self, name: &str) -> Option<Arc<Mutex<Vec<u8>>>> {
-        if let Some(hit) = self.resolved.get(name) {
-            return hit.clone();
-        }
-        let result = self.lookup(name).and_then(|path| std::fs::read(path).ok());
-        let result = result.map(|bytes| Arc::new(Mutex::new(bytes)));
-        self.resolved.insert(name.to_string(), result.clone());
-        result
+    /// The `kpsewhich` location and the LaTeX kernel's date.
+    pub fn identity(&self) -> String {
+        let kernel = kpse(&self.kpsewhich, &["latex.ltx"])
+            .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        format!("{}@{kernel}", self.kpsewhich.display())
     }
 
-    fn lookup(&self, name: &str) -> Option<PathBuf> {
-        let path = Path::new(name);
-        if path.is_absolute() {
-            // Font files that fontconfig found by family name.
-            return path.is_file().then(|| path.to_path_buf());
-        }
-        let leaf = path.file_name()?.to_string_lossy();
+    pub fn find(&self, name: &str, kind: Kind) -> Option<PathBuf> {
+        let leaf = Path::new(name).file_name()?.to_string_lossy();
         if let Some(index) = &self.index {
             if !index.contains(leaf.as_ref()) {
                 return None;
             }
         }
-        // kpathsea cannot guess the search path for TECkit mappings from the suffix.
-        if leaf.ends_with(".tec") {
-            return kpse(&self.kpsewhich, &["-format=misc fonts", name]).map(PathBuf::from);
-        }
-        kpse(&self.kpsewhich, &[name]).map(PathBuf::from)
+        let formats: &[&str] = match kind {
+            // kpathsea cannot guess the search path for TECkit mappings from the suffix.
+            Kind::Tex if leaf.ends_with(".tec") => &["-format=misc fonts"],
+            Kind::Tex | Kind::Other => &[""],
+            Kind::Tfm => &["-format=tfm"],
+            Kind::Type1 => &["-format=type1 fonts"],
+            Kind::Encoding => &["-format=enc files"],
+            Kind::Map => &["-format=map"],
+            Kind::OpenType => &["-format=opentype fonts", "-format=truetype fonts"],
+        };
+        formats.iter().find_map(|format| {
+            let args: Vec<&str> = [*format, name]
+                .into_iter()
+                .filter(|a| !a.is_empty())
+                .collect();
+            kpse(&self.kpsewhich, &args).map(PathBuf::from)
+        })
     }
 }

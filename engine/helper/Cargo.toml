@@ -15,6 +15,7 @@ base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 orchestratex_engine_xetex = { path = "../xetex" }
+orchestratex-texfiles = { path = "../texfiles" }
 tectonic_bridge_core = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
 tectonic_errors = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }
 tectonic_io_base = { git = "https://github.com/tectonic-typesetting/tectonic", rev = "d2224d9ba4185f952fd3d982eccd1f444dbdf895" }

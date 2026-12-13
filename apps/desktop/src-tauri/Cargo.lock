@@ -935,6 +935,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "directories"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16f5094c54661b38d03bd7e50df373292118db60b585c08a411c6d840017fe7d"
+dependencies = [
+ "dirs-sys",
+]
+
+[[package]]
 name = "dirs"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1244,6 +1253,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c"
 dependencies = [
  "crc32fast",
+ "libz-sys",
  "miniz_oxide",
  "zlib-rs",
 ]
@@ -1344,6 +1354,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07bbe89c50d7a535e539b8c17bc0b49bdb77747034daa8087407d655f3f7cc1d"
 dependencies = [
  "futures-core",
+ "futures-sink",
 ]
 
 [[package]]
@@ -2436,6 +2447,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "libz-sys"
+version = "1.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2978,6 +3000,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "orchestratex-texfiles",
  "orchestratex-xdv",
  "percent-encoding",
  "portable-pty",
@@ -2997,7 +3020,16 @@ dependencies = [
  "url",
  "uuid",
  "walkdir",
- "zip",
+ "zip 4.6.1",
+]
+
+[[package]]
+name = "orchestratex-texfiles"
+version = "0.1.0"
+dependencies = [
+ "tectonic_bundles",
+ "tectonic_io_base",
+ "tectonic_status_base",
 ]
 
 [[package]]
@@ -3589,6 +3621,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -4825,6 +4858,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "tectonic_bundles"
+version = "0.0.0-dev.0"
+source = "git+https://github.com/tectonic-typesetting/tectonic?rev=d2224d9ba4185f952fd3d982eccd1f444dbdf895#d2224d9ba4185f952fd3d982eccd1f444dbdf895"
+dependencies = [
+ "chrono",
+ "flate2",
+ "tectonic_errors",
+ "tectonic_geturl",
+ "tectonic_io_base",
+ "tectonic_status_base",
+ "url",
+ "zip 8.6.0",
+]
+
+[[package]]
+name = "tectonic_errors"
+version = "0.0.0-dev.0"
+source = "git+https://github.com/tectonic-typesetting/tectonic?rev=d2224d9ba4185f952fd3d982eccd1f444dbdf895#d2224d9ba4185f952fd3d982eccd1f444dbdf895"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
+name = "tectonic_geturl"
+version = "0.0.0-dev.0"
+source = "git+https://github.com/tectonic-typesetting/tectonic?rev=d2224d9ba4185f952fd3d982eccd1f444dbdf895#d2224d9ba4185f952fd3d982eccd1f444dbdf895"
+dependencies = [
+ "cfg-if",
+ "reqwest",
+ "tectonic_errors",
+ "tectonic_status_base",
+]
+
+[[package]]
+name = "tectonic_io_base"
+version = "0.0.0-dev.0"
+source = "git+https://github.com/tectonic-typesetting/tectonic?rev=d2224d9ba4185f952fd3d982eccd1f444dbdf895#d2224d9ba4185f952fd3d982eccd1f444dbdf895"
+dependencies = [
+ "directories",
+ "flate2",
+ "libc",
+ "sha2 0.11.3",
+ "tectonic_errors",
+ "tectonic_status_base",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "tectonic_status_base"
+version = "0.0.0-dev.0"
+source = "git+https://github.com/tectonic-typesetting/tectonic?rev=d2224d9ba4185f952fd3d982eccd1f444dbdf895#d2224d9ba4185f952fd3d982eccd1f444dbdf895"
+dependencies = [
+ "tectonic_errors",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5225,6 +5314,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
+name = "typed-path"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
+
+[[package]]
 name = "typeid"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5381,6 +5476,12 @@ dependencies = [
  "serde_core",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version-compare"
@@ -6540,6 +6641,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "zip"
+version = "8.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "indexmap 2.14.0",
+ "memchr",
+ "typed-path",
+ "zopfli",
+]
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6550,6 +6665,18 @@ name = "zmij"
 version = "1.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
+
+[[package]]
+name = "zopfli"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f05cd8797d63865425ff89b5c4a48804f35ba0ce8d125800027ad6017d2b5249"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zvariant"

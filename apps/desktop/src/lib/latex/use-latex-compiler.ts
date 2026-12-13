@@ -370,6 +370,13 @@ export function useLatexCompiler({
     };
   }, []);
 
+  const noInstalledTex =
+    compilersStatus !== null &&
+    !compilersStatus.pdflatex.available &&
+    !compilersStatus.xelatex.available &&
+    !compilersStatus.lualatex.available &&
+    !compilersStatus.latexmk.available &&
+    !compilersStatus.tectonic.available;
   const liveEngineWanted =
     liveEnabled &&
     !!projectPath &&
@@ -377,7 +384,7 @@ export function useLatexCompiler({
     liveEngineAvailable &&
     liveEngineFailure === null &&
     !settings.experimentalTexpresso &&
-    liveEngineEligible(settings);
+    liveEngineEligible(settings, noInstalledTex);
 
   // Forget a failure when the project or main file changes, so the engine is tried again.
   useEffect(() => {

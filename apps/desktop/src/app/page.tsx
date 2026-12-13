@@ -6843,6 +6843,7 @@ export default function EditorPage() {
                   daemon.projectPath &&
                   latexCompiler.compilersStatus &&
                   !hasAnyCompiler &&
+                  !latexCompiler.liveEngineActive &&
                   !latexCompiler.isDetecting && (
                     <div className="border-t border-border">
                       <LaTeXInstallPrompt onRefreshCompilers={latexCompiler.detectCompilers} />

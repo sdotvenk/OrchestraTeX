@@ -24,6 +24,7 @@ url = "2"
 dunce = "1"
 base64 = "0.22"
 orchestratex-xdv = { path = "../../../engine/xdv" }
+orchestratex-texfiles = { path = "../../../engine/texfiles" }
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"
 percent-encoding = "2"

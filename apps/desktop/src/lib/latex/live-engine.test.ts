@@ -23,6 +23,11 @@ describe("live engine", () => {
     expect(liveEngineEligible({ ...xelatex, shellEscape: true })).toBe(false);
     expect(liveEngineEligible({ ...xelatex, customArgs: ["-8bit"] })).toBe(false);
     expect(liveEngineEligible({ ...xelatex, liveEngine: false })).toBe(false);
+    expect(liveEngineEligible(DEFAULT_LATEX_SETTINGS)).toBe(false);
+    expect(liveEngineEligible(DEFAULT_LATEX_SETTINGS, true)).toBe(true);
+    expect(liveEngineEligible({ ...DEFAULT_LATEX_SETTINGS, compiler: "pdflatex" }, true)).toBe(
+      false,
+    );
   });
 
   it("shows live previews unless something newer is on screen", () => {

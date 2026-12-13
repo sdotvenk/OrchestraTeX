@@ -3,7 +3,6 @@
 //! Runs a checkpointing XeTeX engine over one document and talks JSON lines on
 //! stdio. See `engine/README.md` for the protocol.
 
-mod files;
 mod protocol;
 
 use std::collections::HashMap;
@@ -20,7 +19,7 @@ use tectonic_io_base::{
 };
 use tectonic_status_base::{plain::PlainStatusBackend, ChatterLevel, StatusBackend};
 
-use files::TexFiles;
+use orchestratex_texfiles::{Kind, Options, TexFiles};
 use protocol::{emit, Event, Request};
 
 type Shared = Arc<Mutex<Vec<u8>>>;
@@ -120,10 +119,22 @@ impl Io {
         let (data, project_path) = match project {
             Some(data) => (data, Some(relative)),
             None => {
+                // Files this run wrote, like the .aux that \enddocument reads back.
+                let written = with_state(|state| {
+                    state
+                        .outputs
+                        .get(&relative)
+                        .map(|data| data.lock().unwrap().clone())
+                });
                 if let Some(bytes) = self.virtual_inputs.get(name) {
                     (Arc::new(Mutex::new(bytes.clone())), None)
+                } else if let Some(bytes) = written {
+                    (Arc::new(Mutex::new(bytes)), None)
                 } else {
-                    (self.files.read(name)?, None)
+                    (
+                        Arc::new(Mutex::new(self.files.read(name, Kind::Tex)?.1.to_vec())),
+                        None,
+                    )
                 }
             }
         };
@@ -463,10 +474,10 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
-/// Build the XeLaTeX format with this engine, from the installed LaTeX kernel.
+/// Build the XeLaTeX format with this engine, from the distribution's LaTeX kernel.
 fn make_format(format: PathBuf) -> Result<(), String> {
     *STATE.lock().unwrap() = Some(State::default());
-    let files = TexFiles::discover()?;
+    let files = TexFiles::open(&Options::from_env()?)?;
     let mut virtual_inputs = HashMap::new();
     // Same as TeX Live's xelatex.ini.
     virtual_inputs.insert("xelatex.ini".to_string(), b"\\input latex.ltx\n".to_vec());
@@ -543,7 +554,7 @@ fn main() {
         return;
     }
 
-    let files = match TexFiles::discover() {
+    let files = match Options::from_env().and_then(|options| TexFiles::open(&options)) {
         Ok(files) => files,
         Err(message) => {
             emit(&Event::Error { message });
