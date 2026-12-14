@@ -239,7 +239,13 @@ pub struct LiveEngine {
     preview: Arc<Previewer>,
     /// TeX support files, opened once per TeX `PATH`.
     tex: Mutex<Option<(String, Arc<TexFiles>)>>,
+    /// The parsed SyncTeX map, reused while comment markers look up many
+    /// source lines at once.
+    sync_map: std::sync::Mutex<Option<CachedSyncMap>>,
 }
+
+/// A parsed SyncTeX map and the hash of the data it came from.
+type CachedSyncMap = (u64, Arc<super::synctex::SyncMap>);
 
 /// The TeX files the helper and the converter read: an installed distribution
 /// when there is one, otherwise Tectonic's bundle, downloaded on demand into the
@@ -865,15 +871,10 @@ pub async fn latex_live_engine_stop(
     Ok(())
 }
 
-/// The source position under a click on the live preview, from the SyncTeX
-/// data the helper streams alongside the pages.
-#[tauri::command]
-pub async fn latex_live_engine_synctex_edit(
-    engine: State<'_, LiveEngine>,
-    page: u32,
-    x: f64,
-    y: f64,
-) -> Result<super::SynctexResult, String> {
+/// The project root and the SyncTeX map for the live preview's current pages.
+async fn live_sync_map(
+    engine: &LiveEngine,
+) -> Result<(PathBuf, Arc<super::synctex::SyncMap>), String> {
     let root = engine
         .session
         .lock()
@@ -885,13 +886,54 @@ pub async fn latex_live_engine_synctex_edit(
     if sync.is_empty() {
         return Err("No SyncTeX data yet".into());
     }
-    tokio::task::spawn_blocking(move || {
-        let map = super::synctex::SyncMap::from_text(&String::from_utf8_lossy(&sync), &root)?;
-        let result = map.edit(page, x, y)?;
-        super::validated_synctex_source(result, &root, &root.to_string_lossy())
+    let key = {
+        let mut hasher = DefaultHasher::new();
+        sync.hash(&mut hasher);
+        hasher.finish()
+    };
+    if let Some((cached, map)) = engine.sync_map.lock().unwrap().as_ref() {
+        if *cached == key {
+            return Ok((root, map.clone()));
+        }
+    }
+    let directory = root.clone();
+    let map = tokio::task::spawn_blocking(move || {
+        super::synctex::SyncMap::from_text(&String::from_utf8_lossy(&sync), &directory)
     })
     .await
-    .map_err(|error| format!("Could not read SyncTeX data: {error}"))?
+    .map_err(|error| format!("Could not read SyncTeX data: {error}"))??;
+    let map = Arc::new(map);
+    *engine.sync_map.lock().unwrap() = Some((key, map.clone()));
+    Ok((root, map))
+}
+
+/// The source position under a click on the live preview, from the SyncTeX
+/// data the helper streams alongside the pages.
+#[tauri::command]
+pub async fn latex_live_engine_synctex_edit(
+    engine: State<'_, LiveEngine>,
+    page: u32,
+    x: f64,
+    y: f64,
+) -> Result<super::SynctexResult, String> {
+    let (root, map) = live_sync_map(&engine).await?;
+    let result = map.edit(page, x, y)?;
+    super::validated_synctex_source(result, &root, &root.to_string_lossy())
+}
+
+/// Where a source line appears in the live preview, for comment markers and
+/// jumping from the editor to the PDF.
+#[tauri::command]
+pub async fn latex_live_engine_synctex_view(
+    engine: State<'_, LiveEngine>,
+    tex_path: String,
+    line: u32,
+    column: u32,
+) -> Result<super::SynctexViewResult, String> {
+    let (root, map) = live_sync_map(&engine).await?;
+    let source =
+        crate::commands::fs::canonical_project_path(Path::new(&tex_path), &root.to_string_lossy())?;
+    map.view(&source, line.max(1), column.max(1))
 }
 
 /// The latest preview PDF.

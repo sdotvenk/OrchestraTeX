@@ -2054,16 +2054,20 @@ export default function EditorPage() {
     async (pdfPath: string, page: number, x: number, y: number, addComment = false) => {
       if (!daemon.projectPath) return;
       const artifact = addComment ? latexCompiler.getDisplayedArtifact() : null;
+      const live = isLiveEngineArtifact({ path: pdfPath });
+      const waitMessage = live
+        ? "Wait for the live preview to catch up before adding a PDF comment."
+        : "Wait for the current full build before adding a PDF comment.";
       if (
         addComment &&
         (!artifact || artifact.path !== pdfPath || !latexCompiler.canCommentOnArtifact(artifact))
       ) {
-        toast("Wait for the current full build before adding a PDF comment.", "info");
+        toast(waitMessage, "info");
         return;
       }
       try {
         // The live engine streams SyncTeX with its pages and answers clicks itself.
-        const result = isLiveEngineArtifact({ path: pdfPath })
+        const result = live
           ? await invoke<SynctexResult>("latex_live_engine_synctex_edit", { page, x, y })
           : await invoke<SynctexResult>("latex_synctex_edit", {
               pdfPath,
@@ -2089,15 +2093,19 @@ export default function EditorPage() {
           const relative = projectRelativePath(daemon.projectPath, resolvedFile);
           if (!relative || !isCommentSource(relative))
             throw new Error("SyncTeX source is not a supported project source file");
-          const text = result.source_text;
+          // The live engine typesets saved text plus in-flight saves; once those
+          // land, the file on disk is what it showed.
           if (
             !artifact ||
             !latexCompiler.canCommentOnArtifact(artifact) ||
             sourceIsDirty(relative)
           ) {
-            toast("Wait for the current full build before adding a PDF comment.", "info");
+            toast(waitMessage, "info");
             return;
           }
+          const text = live
+            ? await daemon.readFile(relative).catch(() => null)
+            : result.source_text;
           const line = text?.split("\n")[result.line - 1];
           if (!text || !line) {
             toast("No source text at this PDF position.", "error");
@@ -2128,6 +2136,7 @@ export default function EditorPage() {
     },
     [
       daemon.projectPath,
+      daemon.readFile,
       commentRegistry,
       handleFileSelect,
       latexCompiler.canCommentOnArtifact,

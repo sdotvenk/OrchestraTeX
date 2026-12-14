@@ -782,7 +782,8 @@ export function useLatexCompiler({
   const canCommentOnArtifact = useCallback(
     (artifact: LatexPreviewArtifact) =>
       artifact.projectPath === projectPathRef.current &&
-      artifact.mode === "full" &&
+      // Full builds, and live previews once they show the latest edit.
+      (artifact.mode === "full" || isLiveEngineArtifact(artifact)) &&
       artifact.mainFile === settingsRef.current.mainFile &&
       artifact.revision === revisionRef.current &&
       artifact.path === displayedArtifactRef.current?.path,
@@ -805,6 +806,15 @@ export function useLatexCompiler({
       line: number;
       column?: number;
     }): Promise<SynctexViewResult> => {
+      const line = Math.max(1, params.line);
+      const column = Math.max(1, params.column ?? 1);
+      // Live previews answer from the SyncTeX data the engine streams.
+      if (isLiveEngineArtifact({ path: params.pdfPath }))
+        return invoke<SynctexViewResult>("latex_live_engine_synctex_view", {
+          texPath: params.texPath,
+          line,
+          column,
+        });
       return invoke<SynctexViewResult>("latex_synctex_view", {
         pdfPath: params.pdfPath,
         texPath: params.texPath,

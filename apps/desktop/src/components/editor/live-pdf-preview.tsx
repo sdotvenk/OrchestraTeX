@@ -931,8 +931,6 @@ export const LivePdfPreview = memo(function LivePdfPreview({
               }}
               onLoadError={(_id, error) => setLoadError(error.message)}
               onArtifactSynctexClick={(...args) => {
-                // PDF comments need a full build; source jumps work on live previews too.
-                if (isLiveEngineArtifact(loaded.artifact) && args[4]) return;
                 onSynctexClick(...args);
                 if (args[4]) setCommentMode(false);
               }}
