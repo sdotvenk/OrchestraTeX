@@ -68,8 +68,11 @@ Events:
 - `ready {version}`
 - `page {generation, page, offset, data, ms, revision}`: XDV bytes (base64)
   that follow the stream at `offset`.
-- `rollback {generation, page, length, revision}`: truncate the stream to
-  `length`.
+- `sync {offset, data}`: SyncTeX lines (base64, uncompressed) for the pages
+  that follow, appended at `offset`. Project files are recorded with their
+  path on disk, so clicks on the preview map back to the source.
+- `rollback {generation, page, length, sync_length, revision}`: truncate the
+  stream to `length` and the SyncTeX data to `sync_length`.
 - `done {generation, pages, ms, revision}`
 - `restart {reason}`: the edit can't be applied in place; start a new process.
 - `error {message}`

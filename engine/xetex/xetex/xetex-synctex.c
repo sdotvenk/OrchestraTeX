@@ -247,10 +247,12 @@ synctex_dot_open(void)
                             + 1);
     strcpy(the_name, tmp);
     strcat(the_name, synctex_suffix);
-    strcat(the_name, synctex_suffix_gz);
+    /* Live runs truncate outputs on rollback, which a gzip stream cannot take. */
+    if (!txp_live)
+        strcat(the_name, synctex_suffix_gz);
     tmp = mfree(tmp);
 
-    synctex_ctxt.file = ttstub_output_open(the_name, 1);
+    synctex_ctxt.file = ttstub_output_open(the_name, !txp_live);
     if (synctex_ctxt.file == INVALID_HANDLE)
         goto fail;
 

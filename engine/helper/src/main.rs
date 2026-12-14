@@ -101,6 +101,17 @@ impl InputFeatures for Reader {
     }
 }
 
+/// Where a project file lives on disk, or None for TeX support files.
+fn project_path(name: &str) -> Option<PathBuf> {
+    let relative = name.trim_start_matches("./");
+    with_state(|state| {
+        state
+            .project
+            .contains_key(relative)
+            .then(|| state.root.join(relative))
+    })
+}
+
 struct Writer(Shared);
 
 impl Write for Writer {
@@ -196,6 +207,32 @@ impl IoProvider for Io {
             .map_or(OpenResult::NotAvailable, OpenResult::Ok)
     }
 
+    // Project files report their path on disk so SyncTeX records it and clicks
+    // in the preview can find the source.
+    fn input_open_name_with_abspath(
+        &mut self,
+        name: &str,
+        status: &mut dyn StatusBackend,
+    ) -> OpenResult<(InputHandle, Option<PathBuf>)> {
+        match self.input_open_name(name, status) {
+            OpenResult::Ok(handle) => OpenResult::Ok((handle, project_path(name))),
+            OpenResult::Err(e) => OpenResult::Err(e),
+            OpenResult::NotAvailable => OpenResult::NotAvailable,
+        }
+    }
+
+    fn input_open_primary_with_abspath(
+        &mut self,
+        status: &mut dyn StatusBackend,
+    ) -> OpenResult<(InputHandle, Option<PathBuf>)> {
+        let main = self.main.clone();
+        match self.input_open_primary(status) {
+            OpenResult::Ok(handle) => OpenResult::Ok((handle, project_path(&main))),
+            OpenResult::Err(e) => OpenResult::Err(e),
+            OpenResult::NotAvailable => OpenResult::NotAvailable,
+        }
+    }
+
     fn input_open_format(
         &mut self,
         name: &str,
@@ -229,6 +266,9 @@ struct Live {
     xdv: String,
     /// XDV bytes already sent to the client.
     sent: usize,
+    /// The SyncTeX output and how much of it the client has.
+    synctex: String,
+    sync_sent: usize,
     generation: u64,
     /// Highest edit revision applied.
     revision: u64,
@@ -363,6 +403,7 @@ fn roll_back(live: &mut Live, target: usize) -> i32 {
     });
     live.generation += 1;
     live.sent = snap.stream;
+    live.sync_sent = snap.outputs.get(&live.synctex).copied().unwrap_or(0);
     live.pages_sent = snap.pages;
     live.started = Instant::now();
     emit(&Event::Rollback {
@@ -370,8 +411,28 @@ fn roll_back(live: &mut Live, target: usize) -> i32 {
         revision: live.revision,
         page: snap.pages,
         length: snap.stream,
+        sync_length: live.sync_sent,
     });
     target as i32
+}
+
+/// Send the SyncTeX lines written since the last call, so the client can map
+/// clicks on the pages it is about to receive back to the source.
+fn emit_sync(live: &mut Live) {
+    let data = with_state(|state| {
+        state
+            .outputs
+            .get(&live.synctex)
+            .map(|data| data.lock().unwrap().clone())
+    });
+    let Some(data) = data else { return };
+    if data.len() > live.sync_sent {
+        emit(&Event::Sync {
+            offset: live.sync_sent,
+            data: &data[live.sync_sent..],
+        });
+        live.sync_sent = data.len();
+    }
 }
 
 /// Engine time between snapshots taken when TeX opens a package or class file.
@@ -416,6 +477,7 @@ extern "C" fn on_checkpoint(index: i32, pages: i32) -> i32 {
         stream: total,
     });
     if pages > live.pages_sent {
+        emit_sync(live);
         let stream = xdv_stream(live);
         debug_assert_eq!(stream.len(), total);
         emit(&Event::Page {
@@ -473,6 +535,7 @@ extern "C" fn on_end(pages: i32) -> i32 {
         live.aux_passes += 1;
         return roll_back(live, target);
     }
+    emit_sync(live);
     let stream = xdv_stream(live);
     if stream.len() > live.sent {
         emit(&Event::Page {
@@ -647,6 +710,8 @@ fn main() {
         snapshots: Vec::new(),
         xdv: format!("{stem}.xdv"),
         sent: 0,
+        synctex: format!("{stem}.synctex"),
+        sync_sent: 0,
         generation: 0,
         revision: 0,
         started: Instant::now(),
@@ -670,11 +735,11 @@ fn main() {
     });
     let mut status = PlainStatusBackend::new(ChatterLevel::Minimal);
     let mut launcher = CoreBridgeLauncher::new(&mut io, &mut status);
-    let outcome = TexEngine::default().halt_on_error_mode(false).process(
-        &mut launcher,
-        "xelatex.fmt",
-        &args.main,
-    );
+    launcher.with_expose_absolute_paths(true);
+    let outcome = TexEngine::default()
+        .halt_on_error_mode(false)
+        .synctex(true)
+        .process(&mut launcher, "xelatex.fmt", &args.main);
     if let Err(e) = outcome {
         emit(&Event::Error {
             message: e.to_string(),

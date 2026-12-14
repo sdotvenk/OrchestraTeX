@@ -126,6 +126,7 @@ import {
   useLatexCompiler,
   useLatexSettings,
 } from "@/lib/latex";
+import { isLiveEngineArtifact } from "@/lib/latex/live-engine";
 import {
   findMissingFileSuggestion,
   type RecentRenameRecord,
@@ -2061,13 +2062,16 @@ export default function EditorPage() {
         return;
       }
       try {
-        const result = await invoke<SynctexResult>("latex_synctex_edit", {
-          pdfPath,
-          page,
-          x,
-          y,
-          requireCurrent: addComment,
-        });
+        // The live engine streams SyncTeX with its pages and answers clicks itself.
+        const result = isLiveEngineArtifact({ path: pdfPath })
+          ? await invoke<SynctexResult>("latex_live_engine_synctex_edit", { page, x, y })
+          : await invoke<SynctexResult>("latex_synctex_edit", {
+              pdfPath,
+              page,
+              x,
+              y,
+              requireCurrent: addComment,
+            });
 
         const normalize = (p: string) =>
           p

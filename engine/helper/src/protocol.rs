@@ -57,6 +57,15 @@ pub enum Event<'a> {
         revision: u64,
         page: i32,
         length: usize,
+        /// Drop SyncTeX bytes past this length too.
+        sync_length: usize,
+    },
+    /// SyncTeX data for the pages streamed so far, appended at `offset`. Sent
+    /// before the `page` event whose pages it describes.
+    Sync {
+        offset: usize,
+        #[serde(serialize_with = "base64")]
+        data: &'a [u8],
     },
     /// The document finished; the helper waits for the next edit.
     Done {
