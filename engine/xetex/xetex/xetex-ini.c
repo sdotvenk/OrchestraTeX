@@ -18,6 +18,11 @@ int txp_wait_at_end(void);
 
 /* All the following variables are declared in xetex-xetexd.h */
 bool shell_escape_enabled = false;
+
+/* One initialized and one zeroed engine global, so xetex-live.c can find the
+ * engine's sections on platforms without start and stop symbols. */
+int txp_data_marker = 1;
+int txp_bss_marker;
 memory_word *eqtb;
 int32_t bad;
 char *name_of_file;

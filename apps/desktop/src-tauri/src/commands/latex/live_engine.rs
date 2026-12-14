@@ -56,6 +56,13 @@ enum HelperEvent {
         length: usize,
         #[serde(default)]
         revision: u64,
+        #[serde(default)]
+        sync_length: usize,
+    },
+    /// SyncTeX lines for the pages that follow, appended at `offset`.
+    Sync {
+        offset: usize,
+        data: String,
     },
     Done {
         generation: u64,
@@ -114,6 +121,8 @@ pub enum LiveEngineEvent {
 #[derive(Default)]
 pub struct XdvStream {
     bytes: Vec<u8>,
+    /// The run's SyncTeX output, kept in step with `bytes` for clicks on the preview.
+    sync: Vec<u8>,
     generation: u64,
     pages: i32,
     revision: u64,
@@ -162,16 +171,30 @@ impl XdvStream {
                 }
                 return Ok(Render::Soon);
             }
+            HelperEvent::Sync { offset, data } => {
+                if *offset != self.sync.len() {
+                    return Err(format!(
+                        "SyncTeX data at {offset} does not follow the stream at {}",
+                        self.sync.len()
+                    ));
+                }
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|e| e.to_string())?;
+                self.sync.extend_from_slice(&data);
+            }
             HelperEvent::Rollback {
                 generation,
                 page,
                 length,
                 revision,
+                sync_length,
             } => {
                 if *length > self.bytes.len() {
                     return Err("rollback past the end of the stream".into());
                 }
                 self.bytes.truncate(*length);
+                self.sync.truncate(*sync_length);
                 self.generation = *generation;
                 self.pages = *page;
                 self.revision = *revision;
@@ -190,6 +213,7 @@ impl XdvStream {
 
     fn reset(&mut self) {
         self.bytes.clear();
+        self.sync.clear();
         self.pages = 0;
         self.complete = false;
         self.awaiting_edit = false;
@@ -636,6 +660,8 @@ async fn spawn(
                     pages,
                     ms,
                 },
+                // Kept in the stream for clicks on the preview; nothing to show.
+                HelperEvent::Sync { .. } => continue,
                 HelperEvent::Restart { reason } => {
                     exit_reason = Some(reason);
                     break;
@@ -839,6 +865,35 @@ pub async fn latex_live_engine_stop(
     Ok(())
 }
 
+/// The source position under a click on the live preview, from the SyncTeX
+/// data the helper streams alongside the pages.
+#[tauri::command]
+pub async fn latex_live_engine_synctex_edit(
+    engine: State<'_, LiveEngine>,
+    page: u32,
+    x: f64,
+    y: f64,
+) -> Result<super::SynctexResult, String> {
+    let root = engine
+        .session
+        .lock()
+        .await
+        .as_ref()
+        .map(|session| session.root.clone())
+        .ok_or("The live engine is not running")?;
+    let sync = engine.stream.lock().unwrap().sync.clone();
+    if sync.is_empty() {
+        return Err("No SyncTeX data yet".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        let map = super::synctex::SyncMap::from_text(&String::from_utf8_lossy(&sync), &root)?;
+        let result = map.edit(page, x, y)?;
+        super::validated_synctex_source(result, &root, &root.to_string_lossy())
+    })
+    .await
+    .map_err(|error| format!("Could not read SyncTeX data: {error}"))?
+}
+
 /// The latest preview PDF.
 #[tauri::command]
 pub fn latex_live_engine_pdf(
@@ -884,6 +939,7 @@ mod tests {
             page: 1,
             length: 6,
             revision: 5,
+            sync_length: 0,
         };
         assert_eq!(stream.apply(&rollback), Ok(Render::None));
         assert_eq!((stream.bytes.as_slice(), stream.pages), (&b"pre-p1"[..], 1));
@@ -900,8 +956,33 @@ mod tests {
                 page: 9,
                 length: 99,
                 revision: 0,
+                sync_length: 0,
             })
             .is_err());
+    }
+
+    #[test]
+    fn keeps_synctex_in_step_with_rollbacks() {
+        let mut stream = XdvStream::default();
+        let sync = |offset: usize, bytes: &[u8]| HelperEvent::Sync {
+            offset,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        };
+        assert_eq!(stream.apply(&sync(0, b"head{1}1")), Ok(Render::None));
+        assert_eq!(stream.apply(&sync(8, b"{2}2")), Ok(Render::None));
+        assert!(stream.apply(&sync(3, b"gap")).is_err());
+        stream.bytes = b"pre-p1-p2".to_vec();
+        let rollback = HelperEvent::Rollback {
+            generation: 1,
+            page: 1,
+            length: 6,
+            revision: 1,
+            sync_length: 8,
+        };
+        stream.apply(&rollback).unwrap();
+        assert_eq!(stream.sync, b"head{1}1");
+        stream.reset();
+        assert!(stream.sync.is_empty());
     }
 
     #[test]

@@ -19,6 +19,14 @@
  */
 
 #define TXP_NO_SECTIONS 1
+#if defined(_WIN32)
+/* Before the engine headers, whose macros (INPUT, ...) clash with windows.h. */
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define NOUSER
+#define NOGDI
+#include <windows.h>
+#endif
 #include "xetex-core.h"
 #include "xetex-xetexd.h"
 #include "xetex-io.h"
@@ -28,8 +36,10 @@
 #include <stdio.h>
 #include <time.h>
 #include <signal.h>
+#if !defined(_WIN32)
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 /* Entry points used by the engine and the Rust driver. */
 extern bool txp_resuming, txp_input_opened;
@@ -55,7 +65,14 @@ static txp_checkpoint_hook on_checkpoint = NULL;
 static txp_end_hook on_end = NULL;
 static txp_want_hook want_checkpoint = NULL;
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+/* Found in the PE section table at startup; see find_engine_sections. */
+static char *win_data_start, *win_data_stop, *win_bss_start, *win_bss_stop;
+#define DATA_START (win_data_start)
+#define DATA_STOP (win_data_stop)
+#define BSS_START (win_bss_start)
+#define BSS_STOP (win_bss_stop)
+#elif defined(__APPLE__)
 extern char txp_data_start __asm("section$start$__DATA$txp_data");
 extern char txp_data_stop __asm("section$end$__DATA$txp_data");
 extern char txp_bss_start __asm("section$start$__DATA$txp_bss");
@@ -133,8 +150,115 @@ static volatile sig_atomic_t *page_captured = NULL; /* baseline copied yet? */
 
 static snapshot_t *snapshots[MAX_SNAPSHOTS];
 static int nsnapshots = 0;
+#if !defined(_WIN32)
 static struct sigaction previous_segv;
 static struct sigaction previous_bus;
+#endif
+
+/* The operating system calls the write barrier needs. */
+#if defined(_WIN32)
+static void
+protect_read_only(uintptr_t start, size_t len)
+{
+    DWORD old;
+    if (VirtualProtect((void *) start, len, PAGE_READONLY, &old))
+        return;
+    /* A run can span two heap allocations, which VirtualProtect refuses. */
+    for (size_t off = 0; off < len; off += PAGE)
+        VirtualProtect((void *) (start + off), PAGE, PAGE_READONLY, &old);
+}
+
+static void
+make_writable(uintptr_t page)
+{
+    DWORD old;
+    VirtualProtect((void *) page, PAGE, PAGE_READWRITE, &old);
+}
+
+static size_t
+os_page_size(void)
+{
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return info.dwPageSize;
+}
+
+static void *
+reserve_zeroed(size_t len)
+{
+    /* Committed pages stay untouched, and so not resident, until written. */
+    return VirtualAlloc(NULL, len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+}
+
+/* The PE section of this module that holds `address`. */
+static bool
+module_section(const void *address, char **start, char **stop)
+{
+    HMODULE module = NULL;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR) address, &module))
+        return false;
+    unsigned char *base = (unsigned char *) module;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *) (base + ((IMAGE_DOS_HEADER *) base)->e_lfanew);
+    IMAGE_SECTION_HEADER *section = IMAGE_FIRST_SECTION(nt);
+    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; i++, section++) {
+        unsigned char *lo = base + section->VirtualAddress;
+        unsigned char *hi = lo + section->Misc.VirtualSize;
+        if ((const unsigned char *) address >= lo && (const unsigned char *) address < hi) {
+            *start = (char *) lo;
+            *stop = (char *) hi;
+            return true;
+        }
+    }
+    return false;
+}
+
+extern int txp_data_marker, txp_bss_marker;
+
+static void
+find_engine_sections(void)
+{
+    if (!module_section(&txp_data_marker, &win_data_start, &win_data_stop) ||
+        !module_section(&txp_bss_marker, &win_bss_start, &win_bss_stop))
+        _tt_abort("txp: cannot find the engine's data sections");
+    /* Clang may give both one section; snapshot it once. */
+    if (win_bss_start == win_data_start)
+        win_bss_start = win_bss_stop = NULL;
+    /* txp_live is defined outside the engine sections. If it is inside, the
+     * linker merged them with other data and snapshots would be wrong. */
+    const char *outside = (const char *) &txp_live;
+    if ((outside >= win_data_start && outside < win_data_stop) ||
+        (outside >= win_bss_start && outside < win_bss_stop))
+        _tt_abort("txp: the engine's sections were merged with other data");
+}
+#else
+static void
+protect_read_only(uintptr_t start, size_t len)
+{
+    mprotect((void *) start, len, PROT_READ);
+}
+
+static void
+make_writable(uintptr_t page)
+{
+    mprotect((void *) page, PAGE, PROT_READ | PROT_WRITE);
+}
+
+static size_t
+os_page_size(void)
+{
+    long size = sysconf(_SC_PAGESIZE);
+    return size > 0 ? (size_t) size : 4096;
+}
+
+static void *
+reserve_zeroed(size_t len)
+{
+    void *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+#endif
 
 /* Statistics the driver can read. */
 size_t txp_stat_snapshot_bytes = 0;
@@ -217,21 +341,44 @@ capture_baseline(size_t i)
     page_captured[i] = 1;
 }
 
-static void
-on_segv(int sig, siginfo_t *info, void *context)
+/* A write hit a protected page: keep its baseline, then let the write through.
+ * Returns false if the address is not one of ours. */
+static bool
+on_protected_write(uintptr_t address)
 {
-    uintptr_t page = (uintptr_t) info->si_addr & ~(uintptr_t) (PAGE - 1);
+    uintptr_t page = address & ~(uintptr_t) (PAGE - 1);
     long i = pages ? find_page(page) : -1;
 
-    if (i >= 0 && !page_dirty[i]) {
+    if (i < 0)
+        return false;
+    if (!page_dirty[i]) {
         capture_baseline((size_t) i);
         page_dirty[i] = 1;
         dirty_list[ndirty++] = (size_t) i;
-        mprotect((void *) page, PAGE, PROT_READ | PROT_WRITE);
-        return;
+        make_writable(page);
     }
-    if (i >= 0)
-        return; /* raced with another fault on the same page */
+    /* Otherwise another fault on the same page got there first. */
+    return true;
+}
+
+#if defined(_WIN32)
+static LONG CALLBACK
+on_access_violation(EXCEPTION_POINTERS *exception)
+{
+    EXCEPTION_RECORD *record = exception->ExceptionRecord;
+    /* ExceptionInformation[0] is 1 for a write; [1] is the address. */
+    if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2 &&
+        record->ExceptionInformation[0] == 1 &&
+        on_protected_write((uintptr_t) record->ExceptionInformation[1]))
+        return EXCEPTION_CONTINUE_EXECUTION;
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#else
+static void
+on_segv(int sig, siginfo_t *info, void *context)
+{
+    if (on_protected_write((uintptr_t) info->si_addr))
+        return;
     /* macOS reports writes to protected pages as SIGBUS. */
     struct sigaction *previous = sig == SIGBUS ? &previous_bus : &previous_segv;
     if (previous->sa_flags & SA_SIGINFO)
@@ -243,6 +390,7 @@ on_segv(int sig, siginfo_t *info, void *context)
         raise(sig);
     }
 }
+#endif
 
 static int
 compare_uintptr(const void *a, const void *b)
@@ -260,7 +408,7 @@ protect_all_clean(void)
         size_t j = i + 1;
         while (j < npages && pages[j] == pages[j - 1] + PAGE)
             j++;
-        mprotect((void *) pages[i], (j - i) * PAGE, PROT_READ);
+        protect_read_only(pages[i], (j - i) * PAGE);
         i = j;
     }
 }
@@ -271,7 +419,7 @@ reprotect_dirty(void)
     for (size_t k = 0; k < ndirty; k++) {
         size_t i = dirty_list[k];
         page_dirty[i] = 0;
-        mprotect((void *) pages[i], PAGE, PROT_READ);
+        protect_read_only(pages[i], PAGE);
     }
     ndirty = 0;
 }
@@ -280,10 +428,8 @@ static void
 build_units(void)
 {
     size_t cap = 0, pcap = 0;
-    long page_size = sysconf(_SC_PAGESIZE);
 
-    if (page_size > 0)
-        txp_page_size = (size_t) page_size;
+    txp_page_size = os_page_size();
 
     for (int r = 0; r < nregions; r++) {
         uintptr_t start = (uintptr_t) regions[r].ptr;
@@ -334,9 +480,8 @@ build_units(void)
     page_captured = xcalloc(npages ? npages : 1, sizeof(sig_atomic_t));
     baseline = xmalloc(nunits * sizeof(unsigned char *));
     size_t protected_bytes = npages * PAGE;
-    unsigned char *lazy = protected_bytes ? mmap(NULL, protected_bytes, PROT_READ | PROT_WRITE,
-                                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : NULL;
-    if (lazy == MAP_FAILED)
+    unsigned char *lazy = protected_bytes ? reserve_zeroed(protected_bytes) : NULL;
+    if (protected_bytes && lazy == NULL)
         _tt_abort("txp: cannot reserve baseline memory");
     for (size_t u = 0; u < nunits; u++) {
         if (units[u].page >= 0) {
@@ -347,6 +492,9 @@ build_units(void)
         }
     }
 
+#if defined(_WIN32)
+    AddVectoredExceptionHandler(1, on_access_violation);
+#else
     struct sigaction action;
     memset(&action, 0, sizeof(action));
     action.sa_sigaction = on_segv;
@@ -354,6 +502,7 @@ build_units(void)
     sigemptyset(&action.sa_mask);
     sigaction(SIGSEGV, &action, &previous_segv);
     sigaction(SIGBUS, &action, &previous_bus);
+#endif
     protect_all_clean();
 }
 
@@ -363,6 +512,9 @@ setup_regions(void)
     void *dvi;
     size_t dvi_len;
 
+#if defined(_WIN32)
+    find_engine_sections();
+#endif
     add_region(DATA_START, (size_t) (DATA_STOP - DATA_START));
     add_region(BSS_START, (size_t) (BSS_STOP - BSS_START));
 
@@ -425,9 +577,16 @@ setup_regions(void)
 static double
 now_ms(void)
 {
+#if defined(_WIN32)
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    return (double) now.QuadPart * 1000.0 / (double) frequency.QuadPart;
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+#endif
 }
 
 static void
@@ -527,7 +686,7 @@ restore_unit(size_t u, const snapshot_t *target)
         capture_baseline((size_t) i);
         page_dirty[i] = 1;
         dirty_list[ndirty++] = (size_t) i;
-        mprotect((void *) pages[i], PAGE, PROT_READ | PROT_WRITE);
+        make_writable(pages[i]);
     }
     memcpy(units[u].ptr, want, units[u].len);
 }

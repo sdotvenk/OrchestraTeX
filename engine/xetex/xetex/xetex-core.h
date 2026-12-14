@@ -65,6 +65,10 @@ typedef enum {
 #if defined(__APPLE__)
 /* Mach-O section names are "segment,section". */
 #pragma clang section bss="__DATA,txp_bss" data="__DATA,txp_data"
+#elif defined(_WIN32)
+/* COFF has no linker-made start and stop symbols; xetex-live.c finds these
+ * sections in the PE headers through txp_data_marker and txp_bss_marker. */
+#pragma clang section bss="txpbss" data="txpdata"
 #else
 #pragma clang section bss="txp_bss" data="txp_data"
 #endif

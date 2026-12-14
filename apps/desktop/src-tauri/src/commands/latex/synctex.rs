@@ -227,6 +227,12 @@ impl SyncMap {
         )
     }
 
+    /// SyncTeX text held in memory, such as the live engine's, with relative
+    /// input paths resolved against `directory`.
+    pub(super) fn from_text(data: &str, directory: &Path) -> Result<Self, String> {
+        Self::parse(data, directory)
+    }
+
     fn parse(data: &str, directory: &Path) -> Result<Self, String> {
         let mut lines = data.lines();
         if !lines

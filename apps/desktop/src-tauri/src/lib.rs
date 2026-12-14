@@ -194,6 +194,7 @@ pub fn run() {
             commands::latex::live_engine::latex_live_engine_refresh,
             commands::latex::live_engine::latex_live_engine_stop,
             commands::latex::live_engine::latex_live_engine_pdf,
+            commands::latex::live_engine::latex_live_engine_synctex_edit,
             commands::latex::latex_detect_main_file,
             commands::latex::latex_compile,
             commands::latex::latex_stop_compilation,
