@@ -97,30 +97,36 @@ export function WindowControls({ chrome }: { chrome: Exclude<WindowChrome, "nati
   ];
 
   if (chrome === "windows") {
+    // Match the system caption buttons (and apps that use them, such as Electron's title bar
+    // overlay): 46px wide, the full height of the top bar from the window's top edge, with the
+    // Segoe Fluent Icons glyphs Windows itself draws (Segoe MDL2 Assets on Windows 10).
+    const windowsGlyph: Record<string, string> = {
+      Minimize: "\uE921",
+      Maximize: "\uE922",
+      Restore: "\uE923",
+      Close: "\uE8BB",
+    };
     return (
       <fieldset
         className="m-0 ml-1.5 flex h-full min-w-0 shrink-0 self-stretch border-0 p-0"
         aria-label="Window controls"
       >
-        {controls.map(({ label, onClick, glyph, close }) => (
+        {controls.map(({ label, onClick, close }) => (
           <button
             key={label}
             type="button"
             aria-label={label}
             title={label}
             onClick={onClick}
-            className={`grid h-full w-11 place-items-center text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${close ? "hover:bg-error hover:text-white" : "hover:bg-subtle"}`}
+            className={`grid h-full w-[46px] place-items-center text-foreground transition-colors duration-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${close ? "hover:bg-[#c42b1c] hover:text-white active:bg-[#c42b1c]/90" : "hover:bg-foreground/[0.06] active:bg-foreground/[0.04]"}`}
           >
-            <svg
-              viewBox="0 0 10 10"
-              className={GLYPH}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1"
+            <span
               aria-hidden="true"
+              className="text-[10px] leading-none"
+              style={{ fontFamily: '"Segoe Fluent Icons", "Segoe MDL2 Assets"' }}
             >
-              {glyph}
-            </svg>
+              {windowsGlyph[label]}
+            </span>
           </button>
         ))}
       </fieldset>
