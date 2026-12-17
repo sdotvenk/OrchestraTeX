@@ -673,7 +673,56 @@ fn read_project(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// Fontconfig as linked on Windows (vcpkg, static) has no fonts.conf, so it
+/// would see no fonts and fontspec could not find system fonts by name. Point it
+/// at a config that lists the Windows font folders, unless one is already set.
+#[cfg(windows)]
+fn configure_fontconfig() {
+    if std::env::var_os("FONTCONFIG_FILE").is_some() {
+        return;
+    }
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let mut dirs = vec![format!(r"{windir}\Fonts")];
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        dirs.push(format!(r"{local}\Microsoft\Windows\Fonts"));
+    }
+    let base = std::env::temp_dir().join("orchestratex-fontconfig");
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let mut conf = String::from("<?xml version=\"1.0\"?>\n<fontconfig>\n");
+    for dir in &dirs {
+        conf.push_str(&format!("  <dir>{}</dir>\n", escape(dir)));
+    }
+    conf.push_str(&format!(
+        "  <cachedir>{}</cachedir>\n</fontconfig>\n",
+        escape(&base.join("cache").to_string_lossy())
+    ));
+    let file = base.join("fonts.conf");
+    let current = std::fs::read_to_string(&file).ok();
+    if current.as_deref() != Some(conf.as_str())
+        && (std::fs::create_dir_all(&base).is_err() || std::fs::write(&file, &conf).is_err())
+    {
+        return;
+    }
+    // Set before the engine starts any threads or touches fontconfig.
+    std::env::set_var("FONTCONFIG_FILE", &file);
+    // Fontconfig reads it with the static C runtime's getenv, whose copy of the
+    // environment SetEnvironmentVariableW (std::env::set_var) does not update.
+    extern "C" {
+        fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
+    }
+    if let Ok(value) = std::ffi::CString::new(file.to_string_lossy().into_owned()) {
+        // SAFETY: both strings are NUL-terminated; no other threads run yet.
+        unsafe { _putenv_s(c"FONTCONFIG_FILE".as_ptr(), value.as_ptr()) };
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    configure_fontconfig();
     let args = match parse_args() {
         Ok(args) => args,
         Err(message) => {

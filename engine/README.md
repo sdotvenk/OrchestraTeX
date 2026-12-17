@@ -112,6 +112,10 @@ dynamically; HarfBuzz is compiled in.
   symbols, so `xetex-live.c` finds it in the PE section table through two
   marker globals, and the write barrier uses `VirtualProtect` and a vectored
   exception handler instead of `mprotect` and `SIGSEGV`.
+  vcpkg's static Fontconfig has no `fonts.conf` on Windows, so the helper
+  writes one listing the Windows font folders and sets `FONTCONFIG_FILE`
+  before the engine starts. Tested on Windows 11 x64: edits reach the changed
+  page in about 10 ms and the stream matches a fresh run byte for byte.
 
 ## Licensing
 
