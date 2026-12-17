@@ -5570,7 +5570,7 @@ export default function EditorPage() {
         <div data-tauri-drag-region className="h-full" aria-hidden="true" />
         <div
           data-tauri-drag-region
-          className="flex min-w-0 items-center justify-end gap-1"
+          className="flex min-w-0 items-center justify-end gap-1 self-stretch"
           style={{ paddingRight: headerLayout.rightInset }}
         >
           {topBar.project && (
