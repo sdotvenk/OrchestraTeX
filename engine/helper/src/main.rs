@@ -709,6 +709,15 @@ fn configure_fontconfig() {
     }
     // Set before the engine starts any threads or touches fontconfig.
     std::env::set_var("FONTCONFIG_FILE", &file);
+    // Fontconfig reads it with the static C runtime's getenv, whose copy of the
+    // environment SetEnvironmentVariableW (std::env::set_var) does not update.
+    extern "C" {
+        fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
+    }
+    if let Ok(value) = std::ffi::CString::new(file.to_string_lossy().into_owned()) {
+        // SAFETY: both strings are NUL-terminated; no other threads run yet.
+        unsafe { _putenv_s(c"FONTCONFIG_FILE".as_ptr(), value.as_ptr()) };
+    }
 }
 
 fn main() {
